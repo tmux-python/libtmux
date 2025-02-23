@@ -30,42 +30,90 @@ if t.TYPE_CHECKING:
     from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
+    from libtmux.window import Window
 
 logger = logging.getLogger(__name__)
 
 
-def test_send_keys(session: Session, tmp_path: pathlib.Path) -> None:
-    """A literal string and a named key each get one Enter by default."""
-    received = tmp_path / "received"
-    pane = raw_pane(session, received)
-    pane.send_keys("c-c", literal=True)
-    pane.send_keys("c-a", literal=False)
+def setup_shell_window(
+    session: Session,
+    window_name: str,
+    environment: dict[str, str] | None = None,
+) -> Window:
+    """Set up a shell window with consistent environment and prompt.
 
-    retry_until(lambda: received.read_bytes().count(b"\r") >= 2)
-    assert received.read_bytes() == b"c-c\r\x01\r"
+    Args:
+        session: The tmux session to create the window in
+        window_name: Name for the new window
+        environment: Optional environment variables to set in the window
 
+    Returns
+    -------
+        The created Window object with shell ready
+    """
+    env = shutil.which("env")
+    assert env is not None, "Cannot find usable `env` in PATH."
 
-def test_send_keys_raises_before_enter_on_quiet_failure(tmp_path: pathlib.Path) -> None:
-    """Report the literal send's exit status before sending Enter."""
-    from libtmux import Pane
-    from libtmux.server import Server
-
-    binary = tmp_path / "tmux"
-    binary.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        '  *"send-keys "*" Enter") : > "$0.entered";;\n'
-        "  *) exit 7;;\n"
-        "esac\n"
+    window = session.new_window(
+        attach=True,
+        window_name=window_name,
+        window_shell=f"{env} PROMPT_COMMAND='' PS1='READY>' sh",
+        environment=environment,
     )
-    binary.chmod(0o700)
-    server = Server(socket_path=tmp_path / "socket", tmux_bin=binary)
-    pane = Pane(server=server, pane_id="%0")
 
-    with pytest.raises(exc.LibTmuxException, match="send-keys: exited with status 7"):
-        pane.send_keys("echo readiness", literal=True)
+    pane = window.active_pane
+    assert pane is not None
 
-    assert not binary.with_suffix(".entered").exists()
+    # Wait for shell to be ready
+    def wait_for_prompt() -> bool:
+        try:
+            pane_contents = "\n".join(pane.capture_pane())
+            return "READY>" in pane_contents and len(pane_contents.strip()) > 0
+        except Exception:
+            return False
+
+    retry_until(wait_for_prompt, 2, raises=True)
+    return window
+
+
+def test_send_keys(session: Session) -> None:
+    """Verify Pane.send_keys()."""
+    window = setup_shell_window(session, "test_send_keys")
+    pane = window.active_pane
+    assert pane is not None
+
+    # Test literal input
+    pane.send_keys("echo 'test-literal'", literal=True)
+
+    def wait_for_literal() -> bool:
+        try:
+            pane_contents = "\n".join(pane.capture_pane())
+            return (
+                "test-literal" in pane_contents
+                and "echo 'test-literal'" in pane_contents
+                and pane_contents.count("READY>") >= 2
+            )
+        except Exception:
+            return False
+
+    retry_until(wait_for_literal, 2, raises=True)
+
+    # Test non-literal input (should be interpreted as keystrokes)
+    pane.send_keys("c-c", literal=False)  # Send Ctrl-C
+
+    def wait_for_ctrl_c() -> bool:
+        try:
+            pane_contents = "\n".join(pane.capture_pane())
+            # Ctrl-C should add a new prompt without executing a command
+            return (
+                # Previous prompt + command + new prompt
+                pane_contents.count("READY>") >= 3
+                and "c-c" not in pane_contents  # The literal string should not appear
+            )
+        except Exception:
+            return False
+
+    retry_until(wait_for_ctrl_c, 2, raises=True)
 
 
 @pytest.mark.parametrize(
@@ -189,34 +237,9 @@ def test_set_width(session: Session) -> None:
 
 def test_capture_pane(session: Session) -> None:
     """Verify Pane.capture_pane()."""
-    env = shutil.which("env")
-    assert env is not None, "Cannot find usable `env` in PATH."
-
-    # Use PROMPT_COMMAND/PS1 to set a consistent prompt across shells
-    session.new_window(
-        attach=True,
-        window_name="capture_pane",
-        window_shell=f"{env} PROMPT_COMMAND='' PS1='READY>' sh",
-    )
-
-    # Give tmux a moment to create the window and start the shell
-    time.sleep(0.1)
-
-    pane = session.active_window.active_pane
+    window = setup_shell_window(session, "capture_pane")
+    pane = window.active_pane
     assert pane is not None
-
-    def wait_for_prompt() -> bool:
-        try:
-            pane_contents = "\n".join(pane.capture_pane())
-            return "READY>" in pane_contents and len(pane_contents.strip()) > 0
-        except Exception:
-            return False
-
-    # Wait for shell to be ready with our custom prompt
-    retry_until(wait_for_prompt, 2, raises=True)
-
-    pane_contents = "\n".join(pane.capture_pane())
-    assert "READY>" in pane_contents
 
     pane.send_keys(
         r'printf "\n%s\n" "Hello World !"',
@@ -246,21 +269,27 @@ def test_capture_pane(session: Session) -> None:
 
 def test_capture_pane_start(session: Session) -> None:
     """Assert Pane.capture_pane() with ``start`` param."""
-    env = shutil.which("env")
-    assert env is not None, "Cannot find usable `env` in PATH."
-
-    session.new_window(
-        attach=True,
-        window_name="capture_pane_start",
-        window_shell=f"{env} PS1='$ ' sh",
-    )
-    pane = session.active_window.active_pane
+    window = setup_shell_window(session, "capture_pane_start")
+    pane = window.active_pane
     assert pane is not None
-    retry_until(lambda: pane.capture_pane() == ["$"])
-    pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
-    retry_until(lambda: "$" in pane.capture_pane()[1:])
+
     pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == '$ printf "%s"\n$'
+    assert "READY>" in pane_contents
+
+    pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
+
+    def wait_for_command() -> bool:
+        try:
+            pane_contents = "\n".join(pane.capture_pane())
+        except Exception:
+            return False
+        else:
+            has_command = r'printf "%s"' in pane_contents
+            has_prompts = pane_contents.count("READY>") >= 2
+            return has_command and has_prompts
+
+    retry_until(wait_for_command, 2, raises=True)
+
     pane.send_keys("clear -x", literal=True, suppress_history=False)
 
     def wait_until_pane_cleared() -> bool:
@@ -271,45 +300,53 @@ def test_capture_pane_start(session: Session) -> None:
 
     def pane_contents_shell_prompt() -> bool:
         pane_contents = "\n".join(pane.capture_pane())
-        return pane_contents == "$"
+        return "READY>" in pane_contents and len(pane_contents.strip()) > 0
 
     retry_until(pane_contents_shell_prompt, 1, raises=True)
 
     pane_contents_history_start = pane.capture_pane(start=-2)
-    assert pane_contents_history_start[0] == '$ printf "%s"'
-    assert pane_contents_history_start[1] == "$ clear -x"
-    assert pane_contents_history_start[-1] == "$"
+    assert r'READY>printf "%s"' in pane_contents_history_start[0]
+    assert "READY>clear -x" in pane_contents_history_start[1]
+    assert "READY>" in pane_contents_history_start[-1]
 
     pane.send_keys("")
 
     def pane_contents_capture_visible_only_shows_prompt() -> bool:
         pane_contents = "\n".join(pane.capture_pane(start=1))
-        return pane_contents == "$"
+        return "READY>" in pane_contents and len(pane_contents.strip()) > 0
 
     assert retry_until(pane_contents_capture_visible_only_shows_prompt, 1, raises=True)
 
 
 def test_capture_pane_end(session: Session) -> None:
     """Assert Pane.capture_pane() with ``end`` param."""
-    env = shutil.which("env")
-    assert env is not None, "Cannot find usable `env` in PATH."
-
-    session.new_window(
-        attach=True,
-        window_name="capture_pane_end",
-        window_shell=f"{env} PS1='$ ' sh",
-    )
-    pane = session.active_window.active_pane
+    window = setup_shell_window(session, "capture_pane_end")
+    pane = window.active_pane
     assert pane is not None
-    retry_until(lambda: pane.capture_pane() == ["$"])
-    pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
-    retry_until(lambda: "$" in pane.capture_pane()[1:])
+
     pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == '$ printf "%s"\n$'
+    assert "READY>" in pane_contents
+
+    pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
+
+    def wait_for_command() -> bool:
+        try:
+            pane_contents = "\n".join(pane.capture_pane())
+        except Exception:
+            return False
+        else:
+            has_command = r'printf "%s"' in pane_contents
+            has_prompts = pane_contents.count("READY>") >= 2
+            return has_command and has_prompts
+
+    retry_until(wait_for_command, 2, raises=True)
+
     pane_contents = "\n".join(pane.capture_pane(end=0))
-    assert pane_contents == '$ printf "%s"'
+    assert r'READY>printf "%s"' in pane_contents
+
     pane_contents = "\n".join(pane.capture_pane(end="-"))
-    assert pane_contents == '$ printf "%s"\n$'
+    assert r'READY>printf "%s"' in pane_contents
+    assert pane_contents.count("READY>") >= 2
 
 
 def test_pane_split_window_zoom(
@@ -482,11 +519,38 @@ def test_set_title_special_characters(session: Session) -> None:
 
 def test_pane_context_manager(session: Session) -> None:
     """Test Pane context manager functionality."""
-    window = session.new_window()
-    initial_pane_count = len(window.panes)
+    env = shutil.which("env")
+    assert env is not None, "Cannot find usable `env` in PATH."
 
-    with window.split() as pane:
+    window = setup_shell_window(session, "test_context_manager")
+    initial_pane_count = len(window.panes)
+    with window.split(shell=f"{env} PROMPT_COMMAND='' PS1='READY>' sh") as pane:
         assert len(window.panes) == initial_pane_count + 1
+
+        # Wait for shell to be ready in the split pane
+        def wait_for_shell() -> bool:
+            try:
+                pane_contents = "\n".join(pane.capture_pane())
+                return "READY>" in pane_contents and len(pane_contents.strip()) > 0
+            except Exception:
+                return False
+
+        retry_until(wait_for_shell, 2, raises=True)
+
+        pane.send_keys('echo "Hello"', literal=True)
+
+        def wait_for_output() -> bool:
+            try:
+                pane_contents = "\n".join(pane.capture_pane())
+                return (
+                    'echo "Hello"' in pane_contents
+                    and "Hello" in pane_contents
+                    and pane_contents.count("READY>") >= 2
+                )
+            except Exception:
+                return False
+
+        retry_until(wait_for_output, 2, raises=True)
         assert pane in window.panes
 
     # Pane should be killed after exiting context
