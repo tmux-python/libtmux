@@ -7,6 +7,7 @@ libtmux.server
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import os
@@ -234,6 +235,19 @@ def _dispatch_scoped_cmd(
     _validate_timeout(t.cast("float | None", timeout))
     _ensure_server_cmd_supports_timeout(server)
     return server.cmd(cmd, *args, target=target, timeout=timeout)
+
+
+def _ensure_not_in_event_loop() -> None:
+    """Guard synchronous entry points against being called in a running loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    message = (
+        "The synchronous libtmux API cannot be used from within a running event loop. "
+        "Please use the 'libtmux.asyncio' API instead."
+    )
+    raise RuntimeError(message)
 
 
 class Server(
@@ -1162,6 +1176,8 @@ class Server(
 
             Renamed from ``.tmux`` to ``.cmd``.
         """
+        _ensure_not_in_event_loop()
+
         effective_timeout = _resolve_timeout(timeout, self._timeout)
         svr_args: list[str | int] = [*self._socket_args(), cmd]
         if self.config_file:

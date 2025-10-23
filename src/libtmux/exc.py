@@ -196,7 +196,11 @@ def _format_query(query: t.Mapping[str, t.Any]) -> str:
     return ", ".join(f"{key}={value!r}" for key, value in query.items())
 
 
-class LibTmuxException(Exception):
+class LibtmuxError(Exception):
+    """Root exception for libtmux."""
+
+
+class LibTmuxException(LibtmuxError):
     """Base Exception for libtmux Errors.
 
     Parameters
@@ -793,3 +797,33 @@ class RequiresDigitOrPercentage(LibTmuxException, ValueError):
 
     def __init__(self) -> None:
         super().__init__("Requires digit (int or str digit) or a percentage.")
+
+
+# Async-first additions -----------------------------------------------------
+
+
+class OperationTimeout(LibtmuxError):
+    """Raised when an operation exceeds a provided timeout."""
+
+
+class Cancelled(LibtmuxError):
+    """Raised when an operation is cancelled by the user or transport."""
+
+
+class TransportClosed(LibtmuxError):
+    """Raised when the transport is closed unexpectedly."""
+
+
+class ProtocolError(LibtmuxError):
+    """Raised when tmux control-mode frames cannot be parsed."""
+
+
+class CommandError(LibtmuxError):
+    """Raised when tmux returns %error or a non-zero exit."""
+
+    def __init__(self, *, stdout: str, stderr: str, returncode: int) -> None:
+        message = stderr or stdout or f"tmux exited {returncode}"
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
