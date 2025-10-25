@@ -11,6 +11,8 @@ For development installation, see
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+- Added a control mode engine (`ControlModeEngine`) that executes commands via `tmux -C`, paving the way for control-mode powered workflows while keeping the existing API and defaults intact.
+
 Local watch mode, the editor and CI use ty 1.5.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
 ### Breaking changes
