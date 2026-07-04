@@ -13,6 +13,22 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 0.0.113. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Headless workspace archives and autosave (#703)
+
+The new {mod}`libtmux.resurrect` package captures tmux workspaces into typed
+JSON archives and restores them without shelling through tmux plugin scripts.
+Archives include session, window, pane, layout, focus, grouped-session,
+pane-title, zoom, and `automatic-rename` state, with idempotent reuse behavior
+for existing sessions.
+
+The package also includes conservative process restore policies, optional full
+process command capture providers, tmux-resurrect tab-file import/export,
+timestamped snapshot rotation with a portable `last.json` pointer, and
+tmux-continuum-style autosave and startup-restore guards. See
+{doc}`topics/resurrect` for usage.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
