@@ -8,7 +8,6 @@ libtmux.client
 from __future__ import annotations
 
 import dataclasses
-import logging
 import shlex
 import typing as t
 
@@ -22,8 +21,6 @@ if t.TYPE_CHECKING:
     from libtmux.session import Session
     from libtmux.window import Window
 
-
-logger = logging.getLogger(__name__)
 
 # tmux compares format strings lexically. Match 3.6 patch letters and later
 # numbered releases, including 3.10 and the next-X.Y and X.Y-rcN forms.
