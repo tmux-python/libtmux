@@ -23,6 +23,15 @@ prebuilt archives where available, and contributor documentation covers local
 multi-version setup with
 [`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
 
+### Documentation
+
+#### libtmux.org chrome and site-wide search (#755)
+
+Documentation pages carry libtmux.org's header, footer, and version switcher,
+and take their colors from the site's shared design tokens. Sphinx's own
+search page redirects to the site-wide search, which covers every libtmux
+port. Pages render as stock Furo when the shared stylesheet is unreachable.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
