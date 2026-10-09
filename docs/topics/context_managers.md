@@ -1,176 +1,96 @@
 (context_managers)=
 
-# Context managers
+# Context managers and ownership
 
-When you create tmux objects through libtmux, they normally live until you
-explicitly kill them. A context manager hands that cleanup back to Python: you
-scope an object to a block, and libtmux kills the underlying tmux object the
-moment you leave it — whether you exit cleanly or an exception unwinds the
-stack. {class}`~libtmux.Session`, {class}`~libtmux.Window`, and
-{class}`~libtmux.Pane` work this way.
+Use an owned scope to accept responsibility for destroying a remote tmux resource. Looking up a handle leaves that resource alive. A plain `Server` context also leaves remote state intact; pass `kill_on_exit=True` on a disposable `Server`, or call `server.own()` for generation-checked whole-daemon destruction.
 
-{class}`~libtmux.Server` is the exception, and deliberately so: it does not
-kill itself on the way out unless you ask it to. A server is shared, and a
-handle on one says nothing about who started it.
+## Ordinary session scope
 
-Most readers never reach for this. If you're building a long-running
-application, you typically let objects persist and tear them down yourself. The
-context-manager form earns its keep in test fixtures and short-lived scripts,
-where you want a tmux object to exist for exactly one block and then vanish.
-
-Open two terminals:
-
-Terminal one: start tmux in a separate terminal:
-
-```console
-$ tmux
-```
-
-Terminal two, `python` or `ptpython` if you have it:
-
-```console
-$ python
-```
-
-Import `libtmux`:
+This program uses your configured tmux endpoint, creates a session and removes that session at scope exit. Other sessions remain. The imports and server constructor are part of the example; a test harness can redirect the unchanged code through environment defaults.
 
 ```python
 >>> import libtmux
-```
-
-## Server context manager
-
-A {class}`~libtmux.Server` is a handle on a socket, not a connection. The same
-handle addresses a daemon whether or not your process started it, and a bare
-`Server()` addresses the default socket — usually the tmux you have been
-working in all day. Scoping one to a block is not grounds to destroy it, so
-leaving the block changes nothing:
-
-```python
->>> already_running = Server()
->>> session = already_running.new_session(session_name='important-work')
->>> with Server(socket_name=already_running.socket_name) as scoped:
-...     print(scoped.is_alive())
-True
->>> print([session.session_name for session in already_running.sessions])
-['important-work']
-```
-
-Here `Server` is this repository's isolated {fixture}`TestServer` factory;
-each call gets a unique socket and registered cleanup. In application code,
-use `libtmux.Server(socket_path=..., kill_on_exit=True)` with a socket inside
-a `tempfile.TemporaryDirectory`. Nest the server context inside the directory
-context so the server stops before its socket is removed.
-
-When you intend to destroy the server and all its sessions, set
-{attr}`~libtmux.Server.kill_on_exit`:
-
-```python
->>> with Server(socket_name='libtmux_doctest_ctx', kill_on_exit=True) as disposable:
-...     _ = disposable.new_session()
->>> print(disposable.is_alive())
-False
-```
-
-The default also preserves a server started during the block, including one
-started by another client, and an exception from the block propagates without
-destroying the server. Constructing a handle does not establish ownership.
-
-Session, window and pane contexts still destroy their selected object on exit,
-including objects retrieved from an existing server. Use those contexts only
-when you intend to destroy that object.
-
-## Session context manager
-
-You create a temporary session that will be killed when you're done:
-
-```python
->>> server = Server()
+>>> server = libtmux.Server()
 >>> with server.new_session() as session:
-...     print(session in server.sessions)
-...     window = session.new_window()
+...     print(session.session_id.startswith("$"))
 True
->>> print(session in server.sessions)  # Session is killed after exiting context
-False
 ```
 
-## Window context manager
+Session, window and pane contexts accept ownership when entered. They retain the endpoint, daemon generation and object ID accepted at that point. Renaming a session or moving a window or pane does not redirect cleanup. A second active context on the same handle raises instead of replacing its unfinished cleanup scope.
 
-You create a temporary window that will be killed when you're done:
+## Taking ownership of an existing object
+
+Call `.own()` on a server, session, window or pane. This example looks up a session after creating it, then takes ownership of the returned handle:
 
 ```python
->>> server = Server()
->>> session = server.new_session()
->>> with session.new_window() as window:
-...     print(window in session.windows)
-...     pane = window.split()
+>>> import libtmux
+>>> server = libtmux.Server()
+>>> created = server.new_session()
+>>> existing = server.sessions.get(session_id=created.session_id)
+>>> assert existing is not None
+>>> owner = existing.own()
+>>> with owner as session:
+...     print(session.session_id == created.session_id)
 True
->>> print(window in session.windows)  # Window is killed after exiting context
-False
+>>> print(owner.closed)
+True
 ```
+
+`owner.value` gives you the borrowed handle. `owner.identity` records the immutable cleanup target. Editing the handle's ID, parent or server after acceptance does not change that identity. You can call `owner.close()` without using a context; repeating a successful close has no effect.
+
+## Window and pane scopes
+
+Window destruction removes its panes and links from all sessions. Pane destruction removes that pane. These scopes nest inside a session scope so the example removes the hierarchy it created:
+
+```python
+>>> import libtmux
+>>> server = libtmux.Server()
+>>> with server.new_session() as session:
+...     with session.new_window() as window:
+...         with window.split() as pane:
+...             print(pane.pane_id.startswith("%"))
+True
+```
+
+Cleanup runs from the innermost scope outward. tmux may terminate a server itself when its last session disappears; leaving a borrowed `Server` context does not send `kill-server`.
 
 {meth}`~libtmux.Window.__exit__` kills the window even when
 {meth}`~libtmux.Session.new_window` returned an existing window for
 `select_existing=True`, so do not wrap a reuse call in `with`.
 
-## Pane context manager
+## Whole-server destruction
 
-You create a temporary pane that will be killed when you're done:
+A server owner destroys the daemon and its sessions, windows and panes. This cleanup demonstration uses a private endpoint because destroying your normal daemon would interrupt its sessions. Explicit isolation belongs in this example's subject; ordinary examples above use normal defaults.
 
 ```python
->>> server = Server()
->>> session = server.new_session()
->>> window = session.new_window()
->>> with window.split() as pane:
-...     print(pane in window.panes)
-...     pane.send_keys('echo "Hello"')
+>>> import pathlib
+>>> import tempfile
+>>> import libtmux
+>>> with tempfile.TemporaryDirectory(prefix="libtmux-owned-server-") as directory:
+...     server = libtmux.Server(
+...         socket_path=pathlib.Path(directory) / "tmux",
+...         config_file="/dev/null",
+...     )
+...     session = server.new_session()
+...     with server.own() as owned_server:
+...         print(owned_server.is_alive())
+...     print(server.is_alive())
 True
->>> print(pane in window.panes)  # Pane is killed after exiting context
 False
 ```
 
-## Nested context managers
+On Linux, the owner retains a process descriptor to observe daemon exit. Removing a socket or directory does not establish termination. If the accepted daemon remains alive but its endpoint disappears, cleanup raises and remains retryable. A replacement daemon at the same path raises `StaleTmuxOwner` before destruction.
 
-For an isolated setup, pass `kill_on_exit=True` on the outer server to build a
-whole tmux hierarchy at once and tear every layer down on exit:
+## Daemon identity
 
-```python
->>> with Server(socket_name='libtmux_doctest_nested', kill_on_exit=True) as disposable:
-...     with disposable.new_session() as nested_session:
-...         with nested_session.new_window() as nested_window:
-...             with nested_window.split() as nested_pane:
-...                 nested_pane.send_keys('echo "Hello"')
->>> disposable.is_alive()
-False
-```
+Ownership acceptance initializes the reserved server option `@libtmux_owner_generation` if it is absent, then reads that token, PID, start time and object ID through the same tmux connection. The token contains 32 ASCII hexadecimal characters. An existing empty or malformed value fails acceptance without replacing the value. Keep this reserved option unchanged for the daemon's lifetime and do not shadow it on sessions or windows.
 
-This tears down each layer in reverse order (pane → window → session → server):
+The destructive command checks the token, PID and start time inside the receiving daemon's command dispatch. The random token distinguishes daemons even if the operating system reuses a PID within tmux's whole-second start-time precision. Changing the token after acceptance makes an existing owner stale; it does not authorize cleanup of another daemon.
 
-1. The pane is killed when exiting its context
-2. The window is killed when exiting its context
-3. The session is killed when exiting its context
-4. The server is killed when exiting its context because `kill_on_exit=True` (without it, the server context sends no kill command)
+## Cleanup failures and cancellation
 
-When `kill_on_exit` is left `False`, tmux may still exit after its last session
-ends according to its [`exit-empty` option](https://man.openbsd.org/tmux.1#exit-empty).
+If the body and teardown both fail, `BaseExceptionGroup` retains the body error followed by the cleanup error. This includes `KeyboardInterrupt` and `SystemExit`. `owner.cleanup_error` retains the latest teardown error, and `owner.closed` stays false until cleanup succeeds. Repair the cause and call `owner.close()` to retry. A successful retry clears the retained cleanup error.
 
-## Benefits
+`resource.own(timeout=5.0)` bounds acceptance and each cleanup attempt, including time spent waiting for another cleanup call. A command timeout kills and reaps the tmux client process; it cannot undo a remote operation that was already dispatched. The owner remains open for inspection and retry. Garbage collection releases local observation descriptors and does not destroy remote resources. These APIs are synchronous; they do not provide an asynchronous task-cancellation supervisor.
 
-Reaching for a context manager buys you a few things. Sessions, windows and
-panes clean themselves up the moment you leave the block, so you never manually
-call {meth}`~libtmux.Session.kill`, {meth}`~libtmux.Window.kill`, or
-{meth}`~libtmux.Pane.kill` and the code stays uncluttered. Because cleanup runs
-on the way out of the block, it fires even when an exception unwinds the stack —
-so you don't leak a stray session or pane on the error path. And when you nest
-contexts, the objects tear down in hierarchical order, which keeps tmux's own
-bookkeeping consistent. A server is the exception: call
-{meth}`~libtmux.Server.kill` yourself, or ask for it with `kill_on_exit`.
-
-## When to use
-
-Use context managers when you're writing test fixtures, running short-lived
-sessions, or managing several tmux servers that each need to disappear cleanly.
-They also pay off in any script that might raise partway through, or when you're
-spinning up an isolated environment that has to be cleaned up afterward.
-
-[target]: http://man.openbsd.org/OpenBSD-5.9/man1/tmux.1#COMMANDS
+The repository's `tests/test_ownership.py` executes adoption for all four resource types, replacement refusal, edited-handle cleanup, a missing socket with a live daemon, paired failures and retry after a hung client. `tests/test_example_harness.py` executes the ordinary example unchanged under both socket environment defaults. Creation recovery, discovery and find-or-create are separate implementation work; this ownership API alone does not establish those guarantees.
