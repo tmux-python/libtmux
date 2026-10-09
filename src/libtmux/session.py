@@ -24,6 +24,7 @@ from libtmux.common import (
 from libtmux.constants import WINDOW_DIRECTION_FLAG_MAP, OptionScope, WindowDirection
 from libtmux.formats import FORMAT_SEPARATOR, Format
 from libtmux.hooks import HooksMixin
+from libtmux.lifecycle import _creation, _creation_format
 from libtmux.neo import Obj, fetch_obj, fetch_objs
 from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
@@ -218,7 +219,7 @@ class Session(
         if previous is not None and not previous.closed:
             message = "this session already has an active or failed cleanup scope"
             raise RuntimeError(message)
-        self._scope_owner = self.own()
+        self._scope_owner = self._enter_owned()
         return self
 
     def __exit__(
@@ -1235,7 +1236,7 @@ class Session(
                 escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
             )
 
-        window_args += ("-F#{window_id}",)  # output
+        window_args += (f"-F{_creation_format('window', '#{window_id}')}",)
         if window_name is not None:
             window_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
 
@@ -1273,31 +1274,37 @@ class Session(
         if window_shell:
             window_args += (escape_trailing_separator(window_shell),)
 
-        cmd = self.cmd("new-window", *window_args, target=target)
+        if target is None:
+            target = self.session_id
+        if target is not None:
+            window_args = ("-t", str(target), *window_args)
+        with _creation(
+            self.server,
+            "window",
+            "new-window",
+            window_args,
+            parent=self,
+        ) as (cmd, receipt):
+            window_output = cmd.stdout[0]
+            window_formatters = dict(
+                zip(["window_id"], window_output.split(FORMAT_SEPARATOR), strict=False),
+            )
+            window = Window.from_window_id(
+                server=self.server,
+                window_id=window_formatters["window_id"],
+            )
+            window._creation_receipt = receipt
 
-        raise_if_stderr(cmd, "new-window")
-
-        window_output = cmd.stdout[0]
-
-        window_formatters = dict(
-            zip(["window_id"], window_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        window = Window.from_window_id(
-            server=self.server,
-            window_id=window_formatters["window_id"],
-        )
-
-        logger.info(
-            "window created",
-            extra=object_extra(
-                "new-window",
-                socket=self.server.socket_path or self.server.socket_name,
-                session=self.session_name,
-                window=window.window_name,
-                target=target,
-            ),
-        )
+            logger.info(
+                "window created",
+                extra=object_extra(
+                    "new-window",
+                    socket=self.server.socket_path or self.server.socket_name,
+                    session=self.session_name,
+                    window=window.window_name,
+                    target=target,
+                ),
+            )
 
         return window
 
