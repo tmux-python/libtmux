@@ -35,6 +35,7 @@ from libtmux.constants import (
 )
 from libtmux.formats import FORMAT_SEPARATOR
 from libtmux.hooks import HooksMixin
+from libtmux.lifecycle import _creation, _creation_format
 from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
 
@@ -228,7 +229,7 @@ class Pane(
         if previous is not None and not previous.closed:
             message = "this pane already has an active or failed cleanup scope"
             raise RuntimeError(message)
-        self._scope_owner = self.own()
+        self._scope_owner = self._enter_owned()
         return self
 
     def __exit__(
@@ -1500,7 +1501,7 @@ class Pane(
         if zoom:
             tmux_args += ("-Z",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", f"-F{_creation_format('pane', ''.join(tmux_formats))}")
 
         if start_directory:
             tmux_args += (
@@ -1545,37 +1546,34 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
-        pane_cmd = self.cmd("split-window", *tmux_args, target=target)
-
-        if pane_cmd.stderr:
-            if "pane too small" in pane_cmd.stderr:
-                raise exc.LibTmuxException(pane_cmd.stderr)
-
-            raise exc.LibTmuxException(
-                pane_cmd.stderr,
-                self.__dict__,
-                self.window.panes,
+        if target is None:
+            target = self.pane_id
+        if target is not None:
+            tmux_args = ("-t", str(target), *tmux_args)
+        with _creation(self.server, "pane", "split-window", tmux_args, parent=self) as (
+            pane_cmd,
+            receipt,
+        ):
+            pane_output = pane_cmd.stdout[0]
+            pane_formatters = dict(
+                zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
             )
+            pane = self.from_pane_id(
+                server=self.server, pane_id=pane_formatters["pane_id"]
+            )
+            pane._creation_receipt = receipt
 
-        pane_output = pane_cmd.stdout[0]
-
-        pane_formatters = dict(
-            zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
-
-        logger.info(
-            "pane created",
-            extra=object_extra(
-                "split-window",
-                socket=self.server.socket_path or self.server.socket_name,
-                session=self.session.session_name,
-                window=self.window.window_name,
-                pane=pane.pane_id,
-                target=target,
-            ),
-        )
+            logger.info(
+                "pane created",
+                extra=object_extra(
+                    "split-window",
+                    socket=self.server.socket_path or self.server.socket_name,
+                    session=self.session.session_name,
+                    window=self.window.window_name,
+                    pane=pane.pane_id,
+                    target=target,
+                ),
+            )
 
         return pane
 
