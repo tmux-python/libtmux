@@ -11,9 +11,7 @@ from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux.common import (
     _resolve_timeout,
-    get_version,
     raise_if_stderr,
-    tmux_cmd,
 )
 from libtmux.formats import FORMAT_SEPARATOR, Format
 
@@ -903,7 +901,7 @@ class Obj:
         # parse_output omits empty values, so a field tmux emptied is absent.
         fields, _ = get_output_format(
             list_cmd,
-            str(get_version(tmux_bin=self.server.tmux_bin)),
+            str(self.server._version),
         )
         for k in fields:
             if k not in obj:
@@ -1175,13 +1173,10 @@ def fetch_objs(
     True
     """
     effective_timeout = _resolve_timeout(timeout, server.timeout)
-    tmux_version = str(get_version(tmux_bin=server.tmux_bin))
+    tmux_version = str(server._version)
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    tmux_cmds: list[str | int] = [
-        *server._socket_args(),
-        list_cmd,
-    ]
+    tmux_cmds: list[str | int] = []
 
     if list_extra_args is not None and isinstance(list_extra_args, Iterable):
         tmux_cmds.extend(list(list_extra_args))
@@ -1191,11 +1186,13 @@ def fetch_objs(
 
     tmux_cmds.append(f"-F{format_string}")
 
-    proc = tmux_cmd(
-        *tmux_cmds,
-        tmux_bin=server.tmux_bin,
-        timeout=effective_timeout,
-    )
+    if timeout is _UNSET and server.timeout is None:
+        proc = server.cmd(list_cmd, *tmux_cmds)
+    else:
+        from libtmux.server import _ensure_server_cmd_supports_timeout
+
+        _ensure_server_cmd_supports_timeout(server)
+        proc = server.cmd(list_cmd, *tmux_cmds, timeout=effective_timeout)
 
     raise_if_stderr(proc, list_cmd)
 
@@ -1203,7 +1200,6 @@ def fetch_objs(
         parse_output(record, list_cmd, tmux_version)
         for record in _split_records(proc.stdout, len(_fields))
     ]
-
 
 def _is_target_not_found_error(stderr_text: str) -> bool:
     """Return True if tmux failed because the ``-t`` target does not exist.
