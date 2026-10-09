@@ -1183,7 +1183,9 @@ class Server(
             indefinitely. When omitted, inherits :attr:`Server.timeout`.
             Expiry kills and reaps the spawned tmux client and raises
             :exc:`~libtmux.exc.TmuxCommandTimeout`; a dispatched remote effect
-            may be uncertain.
+            may be uncertain. Output draining and reaping each allow up to 0.1
+            additional seconds; other processes holding the client's output
+            pipes are not terminated.
 
         Returns
         -------
