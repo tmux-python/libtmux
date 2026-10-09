@@ -12,6 +12,7 @@ import typing as t
 import pytest
 
 from libtmux import exc
+from libtmux._compat import BaseExceptionGroup
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.log_context import object_extra
 from libtmux.server import Server
@@ -383,7 +384,7 @@ def TestServer(
         for server in created_servers:
             try:
                 _reap_test_server(server)
-            except BaseException as error:  # noqa: BLE001
+            except BaseException as error:  # noqa: BLE001, PERF203
                 failures.append(error)
         if failures:
             message = "test server cleanup failed"
