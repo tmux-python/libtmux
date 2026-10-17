@@ -28,6 +28,7 @@ from libtmux._internal.env import (
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.support import versions
 from libtmux._internal.support.capabilities import capability_since
 from libtmux._internal.types import StrPath
 from libtmux.client import Client
@@ -36,7 +37,6 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
-    _raise_if_unusable_tmux,
     _resolve_timeout,
     _validate_timeout,
     get_version,
@@ -870,6 +870,8 @@ class Server(
         """
         try:
             res = self.cmd("list-sessions")
+        except exc.VersionTooLow:
+            raise
         except Exception:
             return False
         return res.returncode == 0
@@ -908,29 +910,23 @@ class Server(
             Honours :attr:`timeout` and raises
             :exc:`~libtmux.exc.TmuxCommandTimeout` when the probe times out.
         """
-        resolved = self.tmux_bin or shutil.which("tmux")
-        if resolved is None:
+        result = self.cmd("list-sessions")
+        if result.returncode:
+            raise subprocess.CalledProcessError(
+                result.returncode,
+                result.cmd,
+                output="\n".join(result.stdout),
+                stderr="\n".join(result.stderr),
+            )
+
+    def _version_endpoint(self) -> tuple[str, list[str]]:
+        binary = self.tmux_bin or shutil.which("tmux")
+        if binary is None:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
-
-        cmd_args: list[str] = [*self._socket_args(), "list-sessions"]
-        if self.config_file:
-            cmd_args.insert(0, f"-f{self.config_file}")
-
-        list_cmd = [resolved, *cmd_args]
-        try:
-            subprocess.check_call(
-                list_cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=self._timeout,
-            )
-        except subprocess.TimeoutExpired:
-            assert self._timeout is not None
-            raise exc.TmuxCommandTimeout(list_cmd, self._timeout) from None
-        except OSError as error:
-            _raise_if_unusable_tmux(error)
-            raise
+        # Selectors come from _socket_args(), which measures the socket path.
+        selectors: list[str] = self._socket_args()
+        return binary, selectors
 
     #
     # Command
@@ -1203,6 +1199,8 @@ class Server(
         >>> svr.is_alive()
         False
         """
+        if support.live_version(*self._version_endpoint()) is None:
+            return
         proc = self.cmd("kill-server")
         if proc.stderr:
             stderr_text = " ".join(str(line) for line in proc.stderr)
