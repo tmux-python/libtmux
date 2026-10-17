@@ -1201,6 +1201,7 @@ def fetch_objs(
         *tmux_cmds,
         tmux_bin=server.tmux_bin,
         timeout=effective_timeout,
+        _version_cache=server._version_cache,
     )
 
     raise_if_stderr(proc, list_cmd)

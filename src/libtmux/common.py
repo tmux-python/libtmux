@@ -511,6 +511,7 @@ class tmux_cmd:
         *args: CmdArg,
         tmux_bin: str | None = None,
         timeout: float | None = None,
+        _version_cache: versions.VersionCache | None = None,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
         resolved = tmux_bin or shutil.which("tmux")
@@ -522,65 +523,33 @@ class tmux_cmd:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
 
-        dispatched, marker = support.prepare(cmd)
+        deadline = (
+            None if validated_timeout is None else time.monotonic() + validated_timeout
+        )
+        cached = _version_cache is not None and bool(_version_cache)
+        dispatched, marker = versions.prepare(cmd, cache=_version_cache)
 
         log_extra = command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
         if log_extra is not None:
             logger.debug("tmux command dispatched", extra=log_extra)
 
-        try:
-            self.process = subprocess.Popen(
-                dispatched,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="backslashreplace",
-            )
-        except OSError as error:
-            _raise_if_unusable_tmux(error)
-            raise
-
-        deadline = (
-            None if validated_timeout is None else time.monotonic() + validated_timeout
+        stdout, stderr, returncode = self._dispatch(
+            dispatched,
+            deadline=deadline,
+            validated_timeout=validated_timeout,
         )
-        try:
-            while True:
-                if deadline is None:
-                    interval = None
-                else:
-                    remaining = deadline - time.monotonic()
-                    interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
-                try:
-                    stdout, stderr = self.process.communicate(timeout=interval)
-                    break
-                except subprocess.TimeoutExpired:
-                    if deadline is not None and time.monotonic() < deadline:
-                        continue
-                    if self.process.poll() is None:
-                        self.process.kill()
-                    self.process.wait()
-                    assert validated_timeout is not None
-                    raise exc.TmuxCommandTimeout(cmd, validated_timeout) from None
-            returncode = self.process.returncode
-        except BaseException as error:
-            try:
-                if not isinstance(error, exc.TmuxCommandTimeout):
-                    if self.process.poll() is None:
-                        self.process.kill()
-                    self.process.wait()
-            finally:
-                # Draining pipes after SIGKILL can hang on an inherited fd.
-                for stream in (
-                    self.process.stdin,
-                    self.process.stdout,
-                    self.process.stderr,
-                ):
-                    if stream is not None:
-                        stream.close()
-            raise
+        if cached and versions.daemon_gone(stderr):
+            # The cached daemon vanished; nothing ran, so check its version again.
+            assert _version_cache is not None
+            _version_cache.clear()
+            dispatched, marker = versions.prepare(cmd, cache=_version_cache)
+            stdout, stderr, returncode = self._dispatch(
+                dispatched,
+                deadline=deadline,
+                validated_timeout=validated_timeout,
+            )
 
-        support.check_result(stderr, marker)
+        versions.check_result(stderr, marker, cache=_version_cache)
         self.returncode = returncode
 
         stdout_split = stdout.split("\n")
@@ -611,6 +580,62 @@ class tmux_cmd:
                     "tmux_stderr_len": len(self.stderr),
                 },
             )
+
+    def _dispatch(
+        self,
+        argv: list[str],
+        *,
+        deadline: float | None,
+        validated_timeout: float | None,
+    ) -> tuple[str, str, int | None]:
+        try:
+            self.process = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="backslashreplace",
+            )
+        except OSError as error:
+            _raise_if_unusable_tmux(error)
+            raise
+
+        try:
+            while True:
+                if deadline is None:
+                    interval = None
+                else:
+                    remaining = deadline - time.monotonic()
+                    interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
+                try:
+                    stdout, stderr = self.process.communicate(timeout=interval)
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() < deadline:
+                        continue
+                    if self.process.poll() is None:
+                        self.process.kill()
+                    self.process.wait()
+                    assert validated_timeout is not None
+                    raise exc.TmuxCommandTimeout(self.cmd, validated_timeout) from None
+            return stdout, stderr, self.process.returncode
+        except BaseException as error:
+            try:
+                if not isinstance(error, exc.TmuxCommandTimeout):
+                    if self.process.poll() is None:
+                        self.process.kill()
+                    self.process.wait()
+            finally:
+                # Draining pipes after SIGKILL can hang on an inherited fd.
+                for stream in (
+                    self.process.stdin,
+                    self.process.stdout,
+                    self.process.stderr,
+                ):
+                    if stream is not None:
+                        stream.close()
+            raise
 
 
 class _TmuxVersionUnavailable(Exception):
