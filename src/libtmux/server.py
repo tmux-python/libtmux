@@ -105,7 +105,7 @@ def _fetch_or_empty(
             list_extra_args=list_extra_args,
             filter=filter,
         )
-    except exc.TmuxCommandTimeout:
+    except (exc.TmuxCommandTimeout, exc.VersionTooLow):
         raise
     except exc.LibTmuxException as e:
         if e.args and _is_daemon_not_up_error(str(e.args[0])):
@@ -3353,17 +3353,18 @@ class Server(
         tmux's ``list-sessions`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no sessions" from "tmux unreachable",
-        call :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A
-        swallowed failure is logged once at ``ERROR`` on ``libtmux.server``; see
-        :ref:`logging`.
+        is configured. Unsupported tmux reports raise
+        :exc:`~libtmux.exc.VersionTooLow`. To distinguish "no sessions" from
+        "tmux unreachable", call :meth:`Server.is_alive` or
+        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
+        ``ERROR`` on ``libtmux.server``; see :ref:`logging`.
         """
         try:
             sessions: list[Session] = [
                 Session(server=self, **obj)
                 for obj in fetch_objs(server=self, list_cmd="list-sessions")
             ]
-        except exc.TmuxCommandTimeout:
+        except (exc.TmuxCommandTimeout, exc.VersionTooLow):
             raise
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-sessions", error)
@@ -3420,8 +3421,9 @@ class Server(
         tmux's ``list-clients`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no clients attached" from "tmux
-        unreachable", call :meth:`Server.is_alive` or
+        is configured. Unsupported tmux reports raise
+        :exc:`~libtmux.exc.VersionTooLow`. To distinguish "no clients attached"
+        from "tmux unreachable", call :meth:`Server.is_alive` or
         :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
         ``ERROR`` on ``libtmux.server``.
 
@@ -3441,7 +3443,7 @@ class Server(
                 Client(server=self, **obj)
                 for obj in fetch_objs(server=self, list_cmd="list-clients")
             ]
-        except exc.TmuxCommandTimeout:
+        except (exc.TmuxCommandTimeout, exc.VersionTooLow):
             raise
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-clients", error)
