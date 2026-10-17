@@ -12,7 +12,7 @@ import typing as t
 import pytest
 
 from libtmux import exc
-from libtmux._internal.control_mode import ControlMode
+from libtmux._internal.control_mode import ControlMode, _require_release
 from libtmux._internal.env import resolve_socket_path
 from libtmux._internal.log_context import object_extra
 from libtmux.server import Server
@@ -320,9 +320,18 @@ def control_mode(
     """
 
     def _make_control_mode() -> ControlMode:
-        return ControlMode(server=server, session=session)
+        return _control_mode_for_test(server=server, session=session)
 
     return _make_control_mode
+
+
+def _control_mode_for_test(server: Server, session: Session) -> ControlMode:
+    """Skip positive control use when the daemon release is not qualified."""
+    try:
+        _require_release(server._get_version())
+    except exc.VersionTooLow as error:
+        pytest.skip(str(error))
+    return ControlMode(server=server, session=session)
 
 
 class ServerFactory(t.Protocol):
