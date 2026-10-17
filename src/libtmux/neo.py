@@ -1418,7 +1418,7 @@ def fetch_obj(
             list_extra_args=list_extra_args,
             timeout=timeout,
         )
-    except exc.TmuxCommandTimeout:
+    except (exc.TmuxCommandTimeout, exc.VersionTooLow):
         raise
     except exc.LibTmuxException as e:
         # Scoped missing targets arrive on stderr; keep lookup semantics aligned.
