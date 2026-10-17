@@ -20,7 +20,7 @@ import typing as t
 from dataclasses import dataclass
 
 from libtmux import exc
-from libtmux.common import TMUX_MIN_VERSION, _tmux_version_key
+from libtmux._internal.support.versions import MINIMUM, is_at_least
 
 SCHEMA = "libtmux-capabilities/1"
 PORT = "py"
@@ -111,9 +111,7 @@ class Daemon(t.NamedTuple):
 
     def supports(self, capability: str) -> bool:
         """Compare the daemon with the first release of this capability."""
-        return _tmux_version_key(self.version) >= _tmux_version_key(
-            capability_since(capability)
-        )
+        return is_at_least(self.version, capability_since(capability))
 
     def require(self, capability: str) -> None:
         """Fail before dispatch when the daemon lacks the requested feature."""
@@ -317,7 +315,7 @@ def manifest() -> dict[str, t.Any]:
     return {
         "schema": SCHEMA,
         "port": PORT,
-        "floor": {"minimum": TMUX_MIN_VERSION},
+        "floor": {"minimum": MINIMUM},
         "capabilities": [capability.to_manifest() for capability in CAPABILITIES],
         "workarounds": [],
     }
