@@ -27,6 +27,7 @@ from ._internal.log_context import (
     command_extra,
     redact_stdout,
 )
+from ._internal.support import versions
 from ._internal.types import StrPath
 from .formats import Format, _escape_format
 
@@ -40,7 +41,7 @@ _UNUSABLE_TMUX_ERRNOS = frozenset({errno.EACCES, errno.ENOENT, errno.ENOEXEC})
 _COMMUNICATE_SLICE_SECONDS = 86_400
 
 #: Minimum version of tmux required to run libtmux
-TMUX_MIN_VERSION = "3.3a"
+TMUX_MIN_VERSION = versions.MINIMUM
 
 #: Most recent version of tmux supported
 TMUX_MAX_VERSION = "3.7"
@@ -521,13 +522,15 @@ class tmux_cmd:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
 
+        dispatched, marker = support.prepare(cmd)
+
         log_extra = command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
         if log_extra is not None:
             logger.debug("tmux command dispatched", extra=log_extra)
 
         try:
             self.process = subprocess.Popen(
-                cmd,
+                dispatched,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -577,6 +580,7 @@ class tmux_cmd:
                         stream.close()
             raise
 
+        support.check_result(stderr, marker)
         self.returncode = returncode
 
         stdout_split = stdout.split("\n")
@@ -659,7 +663,10 @@ def _query_version(tmux_bin: str | None = None) -> str:
             raise _TmuxVersionUnavailable
         raise exc.VersionTooLow(proc.stderr)
 
-    return proc.stdout[0].split("tmux ")[1]
+    if len(proc.stdout) != 1 or not proc.stdout[0].startswith("tmux "):
+        msg = "tmux -V did not report a single version"
+        raise exc.VersionTooLow(msg)
+    return proc.stdout[0].removeprefix("tmux ")
 
 
 @functools.cache
@@ -837,7 +844,10 @@ def has_lt_version(max_version: str, tmux_bin: str | None = None) -> bool:
 
 
 def has_minimum_version(raises: bool = True, tmux_bin: str | None = None) -> bool:
-    """Return True if tmux meets version requirement. Version >= 3.3a.
+    """Return True if the executable meets the complete release minimum.
+
+    Commands check their connected daemon's version on their own. This helper preserves
+    patch letters and does not use the legacy normalized version cache.
 
     Parameters
     ----------
@@ -868,15 +878,13 @@ def has_minimum_version(raises: bool = True, tmux_bin: str | None = None) -> boo
         Versions will now remove trailing letters per
         `Issue 55 <https://github.com/tmux-python/tmuxp/issues/55>`_.
     """
-    current_version = get_version(tmux_bin=tmux_bin)
-    if current_version < LooseVersion(TMUX_MIN_VERSION):
+    try:
+        version = _query_version(tmux_bin=tmux_bin)
+        versions.require_version(version, minimum=TMUX_MIN_VERSION)
+    except (exc.VersionTooLow, _TmuxVersionUnavailable):
         if raises:
-            msg = (
-                f"libtmux only supports tmux {TMUX_MIN_VERSION} and greater. This "
-                f"system has {current_version} installed. Upgrade your "
-                "tmux to use libtmux, or use libtmux v0.48.x for older tmux versions."
-            )
-            raise exc.VersionTooLow(msg)
+            msg = f"libtmux only supports tmux {TMUX_MIN_VERSION} and greater"
+            raise exc.VersionTooLow(msg) from None
         return False
     return True
 
