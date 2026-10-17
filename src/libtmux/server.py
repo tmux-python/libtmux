@@ -28,7 +28,6 @@ from libtmux._internal.env import (
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
-from libtmux._internal.support import versions
 from libtmux._internal.support.capabilities import capability_since
 from libtmux._internal.types import StrPath
 from libtmux.client import Client
@@ -39,7 +38,6 @@ from libtmux.common import (
     _literal,
     _resolve_timeout,
     _validate_timeout,
-    get_version,
     has_gte_version,
     raise_if_stderr,
     tmux_cmd,
@@ -927,6 +925,9 @@ class Server(
         # Selectors come from _socket_args(), which measures the socket path.
         selectors: list[str] = self._socket_args()
         return binary, selectors
+
+    def _get_version(self) -> str:
+        return support.endpoint_version(*self._version_endpoint())
 
     #
     # Command
@@ -3255,7 +3256,7 @@ class Server(
             del os.environ["TMUX"]
 
         try:
-            tmux_version = str(get_version(tmux_bin=self.tmux_bin))
+            tmux_version = self._get_version()
             _fields, format_string = get_output_format("list-sessions", tmux_version)
 
             tmux_args: tuple[str | int, ...] = (
