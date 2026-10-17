@@ -14,6 +14,7 @@ import re
 import typing as t
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
+from libtmux import exc
 from libtmux.exc import (
     MultipleObjectsReturned as MultipleObjectsReturned,
     ObjectDoesNotExist as ObjectDoesNotExist,
@@ -133,6 +134,8 @@ def keygetter(
             else:
                 return None
 
+    except exc.VersionTooLow:
+        raise
     except Exception:
         logger.debug("key lookup failed for path: %r", path)
         return None
@@ -172,6 +175,8 @@ def parse_lookup(
         if path.endswith(lookup):
             field_name = path.split(lookup, maxsplit=1)[0]
             return keygetter(obj, field_name)
+    except exc.VersionTooLow:
+        raise
     except Exception:
         logger.debug("lookup parsing failed for path: %r", path)
     return None
