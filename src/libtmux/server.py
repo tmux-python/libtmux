@@ -695,6 +695,7 @@ class Server(
             _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
+        self._version_cache = versions.VersionCache()
         self._windows: list[WindowDict] = []
         self._panes: list[PaneDict] = []
 
@@ -966,7 +967,9 @@ class Server(
         return binary, selectors
 
     def _get_version(self) -> str:
-        return support.endpoint_version(*self._version_endpoint())
+        return versions.endpoint_version(
+            *self._version_endpoint(), cache=self._version_cache
+        )
 
     def _has_gte_version(self, minimum: str) -> bool:
         return versions.is_at_least(self._get_version(), minimum)
@@ -1178,6 +1181,7 @@ class Server(
             *cmd_args,
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
+            _version_cache=self._version_cache,
         )
 
     def _get_daemon(self) -> Daemon:
@@ -1324,9 +1328,15 @@ class Server(
         >>> svr.is_alive()
         False
         """
-        if support.live_version(*self._version_endpoint()) is None:
+        # Liveness is read afresh; the kill then reuses the version that read checked.
+        self._version_cache.clear()
+        binary, selectors = self._version_endpoint()
+        version = versions.live_version(binary, selectors)
+        if version is None:
             return
+        self._version_cache.put(binary, selectors, version)
         proc = self.cmd("kill-server")
+        self._version_cache.clear()
         if proc.stderr:
             stderr_text = " ".join(str(line) for line in proc.stderr)
             if _is_daemon_not_up_error(stderr_text):
