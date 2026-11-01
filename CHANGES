@@ -110,6 +110,18 @@ Malformed `terminal-features`, `terminal-overrides`, and `command-alias`
 entries produce one aggregate `WARNING` per option with the skipped-entry
 count.
 
+#### Request a terminal clipboard (#889)
+
+{meth}`~libtmux.Client.request_clipboard` asks a selected terminal for its
+clipboard on tmux 3.6a and later. It returns when tmux accepts the request.
+If the terminal replies with clipboard data, tmux creates a new paste buffer.
+
+#### Optional command deadlines
+
+Set deadlines for individual tmux commands while existing calls keep
+their blocking behavior. On expiry, libtmux cleans up its client;
+operations tmux already accepted can still take effect. (#807)
+
 ### Fixes
 
 #### Environment values stay masked in `show-environment` output and chained commands (#748)
@@ -144,16 +156,6 @@ forge additional log lines.
 {ref}`logging` documents logger ownership, levels, structured fields, failure
 routing, symmetric environment masking, handler filter placement, formatter
 field selection, and `caplog` assertions.
-
-### What's new
-
-#### Request a terminal clipboard (#889)
-
-{meth}`~libtmux.Client.request_clipboard` asks a selected terminal for its
-clipboard on tmux 3.6a and later. It returns when tmux accepts the request.
-If the terminal replies with clipboard data, tmux creates a new paste buffer.
-
-### Documentation
 
 #### tmux manual links
 
