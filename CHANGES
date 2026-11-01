@@ -13,6 +13,13 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 0.0.113. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Documentation
+
+#### Capture continuity at history limits
+
+The pane-capture guide explains when unchanged text can hide output lost
+at the history limit and why continuity can be unknown. (#808)
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
