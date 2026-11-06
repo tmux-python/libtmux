@@ -39,6 +39,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
+    _prepare_program_args,
     _raise_if_command_failed,
     _raise_if_unusable_tmux,
     _resolve_timeout,
@@ -69,6 +70,7 @@ from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Sequence
     from typing import Self, TypeAlias
 
     from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
@@ -3313,6 +3315,7 @@ class Server(
         detach_others: bool | None = None,
         no_size: bool | None = None,
         client_flags: str | None = None,
+        argv: Sequence[str] | None = None,
         **kwargs: object,
     ) -> Session:
         """Create new session, returns new :class:`Session`.
@@ -3326,6 +3329,10 @@ class Server(
 
         Parameters
         ----------
+        argv : Sequence[str], optional
+            Program and at least one argument, passed without shell expansion.
+            Mutually exclusive with the shell-command string. See
+            :doc:`/topics/program_arguments` for single-argument and escaping rules.
         session_name : str or Format, optional
             A :class:`~libtmux.Format` is expanded by tmux; a ``str`` is used as typed.
             ::
@@ -3403,6 +3410,7 @@ class Server(
         >>> server.new_session(session_name='my session')
         Session($4 my session)
         """
+        program_args = _prepare_program_args(window_command, argv)
         if isinstance(session_name, Format) and kill_session:
             msg = (
                 "kill_session=True needs a plain session name: a Format's name "
@@ -3492,8 +3500,7 @@ class Server(
                 for k, v in environment.items():
                     tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
-            if window_command:
-                tmux_args += (escape_trailing_separator(window_command),)
+            tmux_args += program_args
 
             if not attach:
                 if self._timeout is not None:

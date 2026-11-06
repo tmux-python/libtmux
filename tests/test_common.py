@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import locale
 import logging
 import os
 import pathlib
 import pickle
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +26,7 @@ from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux.common import (
     TMUX_MAX_VERSION,
     TMUX_MIN_VERSION,
+    escape_trailing_separator,
     get_libtmux_version,
     get_version,
     has_gt_version,
@@ -35,11 +38,16 @@ from libtmux.common import (
     session_check_name,
     tmux_cmd,
 )
+from libtmux.constants import WindowDirection
 
 if t.TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
     from libtmux.common import CmdArg
+    from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
+    from libtmux.window import Window
 
 version_regex = re.compile(r"([0-9]\.[0-9])|(master)")
 
@@ -498,6 +506,240 @@ def test_deadline_does_not_undo_an_accepted_mutation(server: Server) -> None:
             timeout=0.05,
         )
     assert server.cmd("show-options", "-gv", "@deadline-mutated").stdout == ["1"]
+
+
+@pytest.mark.parametrize(
+    "entrypoint",
+    [
+        "session",
+        "window",
+        "relative_window",
+        "pane",
+        "window_split",
+        "floating_pane",
+        "floating_window",
+        "respawn_pane",
+        "respawn_window",
+    ],
+)
+def test_program_argv_reaches_client_and_program(
+    entrypoint: str,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preserve argv at both boundaries across every creation/respawn facade."""
+    server = session.server
+    connected = server.cmd("display-message", "-p", "#{version}")
+    if entrypoint.startswith("floating") and LooseVersion(
+        connected.stdout[0]
+    ) < LooseVersion("3.7"):
+        pytest.skip("floating panes require tmux 3.7")
+    binary = shutil.which("tmux")
+    assert binary is not None
+    assert server.socket_name is not None
+    child_env = os.environ.copy()
+    child_env.pop("TMUX", None)
+    child_env.pop("TMUX_PANE", None)
+    prefix = [binary, "-L", server.socket_name]
+    received = tmp_path / "received.json"
+    program = tmp_path / "receiver.py"
+    program.write_text(
+        "import json,pathlib,subprocess,sys\n"
+        "pathlib.Path(sys.argv[1]).write_text(json.dumps(sys.argv[2:]))\n"
+        f"subprocess.run({[*prefix, 'wait-for', '-S', 'argv-ready']!r}, check=True)\n"
+        "sys.stdin.readline()\n",
+    )
+    (tmp_path / "-python").symlink_to(sys.executable)
+    arguments = [
+        "a b",
+        "",
+        "$HOME",
+        "$(printf expanded)",
+        "-n",
+        ";",
+        "tail;",
+        "\\;",
+        "\\\\;",
+        "mid;dle",
+        "#{pane_id}",
+        "one\ntwo",
+        "λ雪",
+    ]
+    argv = ["-python", str(program), str(received), *arguments]
+    environment = {"PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]}
+    monkeypatch.setenv("PATH", environment["PATH"])
+    calls: list[list[str]] = []
+    native_cmd = server.cmd
+
+    def record(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = native_cmd(cmd, *args, target=target, timeout=timeout)
+        calls.append(result.cmd)
+        return result
+
+    window = session.active_window
+    pane = window.active_pane
+    assert pane is not None
+    monkeypatch.setattr(server, "cmd", record)
+    if entrypoint == "session":
+        created = server.new_session(
+            session_name="argv", argv=argv, environment=environment
+        )
+        target = created.active_window.active_pane
+    elif entrypoint == "window":
+        target = session.new_window(argv=argv, environment=environment).active_pane
+    elif entrypoint == "relative_window":
+        target = window.new_window(
+            argv=argv,
+            environment=environment,
+            direction=WindowDirection.After,
+        ).active_pane
+    elif entrypoint == "pane":
+        target = pane.split(argv=argv, environment=environment)
+    elif entrypoint == "window_split":
+        target = window.split(argv=argv, environment=environment)
+    elif entrypoint == "floating_pane":
+        target = pane.new_pane(argv=argv, environment=environment)
+    elif entrypoint == "floating_window":
+        target = window.new_pane(argv=argv, environment=environment)
+    elif entrypoint == "respawn_pane":
+        pane.respawn(argv=argv, environment=environment, kill=True)
+        target = pane
+    else:
+        window.respawn(argv=argv, environment=environment, kill=True)
+        target = window.active_pane
+    subprocess.run(
+        [*prefix, "wait-for", "argv-ready"],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=1,
+        check=True,
+    )
+    assert json.loads(received.read_text()) == arguments
+    assert target is not None
+    target.refresh()
+    assert target.pane_dead == "0"
+    launches = [call for call in calls if "--" in call]
+    assert len(launches) == 1
+    encoded = [escape_trailing_separator(value) for value in argv]
+    assert launches[0][launches[0].index("--") :] == ["--", *encoded]
+
+
+def test_program_argv_invalid_inputs_preserve_existing_program(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject invalid argv before replacement, split, or respawn can mutate."""
+    server = session.server
+    window = session.active_window
+    pane = window.active_pane
+    assert pane is not None
+    original_pid = pane.pane_pid
+    initial = (len(server.sessions), len(session.windows), len(window.panes))
+    calls: list[str] = []
+    native_cmd = server.cmd
+
+    def record(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        calls.append(cmd)
+        return native_cmd(cmd, *args, target=target, timeout=timeout)
+
+    monkeypatch.setattr(server, "cmd", record)
+    argv_launchers: list[Callable[[Sequence[str]], Session | Window | Pane | None]] = [
+        lambda a: server.new_session(
+            session_name=session.session_name,
+            kill_session=True,
+            argv=a,
+        ),
+        lambda a: session.new_window(
+            window_index=str(window.window_index),
+            kill_existing=True,
+            argv=a,
+        ),
+        lambda a: window.new_window(argv=a),
+        lambda a: pane.split(argv=a),
+        lambda a: window.split(argv=a),
+        lambda a: pane.new_pane(argv=a),
+        lambda a: window.new_pane(argv=a),
+        lambda a: pane.respawn(kill=True, argv=a),
+        lambda a: window.respawn(kill=True, argv=a),
+    ]
+    conflict_launchers: list[
+        Callable[[Sequence[str], str], Session | Window | Pane | None]
+    ] = [
+        lambda a, s: server.new_session(
+            session_name=session.session_name,
+            kill_session=True,
+            window_command=s,
+            argv=a,
+        ),
+        lambda a, s: session.new_window(
+            window_index=str(window.window_index),
+            kill_existing=True,
+            window_shell=s,
+            argv=a,
+        ),
+        lambda a, s: window.new_window(window_shell=s, argv=a),
+        lambda a, s: pane.split(shell=s, argv=a),
+        lambda a, s: window.split(shell=s, argv=a),
+        lambda a, s: pane.new_pane(shell=s, argv=a),
+        lambda a, s: window.new_pane(shell=s, argv=a),
+        lambda a, s: pane.respawn(kill=True, shell=s, argv=a),
+        lambda a, s: window.respawn(kill=True, shell=s, argv=a),
+    ]
+    invalid_sequences: list[list[str]] = [
+        [],
+        ["cat"],
+        ["", "x"],
+        ["cat", "\0"],
+    ]
+    invalid_runtime_inputs: tuple[str | bytes | list[str | int], ...] = (
+        "cat -n",
+        b"cat",
+        ["cat", 1],
+    )
+    for launch in argv_launchers:
+        for argv in invalid_sequences:
+            with pytest.raises(ValueError, match="argv"):
+                launch(argv)
+        for bad_input in invalid_runtime_inputs:
+            with pytest.raises(TypeError, match="argv"):
+                launch(t.cast("Sequence[str]", bad_input))
+    for conflict_launch in conflict_launchers:
+        for shell_text in ["cat", ""]:
+            with pytest.raises(ValueError, match="argv"):
+                conflict_launch(["cat", "-n"], shell_text)
+    empty_launchers: list[Callable[[Sequence[str]], Pane]] = [
+        lambda a: pane.split(argv=a, empty=True),
+        lambda a: window.split(argv=a, empty=True),
+        lambda a: pane.new_pane(argv=a, empty=True),
+        lambda a: window.new_pane(argv=a, empty=True),
+    ]
+    for empty_launch in empty_launchers:
+        with pytest.raises(ValueError, match="empty"):
+            empty_launch(["cat", "-n"])
+    assert not set(calls) & {
+        "new-session",
+        "kill-session",
+        "new-window",
+        "split-window",
+        "new-pane",
+        "respawn-pane",
+        "respawn-window",
+    }
+    pane.refresh()
+    assert pane.pane_pid == original_pid
+    assert initial == (len(server.sessions), len(session.windows), len(window.panes))
 
 
 def test_has_version() -> None:
