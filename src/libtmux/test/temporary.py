@@ -8,7 +8,7 @@ import typing as t
 from libtmux.test.random import get_test_session_name, get_test_window_name
 
 if t.TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Sequence
 
     from libtmux._internal.types import StrPath
     from libtmux.constants import WindowDirection
@@ -33,6 +33,7 @@ def temp_session(
     detach_others: bool | None = None,
     no_size: bool | None = None,
     client_flags: str | None = None,
+    argv: Sequence[str] | None = None,
     **kwargs: object,
 ) -> Generator[Session, None, None]:
     """
@@ -83,6 +84,7 @@ def temp_session(
         detach_others=detach_others,
         no_size=no_size,
         client_flags=client_flags,
+        argv=argv,
         **kwargs,
     )
 
@@ -108,6 +110,7 @@ def temp_window(
     target_window: str | None = None,
     kill_existing: bool | None = None,
     select_existing: bool | None = None,
+    argv: Sequence[str] | None = None,
 ) -> Generator[Window, None, None]:
     """
     Return a context manager with a temporary window.
@@ -158,6 +161,7 @@ def temp_window(
         target_window=target_window,
         kill_existing=kill_existing,
         select_existing=select_existing,
+        argv=argv,
     )
 
     # Get ``window_id`` before returning it, it may be killed within context.
