@@ -23,6 +23,18 @@ prebuilt archives where available, and contributor documentation covers local
 multi-version setup with
 [`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
 
+### What's new
+
+#### Explicit session creation and reuse (#831)
+
+{meth}`~libtmux.Server.create_session`, {meth}`~libtmux.Server.reuse_session`, and
+{meth}`~libtmux.Server.find_or_create_session` return a
+{class}`~libtmux.FoundOrCreated` result with a session, created/reused disposition,
+and frozen identity observations. Reused sessions keep their programs and never
+acquire cleanup responsibility. A created result can clean up its session after
+verifying its native creation receipt, or preserve it explicitly.
+See {doc}`the session acquisition guide <api/libtmux.session_creation>`.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
