@@ -13,6 +13,16 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 0.0.113. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Features
+
+#### Own a fresh pane program (#823)
+
+`Session.run_program(argv)` starts a program in a new retained pane on tmux 3.8+.
+Its handle separates exit observation, bounded rendered capture, explicit pane
+termination, and cleanup. Cancelling a wait leaves the program running. The
+borrowed parent session survives cleanup; unknown exit evidence stays unknown.
+The library's core tmux minimum remains 3.2a.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict

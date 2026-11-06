@@ -3870,3 +3870,4 @@ class Server(
 
 
 _SERVER_CMD = Server.cmd
+_STOCK_SERVER_CMD = Server.cmd
