@@ -23,6 +23,16 @@ prebuilt archives where available, and contributor documentation covers local
 multi-version setup with
 [`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
 
+### Features
+
+#### Own a fresh pane program (#823)
+
+`Session.run_program(argv)` starts a program in a new retained pane on tmux 3.8+.
+Its handle separates exit observation, bounded rendered capture, explicit pane
+termination, and cleanup. Cancelling a wait leaves the program running. The
+borrowed parent session survives cleanup; unknown exit evidence stays unknown.
+The library's core tmux minimum remains 3.2a.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
