@@ -13,6 +13,18 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 0.0.113. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Explicit session creation and reuse (#831)
+
+{meth}`~libtmux.Server.create_session`, {meth}`~libtmux.Server.reuse_session`, and
+{meth}`~libtmux.Server.find_or_create_session` return a
+{class}`~libtmux.FoundOrCreated` result with a session, created/reused disposition,
+and frozen identity observations. Reused sessions keep their programs and never
+acquire cleanup responsibility. A created result can clean up its session after
+verifying its native creation receipt, or preserve it explicitly.
+See {doc}`the session acquisition guide <api/libtmux.session_creation>`.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
