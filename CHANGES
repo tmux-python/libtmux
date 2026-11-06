@@ -15,11 +15,12 @@ Local watch mode, the editor and CI use ty 0.0.113. CI checks the minimum suppor
 
 ### What's new
 
-#### Retained pane observations
+#### Retained pane observations (#810)
 
 Retain immutable pane text and capture details with
-`PaneObservation.capture()`, even after the pane changes or disappears.
-These sampled values remain readable without another tmux query. (#810)
+{meth}`PaneObservation.capture() <libtmux.PaneObservation.capture>`, even after
+the pane changes or disappears. These sampled values remain readable without
+another tmux query.
 
 ## libtmux 0.70.0 (2026-11-28)
 
