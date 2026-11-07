@@ -59,6 +59,11 @@ One tmux-side behavior change is worth knowing: on 3.7c, creating a floating
 pane with {meth}`~libtmux.Pane.new_pane` in a zoomed window unzooms the
 window, where tmux 3.7 through 3.7b left it zoomed.
 
+#### Local Node.js selection
+
+The development checkout no longer selects a Node.js version through
+`.nvmrc`. The optional Markdown formatter uses your installed Prettier.
+
 ## libtmux 0.69.0 (2026-11-27)
 
 libtmux 0.69.0 leaves a running {class}`~libtmux.Server` alive when exiting a
