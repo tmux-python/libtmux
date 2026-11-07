@@ -33,6 +33,8 @@ multi-version setup with
 and frozen identity observations. Reused sessions keep their programs and never
 acquire cleanup responsibility. A created result can clean up its session after
 verifying its native creation receipt, or preserve it explicitly.
+Concurrent-creation conflicts receive one reconciliation lookup with a
+one-second client wait limit.
 See {doc}`the session acquisition guide <api/libtmux.session_creation>`.
 
 ## libtmux 0.70.0 (2026-11-28)
