@@ -14,6 +14,7 @@ from libtmux._internal.protocols import (
     SupportsTmuxVersion,
 )
 from libtmux.engine import TmuxEngine, TmuxRequest, TmuxResult
+from libtmux.test.replay import Exchange, SerializedExchange, SerializedTape
 
 if t.TYPE_CHECKING:
     from libtmux._internal.connection import ServerConnection
@@ -225,3 +226,41 @@ class RecordingEngine:
             self.results.extend(results)
             return results
         return [self.execute(req) for req in batch]
+
+    @property
+    def tape(self) -> tuple[Exchange, ...]:
+        """Ordered :class:`~libtmux.test.Exchange` pairs for replay."""
+        return tuple(
+            Exchange(
+                commands=req.commands,
+                result=TmuxResult(
+                    argv=res.argv,
+                    stdout=res.stdout,
+                    stderr=res.stderr,
+                    returncode=res.returncode,
+                ),
+            )
+            for req, res in zip(self.requests, self.results, strict=True)
+        )
+
+    def to_dict(self) -> SerializedTape:
+        """Serialize recorded exchanges into a JSON-compatible dictionary."""
+        tmux_ver = (
+            self._inner.tmux_version()
+            if isinstance(self._inner, SupportsTmuxVersion)
+            else None
+        )
+        exchanges: list[SerializedExchange] = [
+            {
+                "commands": [list(cmd) for cmd in ex.commands],
+                "argv": list(ex.result.argv),
+                "stdout": ex.result.stdout.decode("utf-8", errors="replace"),
+                "stderr": ex.result.stderr.decode("utf-8", errors="replace"),
+                "returncode": ex.result.returncode,
+            }
+            for ex in self.tape
+        ]
+        return {
+            "tmux_version": tmux_ver,
+            "exchanges": exchanges,
+        }
