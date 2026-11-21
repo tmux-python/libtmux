@@ -166,8 +166,8 @@ omit = [
   "*/_compat.py",
   "*/_vendor/*",
   "docs/conf.py",
-  "tests/test_*.py",
-  "tests/*/test_*.py",
+  "scripts/**/*.py",
+  "tests/**/test_*.py",
 ]
 
 [tool.coverage.report]
