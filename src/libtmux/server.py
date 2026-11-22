@@ -78,7 +78,6 @@ from .common import (
 from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
-    import types
     from typing import Self, TypeAlias
 
     from libtmux.discovery import DiscoveryResult

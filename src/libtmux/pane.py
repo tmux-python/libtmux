@@ -40,20 +40,14 @@ from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
-    import sys
     import types
-    from typing import Never
+    from typing import Never, Self
 
     from libtmux.formats import Format
 
     from .server import Server
     from .session import Session
     from .window import Window
-
-    if sys.version_info >= (3, 11):
-        from typing import Self
-    else:
-        from typing_extensions import Self
 
 logger = logging.getLogger(__name__)
 
