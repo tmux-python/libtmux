@@ -34,6 +34,7 @@ from libtmux.window import Window
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
     from libtmux.common import tmux_cmd
+    from libtmux.pytest_plugin import ServerFactory
     from libtmux.session import Session
 
 logger = logging.getLogger(__name__)
@@ -724,7 +725,7 @@ def test_socket_name_precedence(server: Server) -> None:
             myserver2.kill()
 
 
-def test_server_context_manager(TestServer: t.Callable[..., Server]) -> None:
+def test_server_context_manager(TestServer: ServerFactory) -> None:
     """Leaving the block does not kill the server, even one it started."""
     with TestServer() as server:
         session = server.new_session()
@@ -743,7 +744,7 @@ def test_server_context_manager(TestServer: t.Callable[..., Server]) -> None:
 )
 @pytest.mark.parametrize("raises", [False, True], ids=["normal", "exception"])
 def test_server_context_manager_spares_borrowed_server(
-    TestServer: t.Callable[..., Server],
+    TestServer: ServerFactory,
     appears_during_scope: bool,
     raises: bool,
 ) -> None:
@@ -822,7 +823,7 @@ def test_server_context_manager_spares_the_default_socket(
 
 
 def test_server_context_manager_kill_on_exit_true(
-    TestServer: t.Callable[..., Server],
+    TestServer: ServerFactory,
 ) -> None:
     """``kill_on_exit=True`` kills a live server the block did not start."""
     pre_existing = TestServer()
@@ -838,7 +839,7 @@ def test_server_context_manager_kill_on_exit_true(
 
 
 def test_server_context_manager_kill_on_exit_true_when_block_started_it(
-    TestServer: t.Callable[..., Server],
+    TestServer: ServerFactory,
 ) -> None:
     """``kill_on_exit=True`` tears down a server the block itself started."""
     with TestServer(kill_on_exit=True) as scoped:
