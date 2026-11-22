@@ -223,6 +223,13 @@ window, where tmux 3.7 through 3.7b left it zoomed.
 The development checkout no longer selects a Node.js version through
 `.nvmrc`. The optional Markdown formatter uses your installed Prettier.
 
+#### Type checking with ty (#682)
+
+[ty](https://docs.astral.sh/ty/) (`ty>=0.0.107`) replaces mypy for static type
+checking in development and CI (`uv run ty check`, `just ty`), paired with
+[Ruff](https://docs.astral.sh/ruff/)'s `ANN` rules for parameter and return
+annotations.
+
 ## libtmux 0.69.0 (2026-11-27)
 
 libtmux 0.69.0 leaves a running {class}`~libtmux.Server` alive when exiting a
