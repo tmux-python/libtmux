@@ -8,7 +8,6 @@ import typing as t
 from libtmux.test.random import get_test_session_name, get_test_window_name
 
 if t.TYPE_CHECKING:
-    import sys
     from collections.abc import Generator
 
     from libtmux._internal.types import StrPath
@@ -16,9 +15,6 @@ if t.TYPE_CHECKING:
     from libtmux.server import DashLiteral, Server
     from libtmux.session import Session
     from libtmux.window import Window
-
-    if sys.version_info >= (3, 11):
-        pass
 
 
 @contextlib.contextmanager
