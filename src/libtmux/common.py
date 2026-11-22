@@ -60,7 +60,12 @@ def _raise_if_unusable_tmux(error: OSError) -> None:
 class CmdProtocol(t.Protocol):
     """Command protocol for tmux command."""
 
-    def __call__(self, cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def __call__(
+        self,
+        cmd: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         """Wrap tmux_cmd."""
         ...
 
@@ -68,15 +73,20 @@ class CmdProtocol(t.Protocol):
 class CmdMixin:
     """Command mixin for tmux command."""
 
-    cmd: CmdProtocol
+    def cmd(
+        self,
+        cmd: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
+        """Execute tmux command."""
+        raise NotImplementedError
 
 
-class EnvironmentMixin:
+class EnvironmentMixin(CmdMixin):
     """Mixin for manager session and server level environment variables in tmux."""
 
-    _add_option = None
-
-    cmd: CmdProtocol
+    _add_option: str | None = None
 
     def __init__(self, add_option: str | None = None) -> None:
         self._add_option = add_option
@@ -243,12 +253,11 @@ class EnvironmentMixin:
         str
             Value of environment variable
         """
-        tmux_args: tuple[str | int, ...] = ()
-
+        tmux_args: list[str] = ["show-environment"]
         if self._add_option:
-            tmux_args += (self._add_option,)
-        tmux_args += (name,)
-        cmd = self.cmd("show-environment", *tmux_args)
+            tmux_args.append(self._add_option)
+        tmux_args.append(name)
+        cmd = self.cmd(*tmux_args)
         output = cmd.stdout
         opts = [tuple(item.split("=", 1)) for item in output]
         opts_dict: dict[str, str | bool] = {}
@@ -491,17 +500,20 @@ class tmux_cmd:
         Renamed from ``tmux`` to ``tmux_cmd``.
     """
 
+    cmd: list[str]
+    returncode: int | None
+    stdout: list[str]
+    stderr: list[str]
+
     def __init__(
         self,
-        *args: t.Any,
+        *args: object,
         tmux_bin: str | None = None,
         timeout: float | None = None,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
         resolved = tmux_bin or shutil.which("tmux")
-        cmd = [resolved or "tmux"]
-        cmd += args  # add the command arguments to cmd
-        cmd = [str(c) for c in cmd]
+        cmd = [resolved or "tmux", *(str(c) for c in args)]
 
         self.cmd = cmd
 
@@ -529,7 +541,6 @@ class tmux_cmd:
         deadline = (
             None if validated_timeout is None else time.monotonic() + validated_timeout
         )
-        completed = False
         try:
             while True:
                 if deadline is None:
@@ -539,7 +550,6 @@ class tmux_cmd:
                     interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
                 try:
                     stdout, stderr = self.process.communicate(timeout=interval)
-                    completed = True
                     break
                 except subprocess.TimeoutExpired:
                     if deadline is not None and time.monotonic() < deadline:
@@ -550,15 +560,13 @@ class tmux_cmd:
                     assert validated_timeout is not None
                     raise exc.TmuxCommandTimeout(cmd, validated_timeout) from None
             returncode = self.process.returncode
-        except exc.TmuxCommandTimeout:
-            raise
-        except BaseException:
-            if self.process.poll() is None:
-                self.process.kill()
-            self.process.wait()
-            raise
-        finally:
-            if not completed:
+        except BaseException as error:
+            try:
+                if not isinstance(error, exc.TmuxCommandTimeout):
+                    if self.process.poll() is None:
+                        self.process.kill()
+                    self.process.wait()
+            finally:
                 # Draining pipes after SIGKILL can hang on an inherited fd.
                 for stream in (
                     self.process.stdin,
@@ -567,6 +575,7 @@ class tmux_cmd:
                 ):
                     if stream is not None:
                         stream.close()
+            raise
 
         self.returncode = returncode
 
