@@ -17,6 +17,7 @@ from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.support.capabilities import capability_since
+from libtmux._internal.types import StrPath
 from libtmux.common import (
     _format_arg,
     _format_path_arg,
@@ -43,7 +44,6 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
-    from libtmux._internal.types import StrPath
     from libtmux.formats import Format
 
     from .server import Server
@@ -419,7 +419,7 @@ class Pane(
     def cmd(
         self,
         cmd: str,
-        *args: object,
+        *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
@@ -2792,6 +2792,7 @@ class Pane(
         >>> pane.reset()
         Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
         """
+        assert self.pane_id is not None
         self.server.cmd(
             "send-keys",
             "-t",

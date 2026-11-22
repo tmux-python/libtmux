@@ -29,6 +29,7 @@ from libtmux._internal.env import (
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.support.capabilities import capability_since
+from libtmux._internal.types import StrPath
 from libtmux.client import Client
 from libtmux.common import (
     _format_arg,
@@ -65,7 +66,6 @@ if t.TYPE_CHECKING:
     import types
     from typing import Self, TypeAlias
 
-    from libtmux._internal.types import StrPath
     from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
 
     DashLiteral: TypeAlias = t.Literal["-"]
@@ -184,7 +184,7 @@ def _should_omit_unbounded_timeout(server: Server) -> bool:
 def _dispatch_scoped_cmd(
     server: Server,
     cmd: str,
-    *args: object,
+    *args: StrPath | int,
     target: str | int | None = None,
     timeout: float | _UnsetType | None = _UNSET,
 ) -> tmux_cmd:
@@ -1025,7 +1025,7 @@ class Server(
     def cmd(
         self,
         cmd: str,
-        *args: object,
+        *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
@@ -1130,7 +1130,7 @@ class Server(
             else:
                 raise exc.UnknownColorOption
 
-        cmd_args: list[object] = (
+        cmd_args: list[StrPath | int] = (
             ["-t", str(target), *args] if target is not None else [*args]
         )
 

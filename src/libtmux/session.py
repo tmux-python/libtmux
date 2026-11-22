@@ -15,6 +15,7 @@ import warnings
 
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.types import StrPath
 from libtmux.common import (
     escape_trailing_separator,
     has_gte_version,
@@ -42,9 +43,6 @@ from .common import (
 if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
-
-    from libtmux._internal.types import StrPath
-    from libtmux.common import tmux_cmd
 
     from .server import Server
 
@@ -517,7 +515,7 @@ class Session(
     def cmd(
         self,
         cmd: str,
-        *args: object,
+        *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:

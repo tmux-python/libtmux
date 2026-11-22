@@ -27,10 +27,10 @@ from ._internal.log_context import (
     command_extra,
     redact_stdout,
 )
+from ._internal.types import StrPath
 from .formats import Format, _escape_format
 
-if t.TYPE_CHECKING:
-    from libtmux._internal.types import StrPath
+CmdArg: t.TypeAlias = StrPath | int
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ class CmdProtocol(t.Protocol):
     def __call__(
         self,
         cmd: str,
-        *args: object,
+        *args: CmdArg,
         target: str | int | None = None,
     ) -> tmux_cmd:
         """Wrap tmux_cmd."""
@@ -76,7 +76,7 @@ class CmdMixin:
     def cmd(
         self,
         cmd: str,
-        *args: object,
+        *args: CmdArg,
         target: str | int | None = None,
     ) -> tmux_cmd:
         """Execute tmux command."""
@@ -507,7 +507,7 @@ class tmux_cmd:
 
     def __init__(
         self,
-        *args: object,
+        *args: CmdArg,
         tmux_bin: str | None = None,
         timeout: float | None = None,
     ) -> None:

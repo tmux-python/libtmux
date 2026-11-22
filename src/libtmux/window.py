@@ -14,6 +14,7 @@ import warnings
 
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.types import StrPath
 from libtmux.common import (
     _format_arg,
     _format_path_arg,
@@ -43,7 +44,6 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
-    from libtmux._internal.types import StrPath
     from libtmux.formats import Format
     from libtmux.options import OptionValue
 
@@ -561,7 +561,7 @@ class Window(
     def cmd(
         self,
         cmd: str,
-        *args: object,
+        *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
