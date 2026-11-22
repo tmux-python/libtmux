@@ -688,14 +688,15 @@ def test_options_warning_logging_schema(
 ) -> None:
     """Malformed values produce one aggregate warning without traceback data."""
     from libtmux._internal.sparse_array import SparseArray
-    from libtmux.options import explode_complex
+    from libtmux.options import ExplodedUntypedOptionsDict, explode_complex
 
-    bad_options: SparseArray[str | int] = SparseArray()
+    bad_options: SparseArray[str | int | bool | None] = SparseArray()
     for index, bad_value in enumerate(bad_values):
         bad_options[index] = bad_value
+    payload: ExplodedUntypedOptionsDict = {option_key: bad_options}
 
     with caplog.at_level(logging.WARNING, logger="libtmux.options"):
-        explode_complex({option_key: bad_options})  # type: ignore[dict-item]
+        explode_complex(payload)
 
     records = [
         record
@@ -703,8 +704,8 @@ def test_options_warning_logging_schema(
         if getattr(record, "tmux_option_key", None) == option_key
     ]
     assert len(records) == 1
-    record = t.cast(t.Any, records[0])
-    assert record.tmux_option_skipped == len(bad_values)
+    record = records[0]
+    assert getattr(record, "tmux_option_skipped", None) == len(bad_values)
     assert record.exc_info is None
 
 
@@ -911,6 +912,7 @@ def test_environment_round_trip_redacts_cmd_and_stdout_only_in_logs(
         session_env = session.show_environment()
         server_env = server.show_environment()
         session_val = session.getenv("DEPLOY_KEY")
+        assert session.session_id is not None
         dash_proc = tmux_cmd(
             socket_arg,
             "show-environment",
