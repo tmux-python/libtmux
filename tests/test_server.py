@@ -724,7 +724,7 @@ def test_socket_name_precedence(server: Server) -> None:
             myserver2.kill()
 
 
-def test_server_context_manager(TestServer: type[Server]) -> None:
+def test_server_context_manager(TestServer: t.Callable[..., Server]) -> None:
     """Leaving the block does not kill the server, even one it started."""
     with TestServer() as server:
         session = server.new_session()
@@ -743,7 +743,7 @@ def test_server_context_manager(TestServer: type[Server]) -> None:
 )
 @pytest.mark.parametrize("raises", [False, True], ids=["normal", "exception"])
 def test_server_context_manager_spares_borrowed_server(
-    TestServer: type[Server],
+    TestServer: t.Callable[..., Server],
     appears_during_scope: bool,
     raises: bool,
 ) -> None:
@@ -758,6 +758,10 @@ def test_server_context_manager_spares_borrowed_server(
         if raises
         else contextlib.nullcontext()
     )
+    session = None
+    pane = None
+    pane_pid: str | None = None
+    server_pid: list[str] = []
     with expectation as caught, Server(socket_name=owner.socket_name) as scoped:
         if appears_during_scope:
             owner.new_session(session_name="important-work", shell_command="exec cat")
@@ -775,6 +779,9 @@ def test_server_context_manager_spares_borrowed_server(
     if raises:
         assert caught is not None
         assert caught.value is failure
+    assert session is not None
+    assert pane is not None
+    assert pane_pid is not None
     assert owner.is_alive()
     assert [item.session_id for item in owner.sessions] == [session.session_id]
     assert owner.cmd("display-message", "-p", "#{pid}").stdout == server_pid
@@ -815,7 +822,7 @@ def test_server_context_manager_spares_the_default_socket(
 
 
 def test_server_context_manager_kill_on_exit_true(
-    TestServer: type[Server],
+    TestServer: t.Callable[..., Server],
 ) -> None:
     """``kill_on_exit=True`` kills a live server the block did not start."""
     pre_existing = TestServer()
@@ -831,7 +838,7 @@ def test_server_context_manager_kill_on_exit_true(
 
 
 def test_server_context_manager_kill_on_exit_true_when_block_started_it(
-    TestServer: type[Server],
+    TestServer: t.Callable[..., Server],
 ) -> None:
     """``kill_on_exit=True`` tears down a server the block itself started."""
     with TestServer(kill_on_exit=True) as scoped:
@@ -967,8 +974,10 @@ def test_tmux_bin_custom_path(caplog: pytest.LogCaptureFixture) -> None:
         assert s.tmux_bin == tmux_path
         with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
             s.cmd("list-sessions")
-        running_records = [r for r in caplog.records if hasattr(r, "tmux_cmd")]
-        assert any(tmux_path in r.tmux_cmd for r in running_records)
+        running_records = [
+            str(r.tmux_cmd) for r in caplog.records if hasattr(r, "tmux_cmd")
+        ]
+        assert any(tmux_path in cmd_line for cmd_line in running_records)
     finally:
         if s.is_alive():
             s.kill()
@@ -1170,11 +1179,15 @@ def test_command_prompt_extra_flags(
         stderr: t.ClassVar[list[str]] = []
         stdout: t.ClassVar[list[str]] = []
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> object:
         if cmd == "command-prompt":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     server.command_prompt("set -g @x '%1'", **kwargs)
@@ -1321,11 +1334,15 @@ def test_display_menu_flags(
         stderr: t.ClassVar[list[str]] = []
         stdout: t.ClassVar[list[str]] = []
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> object:
         if cmd == "display-menu":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     server.display_menu(*items, **kwargs)
@@ -1390,11 +1407,15 @@ def test_refresh_client_request_clipboard(
         stderr: t.ClassVar[list[str]] = []
         stdout: t.ClassVar[list[str]] = []
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> object:
         if cmd == "refresh-client":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     if has_gte_version("3.7", tmux_bin=server.tmux_bin):
@@ -1445,11 +1466,15 @@ def test_server_access_argv(
         stderr: t.ClassVar[list[str]] = []
         stdout: t.ClassVar[list[str]] = []
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> object:
         if cmd == "server-access":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
 
@@ -2274,11 +2299,15 @@ def test_run_shell_command_starting_with_a_dash(
         capabilities._BY_ID, entry.id, dataclasses.replace(entry, since="1.0")
     )
     server = session.server
-    seen: list[tuple[t.Any, ...]] = []
+    seen: list[tuple[object, ...]] = []
 
-    def record(cmd: str, *args: t.Any, **kwargs: t.Any) -> t.Any:
+    def record(
+        cmd: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> object:
         seen.append((cmd, *args))
-        return real_cmd("display-message", "-p", "")
+        return real_cmd("display-message", "-p", "", target=target)
 
     real_cmd = server.cmd
     monkeypatch.setattr(server, "cmd", record)

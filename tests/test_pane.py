@@ -600,9 +600,13 @@ def test_send_keys_flag_only_reset_emits_clean_argv(
     captured: list[tuple[str, ...]] = []
     real_cmd = pane.cmd
 
-    def fake_cmd(cmd_name: str, *args: t.Any, **kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd_name: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> object:
         captured.append((cmd_name, *(str(a) for a in args)))
-        return real_cmd(cmd_name, *args, **kw)
+        return real_cmd(cmd_name, *args, target=target)
 
     monkeypatch.setattr(pane, "cmd", fake_cmd)
 
@@ -623,9 +627,13 @@ def test_send_keys_flag_only_repeat_emits_dash_N(
     captured: list[tuple[str, ...]] = []
     real_cmd = pane.cmd
 
-    def fake_cmd(cmd_name: str, *args: t.Any, **kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd_name: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> object:
         captured.append((cmd_name, *(str(a) for a in args)))
-        return real_cmd(cmd_name, *args, **kw)
+        return real_cmd(cmd_name, *args, target=target)
 
     monkeypatch.setattr(pane, "cmd", fake_cmd)
 
@@ -1046,11 +1054,31 @@ def test_display_panes(
         pane.display_panes()
 
 
+class DisplayPopupKwargs(t.TypedDict, total=False):
+    """Keyword arguments forwarded to :meth:`Pane.display_popup` in tests."""
+
+    close_existing: bool | None
+    target_client: str | None
+    width: int | str | None
+    height: int | str | None
+    x: int | str | None
+    y: int | str | None
+    start_directory: pathlib.Path | str | None
+    title: str | None
+    border_lines: str | None
+    style: str | None
+    border_style: str | None
+    environment: dict[str, str] | None
+    no_border: bool | None
+    close_on_any_key: bool | None
+    no_keys: bool | None
+
+
 class DisplayPopupCase(t.NamedTuple):
     """Test case for display_popup() flag variations."""
 
     test_id: str
-    kwargs: dict[str, t.Any]
+    kwargs: DisplayPopupKwargs
     min_tmux_version: str | None
 
 
@@ -1132,7 +1160,7 @@ def terminal_client(server: Server, session: Session) -> t.Iterator[str]:
 )
 def test_display_popup_flags(
     test_id: str,
-    kwargs: dict[str, t.Any],
+    kwargs: DisplayPopupKwargs,
     min_tmux_version: str | None,
     terminal_client: str,
     session: Session,
@@ -1151,9 +1179,11 @@ def test_display_popup_flags(
     pane = session.active_window.active_pane
     assert pane is not None
 
-    call_kwargs = {"command": f"touch {marker}", "close_on_exit": True, **kwargs}
-
-    pane.display_popup(**call_kwargs)
+    pane.display_popup(
+        command=f"touch {marker}",
+        close_on_exit=True,
+        **kwargs,
+    )
 
     assert marker.exists()
 
