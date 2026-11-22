@@ -41,9 +41,8 @@ from .common import PaneDict, WindowOptionDict
 from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
-    import sys
     import types
-    from typing import Never
+    from typing import Never, Self
 
     from libtmux.formats import Format
     from libtmux.options import OptionValue
@@ -51,11 +50,6 @@ if t.TYPE_CHECKING:
     from .common import PaneDict, WindowOptionDict
     from .server import Server
     from .session import Session
-
-    if sys.version_info >= (3, 11):
-        from typing import Self
-    else:
-        from typing_extensions import Self
 
 
 logger = logging.getLogger(__name__)
