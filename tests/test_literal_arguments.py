@@ -16,15 +16,17 @@ import typing as t
 import pytest
 
 from libtmux import exc
+from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.support import capabilities
-from libtmux.common import escape_trailing_separator, has_gte_version
+from libtmux.common import escape_trailing_separator, has_gte_version, tmux_cmd
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
-    from libtmux.common import CmdMixin
+    from libtmux.common import CmdArg
     from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
+    from libtmux.window import Window
 
 # A value ending in ";", a value ending in the escaped form, a lone ";" and
 # a value whose last two characters are both separators.
@@ -462,38 +464,41 @@ class CapturedCmd(t.NamedTuple):
     """Arguments of the one command a method sent through ``cmd()``."""
 
     name: str
-    args: tuple[object, ...]
+    args: tuple[CmdArg, ...]
 
 
 def capture_cmd(
     monkeypatch: pytest.MonkeyPatch,
-    obj: CmdMixin,
+    obj: Server | Session | Window | Pane,
     command: str,
 ) -> list[CapturedCmd]:
     """Record calls to ``command`` on ``obj`` instead of sending them to tmux."""
     captured: list[CapturedCmd] = []
     real_cmd = obj.cmd
 
-    class _Result:
-        stderr: t.ClassVar[list[str]] = []
-        stdout: t.ClassVar[list[str]] = []
-        returncode = 0
+    class _Result(tmux_cmd):
+        def __init__(self) -> None:
+            self.cmd = [command]
+            self.stderr = []
+            self.stdout = []
+            self.returncode = 0
 
     def fake_cmd(
         name: str,
-        *args: object,
+        *args: CmdArg,
         target: str | int | None = None,
-    ) -> object:
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if name == command:
             captured.append(CapturedCmd(name, args))
             return _Result()
-        return real_cmd(name, *args, target=target)
+        return real_cmd(name, *args, target=target, timeout=timeout)
 
     monkeypatch.setattr(obj, "cmd", fake_cmd)
     return captured
 
 
-def flag_value(args: tuple[object, ...], flag: str) -> str:
+def flag_value(args: tuple[CmdArg, ...], flag: str) -> str:
     """Return the argument that follows ``flag``."""
     return str(args[args.index(flag) + 1])
 

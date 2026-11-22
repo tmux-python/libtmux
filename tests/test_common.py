@@ -37,6 +37,7 @@ from libtmux.common import (
 )
 
 if t.TYPE_CHECKING:
+    from libtmux.common import CmdArg
     from libtmux.server import Server
     from libtmux.session import Session
 
@@ -52,8 +53,23 @@ def test_command_deadline_reaps_only_its_client(
     processes: list[subprocess.Popen[str]] = []
     spawn = subprocess.Popen
 
-    def record(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
-        process = spawn(*args, **kwargs)
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        process = spawn(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
         processes.append(process)
         return process
 
@@ -277,19 +293,16 @@ def test_object_deadline_refuses_custom_dispatch_without_explicit_timeout(
     monkeypatch: pytest.MonkeyPatch, scope: str, dispatch: str
 ) -> None:
     """A custom Server.cmd without an explicit timeout param refuses explicit bounds."""
-    calls: list[dict[str, t.Any]] = []
+    calls: list[dict[str, object]] = []
     result = t.cast("tmux_cmd", object())
 
-    def custom(*_args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def custom(*_args: object, **kwargs: object) -> tmux_cmd:
         calls.append(kwargs)
         return result
 
     server: libtmux.Server
     if dispatch == "subclass":
-
-        class RoutedServer(libtmux.Server):
-            cmd = custom
-
+        RoutedServer = type("RoutedServer", (libtmux.Server,), {"cmd": custom})
         server = RoutedServer(
             socket_name="custom-deadline", tmux_bin="/not-an-executable"
         )
@@ -326,19 +339,19 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
     scope: str,
 ) -> None:
     """Legacy Server.cmd works when timeout is omitted; explicit timeout param works."""
-    legacy_calls: list[tuple[str, tuple[t.Any, ...], str | int | None]] = []
+    legacy_calls: list[tuple[str, tuple[object, ...], str | int | None]] = []
     sentinel_result = t.cast("tmux_cmd", object())
 
-    class LegacyServer(libtmux.Server):
-        def cmd(  # type: ignore[override]
-            self,
-            cmd: str,
-            *args: object,
-            target: str | int | None = None,
-        ) -> tmux_cmd:
-            legacy_calls.append((cmd, args, target))
-            return sentinel_result
+    def legacy_cmd(
+        _self: libtmux.Server,
+        cmd: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
+        legacy_calls.append((cmd, args, target))
+        return sentinel_result
 
+    LegacyServer = type("LegacyServer", (libtmux.Server,), {"cmd": legacy_cmd})
     legacy = LegacyServer(socket_name="legacy-sub", tmux_bin="/not-an-executable")
     legacy_target = {
         "session": libtmux.Session(server=legacy, session_id="$0"),
@@ -357,7 +370,7 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
         def cmd(
             self,
             cmd: str,
-            *args: object,
+            *args: CmdArg,
             target: str | int | None = None,
             timeout: float | _UnsetType | None = _UNSET,
         ) -> tmux_cmd:
@@ -523,13 +536,28 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
         _, error = child.communicate(timeout=0.5)
         assert child.returncode == 0, error
 
-    def record(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
-        process = spawn(*args, **kwargs)
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        process = spawn(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
         clients.append(process)
         communicate = process.communicate
 
         def sliced(
-            input: t.Any = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
+            input: str | None = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
             timeout: float | None = None,
         ) -> tuple[str, str]:
             nonlocal calls
@@ -584,7 +612,7 @@ def test_get_version_is_memoized_for_same_tmux_bin(
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: object, **kwargs: object) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -611,9 +639,8 @@ def test_get_version_cache_keyed_by_tmux_bin(
             self.stderr: list[str] = []
 
     def _mock_tmux_cmd(
-        *args: object,
+        *args: CmdArg,
         tmux_bin: str | None = None,
-        **kwargs: object,
     ) -> _MockProc:
         call_count["n"] += 1
         assert tmux_bin is not None
@@ -641,7 +668,7 @@ def test_get_version_cache_clear_invalidates(
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: object, **kwargs: object) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -676,7 +703,7 @@ def test_get_version_binary_swap_requires_explicit_cache_clear(
             self.stdout = [line]
             self.stderr: list[str] = []
 
-    def _mock_tmux_cmd(*args: object, **kwargs: object) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         proc = _MockProc(versions[call_count["n"]])
         call_count["n"] += 1
         return proc
@@ -1009,7 +1036,7 @@ def test_version_parsing(
         stdout = mock_stdout
         stderr = mock_stderr
 
-    def mock_tmux_cmd(*args: object, **kwargs: object) -> MockTmuxOutput:
+    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> MockTmuxOutput:
         return MockTmuxOutput()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
