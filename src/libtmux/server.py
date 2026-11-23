@@ -923,8 +923,12 @@ class Server(
         if binary is None:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
-        # Selectors come from _socket_args(), which measures the socket path.
-        selectors: list[str] = self._socket_args()
+        # Selectors come from _socket_args(), which measures the socket path
+        # and joins each flag to its value ("-Lname"). Commands are cached
+        # under the flag and value apart, so split them to share one entry.
+        selectors: list[str] = []
+        for arg in self._socket_args():
+            selectors.extend((arg[:2], arg[2:]))
         return binary, selectors
 
     def _get_version(self) -> str:
