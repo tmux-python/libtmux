@@ -337,8 +337,14 @@ def test_custom_options_standalone_mixin(server: Server) -> None:
     class StandaloneOptions(OptionsMixin):
         default_option_scope = OptionScope.Server
 
-        def cmd(self, cmd: str, *args: object) -> tmux_cmd:
-            cmd_args: list[str | int] = ["-f/dev/null", cmd]
+        def cmd(
+            self,
+            cmd: str,
+            *args: CmdArg,
+            target: str | int | None = None,
+        ) -> tmux_cmd:
+            _ = target
+            cmd_args: list[CmdArg] = ["-f/dev/null", cmd]
             if server.socket_name:
                 cmd_args.insert(0, f"-L{server.socket_name}")
             return tmux_cmd(*cmd_args, *args)
