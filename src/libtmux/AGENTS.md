@@ -46,9 +46,10 @@ for loud failure rather than changing an existing accessor's contract.
 `tmux_cmd` field contains a quoted, one-line rendering of the complete argv.
 Printable values use shell quoting; control characters use escaped forms.
 Completion records retain the first 100 stdout and stderr lines alongside
-`tmux_stdout_len` and `tmux_stderr_len`. Keep command-specific redaction,
-alias maps, and output classifiers out of the producer; applications select
-fields through standard-library handlers and formatters. Treat derived
+`tmux_stdout_len` and `tmux_stderr_len`. Producer redaction covers only
+environment variable values (`-e`, `set-environment`, and `show-environment`
+`tmux_stdout`); destination-specific payload omission belongs in
+standard-library `Handler`, `Formatter`, and `Filter` objects. Treat derived
 subcommand and socket fields as best effort and stop parsing unknown options.
 
 Guard command-context construction with

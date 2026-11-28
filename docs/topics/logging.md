@@ -155,8 +155,8 @@ set to `None`.
 ## Format records
 
 Not every record carries every field. A formatter that requires
-`%(tmux_cmd)s` drops lifecycle records unless it supplies a default. Python
-3.10 and later accept defaults directly:
+`%(tmux_cmd)s` drops lifecycle records unless it supplies a default. Supply
+`defaults` directly:
 
 ```python
 >>> import logging
@@ -177,8 +177,8 @@ Use the same defaulting rule in JSON formatters and telemetry exporters.
 ### Select fields at the handler
 
 A handler's filter chooses its records, and its formatter chooses the fields
-written to that destination. This Python 3.10-compatible example retains the
-payload fields on each record but writes only event names and bounded metadata:
+written to that destination. This example retains the payload fields on each
+record while writing only event names and bounded metadata:
 
 ```python
 >>> import io
@@ -255,13 +255,113 @@ them through the `py.warnings` logger:
 
 libtmux does not duplicate a warning as a log record.
 
-## Payload size and application policy
+## Environment masking and payload policy
 
-`DEBUG` records contain caller-provided command operands and output lines.
-Choose handler destinations, formatting, and retention for the data your
-application sends through tmux. libtmux does not redact command or output
-payloads; use a handler formatter such as the example above when a destination
-needs metadata only.
+libtmux masks environment variable values to `***` in `DEBUG` records while
+keeping variable names readable and returning full values to Python callers:
+
+- `-e NAME=value` on {meth}`Server.new_session() <libtmux.Server.new_session>`,
+  {meth}`Session.new_window() <libtmux.Session.new_window>`,
+  {meth}`Window.new_pane() <libtmux.Window.new_pane>`,
+  {meth}`Pane.new_pane() <libtmux.Pane.new_pane>`,
+  {meth}`Window.split() <libtmux.Window.split>`,
+  {meth}`Pane.split() <libtmux.Pane.split>`,
+  {meth}`Pane.display_popup() <libtmux.Pane.display_popup>`,
+  {meth}`Pane.respawn() <libtmux.Pane.respawn>` (`respawn-pane`), and
+  {meth}`Window.respawn() <libtmux.Window.respawn>` (`respawn-window`);
+- {meth}`set_environment() <libtmux.common.EnvironmentMixin.set_environment>`
+  (`set-environment`);
+- `tmux_stdout` lines from `show-environment`, including
+  {meth}`show_environment() <libtmux.common.EnvironmentMixin.show_environment>`
+  and {meth}`getenv() <libtmux.common.EnvironmentMixin.getenv>`. Unscoped
+  `show-environment` output uses tmux's sorted environment order to mask
+  multiline continuations; pass `-s` or query one variable name when a
+  multiline value could contain an `=`-bearing line that sorts after its
+  variable name with no later entries after it.
+
+```python
+>>> import logging
+>>> caplog.clear()
+>>> server = session.server
+>>> with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+...     server.set_environment("DEPLOY_KEY", "hunter2")
+...     server.getenv("DEPLOY_KEY")
+'hunter2'
+>>> any("hunter2" in getattr(r, "tmux_cmd", "") for r in caplog.records)
+False
+>>> any(
+...     "hunter2" in line
+...     for r in caplog.records
+...     for line in getattr(r, "tmux_stdout", ())
+... )
+False
+```
+
+All other wire payloads remain unredacted at `DEBUG`: typed keys from
+{meth}`Pane.send_keys() <libtmux.Pane.send_keys>`, buffer contents from
+{meth}`Server.set_buffer() <libtmux.Server.set_buffer>`, shell commands, format
+strings such as `display-message -p`, and pane or buffer output lines from
+{meth}`Pane.capture_pane() <libtmux.Pane.capture_pane>`. Command arguments also
+reach the operating-system process table, where local `ps` inspection sees them
+regardless of logging.
+
+### Redact custom payloads on a handler
+
+Application-specific redaction belongs on a {class}`~logging.Handler`, not on
+`logging.getLogger("libtmux")`. {meth}`Logger.callHandlers()
+<logging.Logger.callHandlers>` walks ancestor loggers for their handlers and
+never runs ancestor logger filters; because records originate on child loggers
+such as `libtmux.common`, a {class}`~logging.Filter` attached to the parent
+`libtmux` logger never fires:
+
+```python
+>>> import logging
+>>> import re
+>>> class RedactFilter(logging.Filter):
+...     def __init__(self, pattern: str) -> None:
+...         super().__init__()
+...         self.pattern = re.compile(pattern)
+...
+...     def filter(self, record: logging.LogRecord) -> bool:
+...         tmux_cmd = getattr(record, "tmux_cmd", None)
+...         if isinstance(tmux_cmd, str):
+...             record.tmux_cmd = self.pattern.sub("***", tmux_cmd)
+...         return True
+>>> captured: list[logging.LogRecord] = []
+>>> class ListHandler(logging.Handler):
+...     def emit(self, record: logging.LogRecord) -> None:
+...         captured.append(record)
+>>> handler = ListHandler()
+>>> package_logger = logging.getLogger("libtmux")
+>>> command_logger = logging.getLogger("libtmux.common")
+>>> previous_level = command_logger.level
+>>> command_logger.setLevel(logging.DEBUG)
+>>> package_logger.addHandler(handler)
+>>> logger_filter = RedactFilter("hunter2")
+>>> package_logger.addFilter(logger_filter)
+>>> _ = pane.send_keys("login hunter2", enter=False)
+>>> any("hunter2" in getattr(r, "tmux_cmd", "") for r in captured)
+True
+>>> package_logger.removeFilter(logger_filter)
+>>> handler.addFilter(logger_filter)
+>>> captured.clear()
+>>> _ = pane.send_keys("login hunter2", enter=False)
+>>> any("hunter2" in getattr(r, "tmux_cmd", "") for r in captured)
+False
+>>> package_logger.removeHandler(handler)
+>>> command_logger.setLevel(previous_level)
+>>> handler.close()
+```
+
+Mutating `record` in place inside `Filter.filter()` alters the shared
+{class}`~logging.LogRecord` seen by later handlers. On Python 3.11, omit or
+select fields per destination in that handler's {class}`~logging.Formatter` (as
+in [Select fields at the handler](#select-fields-at-the-handler)) so sibling
+handlers still receive the unmodified record. On Python 3.12 and later,
+`Filter.filter()` can instead return a copied `LogRecord` with the rewritten
+attribute, keeping the replacement local to that handler.
+
+### Payload cost and concurrency
 
 When `DEBUG` is disabled, command-context construction is skipped. With it
 enabled, `tmux_cmd` grows with argv, and each completion record retains up to
