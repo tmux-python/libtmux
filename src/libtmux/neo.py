@@ -8,8 +8,13 @@ import typing as t
 from collections.abc import Iterable
 
 from libtmux import exc
-from libtmux._compat import LooseVersion
-from libtmux.common import get_version, raise_if_stderr, tmux_cmd
+from libtmux._compat import _UNSET, LooseVersion, _UnsetType
+from libtmux.common import (
+    _resolve_timeout,
+    get_version,
+    raise_if_stderr,
+    tmux_cmd,
+)
 from libtmux.formats import FORMAT_SEPARATOR, Format
 
 if t.TYPE_CHECKING:
@@ -1103,6 +1108,8 @@ def fetch_objs(
     list_cmd: ListCmd,
     list_extra_args: ListExtraArgs = None,
     filter: str | Format | None = None,  # noqa: A002
+    *,
+    timeout: float | _UnsetType | None = _UNSET,
 ) -> OutputsRaw:
     """Fetch a listing of raw data from a tmux command.
 
@@ -1134,6 +1141,11 @@ def fetch_objs(
             caveat.
 
         .. versionadded:: 0.57
+    timeout : float or None, optional
+        Positive finite seconds to wait for the listing command, or ``None``
+        to wait indefinitely. When omitted, inherits :attr:`Server.timeout`.
+
+        .. versionadded:: 0.70.0
 
     Returns
     -------
@@ -1143,8 +1155,14 @@ def fetch_objs(
 
     Raises
     ------
+    :exc:`~libtmux.exc.TmuxCommandTimeout`
+        If the listing command exceeds its timeout.
     :exc:`~libtmux.exc.LibTmuxException`
         If the tmux command writes to stderr.
+    TypeError
+        When *timeout* is neither ``int``, ``float``, nor ``None``.
+    ValueError
+        When *timeout* is non-positive, ``NaN``, or infinite.
 
     Examples
     --------
@@ -1157,6 +1175,7 @@ def fetch_objs(
     >>> 'session_id' in objs[0]
     True
     """
+    effective_timeout = _resolve_timeout(timeout, server.timeout)
     tmux_version = str(get_version(tmux_bin=server.tmux_bin))
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
@@ -1176,6 +1195,7 @@ def fetch_objs(
     proc = tmux_cmd(
         *tmux_cmds,
         tmux_bin=server.tmux_bin,
+        timeout=effective_timeout,
     )
 
     raise_if_stderr(proc, list_cmd)
@@ -1310,6 +1330,8 @@ def fetch_obj(
     obj_id: str,
     list_cmd: ListCmd = "list-panes",
     list_extra_args: ListExtraArgs = None,
+    *,
+    timeout: float | _UnsetType | None = _UNSET,
 ) -> OutputRaw:
     """Fetch the single ``list-*`` row whose *obj_key* equals *obj_id*.
 
@@ -1330,6 +1352,11 @@ def fetch_obj(
     list_extra_args : ListExtraArgs, optional
         Extra arguments appended verbatim to the tmux command, e.g.
         ``("-t", "%3")`` to scope the listing to one object's parent.
+    timeout : float or None, optional
+        Positive finite seconds to wait for the listing command, or ``None``
+        to wait indefinitely. When omitted, inherits :attr:`Server.timeout`.
+
+        .. versionadded:: 0.70.0
 
     Returns
     -------
@@ -1338,12 +1365,18 @@ def fetch_obj(
 
     Raises
     ------
+    :exc:`~libtmux.exc.TmuxCommandTimeout`
+        When the listing command exceeds its timeout.
     :exc:`~libtmux.exc.TmuxObjectDoesNotExist`
         When the object does not exist -- whether tmux said so on stderr
         (``can't find pane: %99``, for a ``-t``-scoped listing) or the object
         simply never appeared in the rows.
     :exc:`~libtmux.exc.LibTmuxException`
         For every other tmux failure, notably an unreachable server.
+    TypeError
+        When *timeout* is neither ``int``, ``float``, nor ``None``.
+    ValueError
+        When *timeout* is non-positive, ``NaN``, or infinite.
 
     Examples
     --------
@@ -1378,7 +1411,10 @@ def fetch_obj(
             server=server,
             list_cmd=list_cmd,
             list_extra_args=list_extra_args,
+            timeout=timeout,
         )
+    except exc.TmuxCommandTimeout:
+        raise
     except exc.LibTmuxException as e:
         # Scoped missing targets arrive on stderr; keep lookup semantics aligned.
         if not _is_target_not_found_error(str(e)):

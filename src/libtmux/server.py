@@ -7,6 +7,7 @@ libtmux.server
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import pathlib
@@ -16,6 +17,7 @@ import typing as t
 import warnings
 
 from libtmux import exc
+from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.env import (
     TMUX,
     TMUX_TMPDIR,
@@ -34,6 +36,8 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_unusable_tmux,
+    _resolve_timeout,
+    _validate_timeout,
     get_version,
     has_gte_version,
     raise_if_stderr,
@@ -95,6 +99,8 @@ def _fetch_or_empty(
     """
     try:
         return fetch_objs(server=server, list_cmd=list_cmd, **kwargs)  # type: ignore[arg-type]
+    except exc.TmuxCommandTimeout:
+        raise
     except exc.LibTmuxException as e:
         if e.args and _is_daemon_not_up_error(str(e.args[0])):
             return []
@@ -120,6 +126,68 @@ def _log_swallowed_list_error(
         },
         stacklevel=2,
     )
+
+
+def _server_cmd_is_overridden(server: Server) -> bool:
+    """Return True if ``server.cmd`` differs from stock :meth:`Server.cmd`."""
+    return (
+        getattr(type(server), "cmd", None) is not _SERVER_CMD
+        or "cmd" in server.__dict__
+    )
+
+
+def _server_cmd_accepts_explicit_timeout(server: Server) -> bool:
+    """Return True if ``server.cmd`` declares an explicit ``timeout`` parameter."""
+    cmd_attr = getattr(server, "cmd", None)
+    if not callable(cmd_attr):
+        return False
+    try:
+        sig = inspect.signature(cmd_attr)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get("timeout")
+    return param is not None and param.kind in {
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    }
+
+
+def _ensure_server_cmd_supports_timeout(server: Server) -> None:
+    """Raise :exc:`NotImplementedError` if custom ``Server.cmd`` omits ``timeout``."""
+    if _server_cmd_is_overridden(server) and not _server_cmd_accepts_explicit_timeout(
+        server
+    ):
+        msg = "Custom Server.cmd must accept an explicit timeout keyword argument"
+        raise NotImplementedError(msg)
+
+
+def _should_omit_unbounded_timeout(server: Server) -> bool:
+    """Return True if an unbounded call should omit ``timeout=None``."""
+    if (
+        server._timeout is None
+        and _server_cmd_is_overridden(server)
+        and not _server_cmd_accepts_explicit_timeout(server)
+    ):
+        return True
+    _ensure_server_cmd_supports_timeout(server)
+    return False
+
+
+def _dispatch_scoped_cmd(
+    server: Server,
+    cmd: str,
+    *args: object,
+    target: str | int | None = None,
+    timeout: float | _UnsetType | None = _UNSET,
+) -> tmux_cmd:
+    """Forward an object-scoped ``cmd`` call to ``server.cmd``."""
+    if timeout is _UNSET:
+        if server._timeout is not None:
+            _ensure_server_cmd_supports_timeout(server)
+        return server.cmd(cmd, *args, target=target)
+    _validate_timeout(t.cast("float | None", timeout))
+    _ensure_server_cmd_supports_timeout(server)
+    return server.cmd(cmd, *args, target=target, timeout=timeout)
 
 
 class Server(
@@ -271,7 +339,8 @@ class Server(
     :exc:`~libtmux.exc.NotInsideTmux` when it is unset, and does not check that the
     server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and never
     raises, where :meth:`~libtmux.Server.raise_if_dead` raises
-    :exc:`~libtmux.exc.TmuxCommandNotFound` or
+    :exc:`~libtmux.exc.TmuxCommandNotFound`,
+    :exc:`~libtmux.exc.TmuxCommandTimeout`, or
     :class:`subprocess.CalledProcessError`.
 
     - Name a server: :class:`~libtmux.Server`, :meth:`~libtmux.Server.from_env`
@@ -297,11 +366,12 @@ class Server(
     **Listing everything.** Each access reads tmux again and returns a
     :class:`~libtmux._internal.query_list.QueryList`, so a list you keep is a
     snapshot. :attr:`~libtmux.Server.sessions` and :attr:`~libtmux.Server.clients`
-    answer an empty list when the tmux command fails for any reason, so tell "no
-    sessions" from "tmux unreachable" with :meth:`~libtmux.Server.is_alive`.
-    :attr:`~libtmux.Server.windows` and :attr:`~libtmux.Server.panes` answer empty
-    only while the daemon is not up and raise on other tmux errors. Windows and
-    panes span every session.
+    answer an empty list when the tmux command fails — except on
+    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout is
+    configured — so tell "no sessions" from "tmux unreachable" with
+    :meth:`~libtmux.Server.is_alive`. :attr:`~libtmux.Server.windows` and
+    :attr:`~libtmux.Server.panes` answer empty only while the daemon is not up and
+    raise on other tmux errors. Windows and panes span every session.
 
     - Listings: :attr:`~libtmux.Server.sessions`, :attr:`~libtmux.Server.windows`,
       :attr:`~libtmux.Server.panes`, :attr:`~libtmux.Server.clients`
@@ -420,6 +490,13 @@ class Server(
         See :attr:`Server.kill_on_exit`.
 
         .. versionadded:: 0.69
+    timeout : float, optional
+        Default positive finite timeout in seconds for commands and listings
+        run against this server, or ``None`` (the default) to wait
+        indefinitely. Interactive TTY calls and unbounded channel waits are
+        exempt. See :attr:`Server.timeout`.
+
+        .. versionadded:: 0.70.0
 
     Examples
     --------
@@ -551,6 +628,7 @@ class Server(
     connection, so the same handle addresses a daemon whether or not this
     process started it — scoping one is not grounds to destroy it.
     """
+    _timeout: float | None = None
 
     def __init__(
         self,
@@ -562,9 +640,14 @@ class Server(
         socket_name_factory: t.Callable[[], str] | None = None,
         tmux_bin: str | pathlib.Path | None = None,
         kill_on_exit: bool = False,
+        *,
+        timeout: float | None = None,
         **kwargs: t.Any,
     ) -> None:
         EnvironmentMixin.__init__(self, "-g")
+        self._timeout = _validate_timeout(timeout)
+        if self._timeout is not None:
+            _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
         self._windows: list[WindowDict] = []
@@ -592,6 +675,34 @@ class Server(
 
         if on_init is not None:
             on_init(self)
+
+    @property
+    def timeout(self) -> float | None:
+        """Default timeout in seconds for commands and listings on this server.
+
+        ``None`` waits indefinitely. Assigning a new value validates that it is
+        ``None`` or a positive finite ``int`` or ``float``. Individual
+        :meth:`cmd` calls can override this default, including back to ``None``.
+
+        Examples
+        --------
+        >>> srv = Server(timeout=2.5)
+        >>> srv.timeout
+        2.5
+        >>> srv.timeout = None
+        >>> srv.timeout is None
+        True
+
+        .. versionadded:: 0.70.0
+        """
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        validated = _validate_timeout(value)
+        if validated is not None:
+            _ensure_server_cmd_supports_timeout(self)
+        self._timeout = validated
 
     @classmethod
     def from_env(cls, env: t.Mapping[str, str] | None = None) -> Server:
@@ -728,9 +839,11 @@ class Server(
     def is_alive(self) -> bool:
         """Return True if tmux server alive.
 
-        Every way of failing to reach the server is a ``False`` here, so this
-        stays answerable for any :class:`Server` that exists. Callers who need
-        the reason use :meth:`raise_if_dead`.
+        Every way of failing to reach the server — including exceeding
+        :attr:`timeout` (:exc:`~libtmux.exc.TmuxCommandTimeout`) — returns
+        ``False`` here without logging an error, so this stays answerable for
+        any :class:`Server` that exists. Callers who need to distinguish a
+        stopped server from a wedged one use :meth:`raise_if_dead`.
 
         >>> tmux = Server(socket_name="no_exist")
         >>> assert not tmux.is_alive()
@@ -756,6 +869,8 @@ class Server(
     def raise_if_dead(self) -> None:
         """Raise if server not connected.
 
+        Honours :attr:`timeout` when probing ``list-sessions``.
+
         Raises
         ------
         :exc:`exc.TmuxCommandNotFound`
@@ -765,6 +880,9 @@ class Server(
         :exc:`~libtmux.exc.SocketPathTooLong`
             When the socket this server names cannot fit in a UNIX socket
             address, so no tmux command could ever reach it.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When :attr:`timeout` is set and ``list-sessions`` does not finish
+            in time.
         :class:`subprocess.CalledProcessError`
             When the tmux server is not running (non-zero exit from
             ``list-sessions``).
@@ -777,6 +895,10 @@ class Server(
         ... except Exception as e:
         ...     print(type(e))
         <class 'subprocess.CalledProcessError'>
+
+        .. versionchanged:: 0.70.0
+            Honours :attr:`timeout` and raises
+            :exc:`~libtmux.exc.TmuxCommandTimeout` when the probe times out.
         """
         resolved = self.tmux_bin or shutil.which("tmux")
         if resolved is None:
@@ -787,12 +909,17 @@ class Server(
         if self.config_file:
             cmd_args.insert(0, f"-f{self.config_file}")
 
+        list_cmd = [resolved, *cmd_args]
         try:
             subprocess.check_call(
-                [resolved, *cmd_args],
+                list_cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=self._timeout,
             )
+        except subprocess.TimeoutExpired:
+            assert self._timeout is not None
+            raise exc.TmuxCommandTimeout(list_cmd, self._timeout) from None
         except OSError as error:
             _raise_if_unusable_tmux(error)
             raise
@@ -892,7 +1019,7 @@ class Server(
         cmd: str,
         *args: t.Any,
         target: str | int | None = None,
-        timeout: float | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         """Execute tmux command respective of socket name and file, return output.
 
@@ -926,13 +1053,23 @@ class Server(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=window.server)
         Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
 
+        Bound a blocking command with a per-call timeout:
+
+        >>> try:
+        ...     server.cmd('wait-for', 'unanswered-channel', timeout=0.05)
+        ... except exc.TmuxCommandTimeout as err:
+        ...     err.timeout
+        0.05
+
         Parameters
         ----------
         target : str, optional
             Optional custom target.
-        timeout : float, optional
-            Positive finite seconds for this command. None waits indefinitely.
-            Expiry raises :exc:`~libtmux.exc.TmuxTimeout` after reaping the client.
+        timeout : float or None, optional
+            Positive finite seconds for this command, or ``None`` to wait
+            indefinitely. When omitted, inherits :attr:`Server.timeout`.
+            Expiry kills and reaps the spawned tmux client and raises
+            :exc:`~libtmux.exc.TmuxCommandTimeout`.
 
         Returns
         -------
@@ -945,8 +1082,12 @@ class Server(
             cannot fit in a UNIX socket address. See :meth:`_socket_args`.
         :exc:`~libtmux.exc.UnknownColorOption`
             When ``colors`` is neither 88 nor 256.
-        NotImplementedError
-            A requested bound uses a custom dispatcher or injected engine.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the effective timeout elapses before the client exits.
+        TypeError
+            When *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            When *timeout* is non-positive, ``NaN``, or infinite.
 
         Notes
         -----
@@ -961,12 +1102,15 @@ class Server(
         commands (hook commands, menu item commands, ``command-prompt``
         templates) pass through as given.
 
+        .. versionchanged:: 0.70.0
+
+            Added ``timeout``.
+
         .. versionchanged:: 0.8
 
             Renamed from ``.tmux`` to ``.cmd``.
         """
-        if timeout is not None:
-            self._raise_if_custom_dispatch()
+        effective_timeout = _resolve_timeout(timeout, self._timeout)
         svr_args: list[str | int] = [*self._socket_args(), cmd]
         cmd_args: list[str | int] = []
         if self.config_file:
@@ -981,19 +1125,12 @@ class Server(
 
         cmd_args = ["-t", str(target), *args] if target is not None else [*args]
 
-        if timeout is None:
-            return tmux_cmd(*svr_args, *cmd_args, tmux_bin=self.tmux_bin)
-        return tmux_cmd(*svr_args, *cmd_args, tmux_bin=self.tmux_bin, timeout=timeout)
-
-    def _raise_if_custom_dispatch(self) -> None:
-        """Refuse command deadlines outside the native subprocess dispatcher."""
-        if (
-            type(self).cmd is not _STOCK_SERVER_CMD
-            or "cmd" in vars(self)
-            or getattr(self, "_engine", None) is not None
-        ):
-            msg = "Command deadlines cannot use a custom command backend"
-            raise NotImplementedError(msg)
+        return tmux_cmd(
+            *svr_args,
+            *cmd_args,
+            tmux_bin=self.tmux_bin,
+            timeout=effective_timeout,
+        )
 
     @property
     def attached_sessions(self) -> list[Session]:
@@ -1301,8 +1438,15 @@ class Server(
         lock: bool | None = None,
         unlock: bool | None = None,
         set_flag: bool | None = None,
+        timeout: float | None = None,
     ) -> None:
         """Wait for, signal, or lock a channel via ``$ tmux wait-for``.
+
+        Ordinary channel waits and ``lock=True`` calls wait indefinitely by
+        default even when :attr:`Server.timeout` is set, so a server-wide
+        command timeout does not cut short a rendezvous or abandon a queued
+        lock request. Immediate ``set_flag=True`` and ``unlock=True`` calls
+        inherit :attr:`Server.timeout` so a wedged server cannot stall them.
 
         Parameters
         ----------
@@ -1314,12 +1458,43 @@ class Server(
             Unlock the channel (``-U`` flag).
         set_flag : bool, optional
             Set the channel flag and wake waiters (``-S`` flag).
+        timeout : float, optional
+            Positive finite seconds for an ordinary signal wait, or ``None``
+            (the default) to wait indefinitely. Cannot be combined with
+            *lock*, *unlock*, or *set_flag*.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When *timeout* elapses on an ordinary wait, or :attr:`Server.timeout`
+            elapses on a ``set_flag`` or ``unlock`` call.
+        TypeError
+            When *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            When *timeout* is non-positive, ``NaN``, infinite, or combined with
+            *lock*, *unlock*, or *set_flag*.
+        NotImplementedError
+            When a custom :meth:`Server.cmd` lacks an explicit ``timeout``
+            keyword parameter.
 
         Examples
         --------
         >>> server.new_session(session_name='wait_test')
         Session(...)
         >>> server.wait_for('test_channel', set_flag=True)
+        >>> server.wait_for('test_channel', timeout=0.5)
+
+        >>> try:
+        ...     server.wait_for('unanswered_channel', timeout=0.05)
+        ... except exc.TmuxCommandTimeout as err:
+        ...     err.timeout
+        0.05
+
+        Notes
+        -----
+        .. versionchanged:: 0.70.0
+
+            Added ``timeout``.
         """
         tmux_args: tuple[str, ...] = ()
 
@@ -1334,7 +1509,21 @@ class Server(
 
         tmux_args += (channel,)
 
-        proc = self.cmd("wait-for", *tmux_args)
+        if timeout is not None:
+            _validate_timeout(timeout)
+            if lock or unlock or set_flag:
+                msg = "timeout bounds only an ordinary signal wait"
+                raise ValueError(msg)
+            _ensure_server_cmd_supports_timeout(self)
+            proc = self.cmd("wait-for", *tmux_args, timeout=timeout)
+        elif (set_flag or unlock) and not lock:
+            if self._timeout is not None:
+                _ensure_server_cmd_supports_timeout(self)
+            proc = self.cmd("wait-for", *tmux_args)
+        elif _should_omit_unbounded_timeout(self):
+            proc = self.cmd("wait-for", *tmux_args)
+        else:
+            proc = self.cmd("wait-for", *tmux_args, timeout=None)
 
         raise_if_stderr(proc, "wait-for")
 
@@ -2900,7 +3089,11 @@ class Server(
         target: str | int | None = target_session
         if target_session is not None:
             target = self._session_target(target_session, exact)
-        proc = self.cmd("attach-session", target=target)
+        proc = (
+            self.cmd("attach-session", target=target)
+            if _should_omit_unbounded_timeout(self)
+            else self.cmd("attach-session", target=target, timeout=None)
+        )
 
         raise_if_stderr(proc, "attach-session")
 
@@ -3101,7 +3294,14 @@ class Server(
             if window_command:
                 tmux_args += (escape_trailing_separator(window_command),)
 
-            proc = self.cmd("new-session", *tmux_args)
+            if not attach:
+                if self._timeout is not None:
+                    _ensure_server_cmd_supports_timeout(self)
+                proc = self.cmd("new-session", *tmux_args)
+            elif _should_omit_unbounded_timeout(self):
+                proc = self.cmd("new-session", *tmux_args)
+            else:
+                proc = self.cmd("new-session", *tmux_args, timeout=None)
 
             raise_if_stderr(proc, "new-session")
 
@@ -3139,11 +3339,12 @@ class Server(
         :meth:`.sessions.filter() <libtmux._internal.query_list.QueryList.filter()>`
 
         Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
-        tmux's ``list-sessions`` fails for any reason — no running daemon, a
-        missing socket, a permission error, or a subprocess failure. To
-        distinguish "no sessions" from "tmux unreachable", call
-        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. The swallowed
-        failure is also logged once at ``ERROR`` on ``libtmux.server``; see
+        tmux's ``list-sessions`` fails — no running daemon, a missing socket, a
+        permission error, or a subprocess failure — except on
+        :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
+        is configured. To distinguish "no sessions" from "tmux unreachable",
+        call :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A
+        swallowed failure is logged once at ``ERROR`` on ``libtmux.server``; see
         :ref:`logging`.
         """
         try:
@@ -3151,6 +3352,8 @@ class Server(
                 Session(server=self, **obj)
                 for obj in fetch_objs(server=self, list_cmd="list-sessions")
             ]
+        except exc.TmuxCommandTimeout:
+            raise
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-sessions", error)
             return QueryList([])
@@ -3203,11 +3406,13 @@ class Server(
         ``client.client_session`` etc. read tmux's ``client_*`` format tokens.
 
         Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
-        tmux's ``list-clients`` fails for any reason — no running daemon, a
-        missing socket, a permission error, or a subprocess failure. To
-        distinguish "no clients attached" from "tmux unreachable", call
-        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. The swallowed
-        failure is logged once at ``ERROR`` on ``libtmux.server``.
+        tmux's ``list-clients`` fails — no running daemon, a missing socket, a
+        permission error, or a subprocess failure — except on
+        :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
+        is configured. To distinguish "no clients attached" from "tmux
+        unreachable", call :meth:`Server.is_alive` or
+        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
+        ``ERROR`` on ``libtmux.server``.
 
         Returns
         -------
@@ -3225,6 +3430,8 @@ class Server(
                 Client(server=self, **obj)
                 for obj in fetch_objs(server=self, list_cmd="list-clients")
             ]
+        except exc.TmuxCommandTimeout:
+            raise
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-clients", error)
             return QueryList([])
@@ -3649,4 +3856,4 @@ class Server(
         )
 
 
-_STOCK_SERVER_CMD = Server.cmd
+_SERVER_CMD = Server.cmd
