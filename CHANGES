@@ -11,6 +11,140 @@ For development installation, see
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
 
+### Breaking changes
+
+#### Query records use the command logger (#748)
+
+Calls through {func}`~libtmux.neo.fetch_objs` no longer emit the `tmux list
+queried` and `tmux list parsed` `DEBUG` records from `libtmux.neo`. They produce
+`tmux command dispatched` and `tmux command completed` records from
+`libtmux.common` instead. Applications that configure module-specific logging
+now select the command logger:
+
+```python
+import logging
+
+# Before
+query_logger = logging.getLogger("libtmux.neo")
+
+# After
+query_logger = logging.getLogger("libtmux.common")
+```
+
+`libtmux.common` carries every tmux subprocess rather than list queries alone.
+Filter a handler on the `tmux_subcommand` field to isolate queries again;
+{ref}`logging` shows the filter.
+
+#### Raised failures stay in the exception channel (#748)
+
+A failure that libtmux propagates or translates no longer emits an `ERROR`
+record first. Applications that consumed those records now log at their own
+exception boundary.
+
+```python
+import logging
+
+from libtmux import exc
+
+logger = logging.getLogger(__name__)
+
+# Before
+operation()
+
+# After
+try:
+    operation()
+except exc.LibTmuxException:
+    logger.exception("libtmux operation failed")
+    raise
+```
+
+#### Unusable tmux executables share one exception (#748)
+
+Missing, non-executable, and malformed tmux executables now raise
+{exc}`~libtmux.exc.TmuxCommandNotFound` from
+{class}`~libtmux.common.tmux_cmd` and
+{meth}`Server.raise_if_dead() <libtmux.Server.raise_if_dead>`. Attempted
+launches preserve the operating-system message and cause. Other launch
+failures remain native `OSError` values.
+
+```python
+from libtmux import exc
+
+# Before
+try:
+    server.raise_if_dead()
+except (exc.TmuxCommandNotFound, OSError):
+    available = False
+
+# After
+try:
+    server.raise_if_dead()
+except exc.TmuxCommandNotFound:
+    available = False
+```
+
+### What's new
+
+#### Structured records identify tmux work (#748)
+
+Command `DEBUG` records add best-effort subcommand and socket fields while
+retaining the complete command, exit status, bounded output snapshots, and
+line counts. Lifecycle `INFO` records identify affected sockets, sessions,
+windows, panes, and targets.
+
+Applications route and format these fields through standard-library
+{class}`~logging.Handler` and {class}`~logging.Formatter` objects without
+modifying the shared records; see {ref}`logging`.
+
+#### Handled failures produce one diagnostic (#748)
+
+{attr}`Server.sessions <libtmux.Server.sessions>`,
+{attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`, and
+{attr}`Server.clients <libtmux.Server.clients>` now emit one `ERROR` record
+when they convert a tmux execution failure to an empty result. Expected probes
+such as {meth}`Server.is_alive() <libtmux.Server.is_alive>` and failures raised
+to callers stay quiet.
+
+Malformed `terminal-features`, `terminal-overrides`, and `command-alias`
+entries produce one aggregate `WARNING` per option with the skipped-entry
+count.
+
+### Fixes
+
+#### Environment values stay masked in `show-environment` output and chained commands (#748)
+
+Completion `DEBUG` records for `show-environment`, including
+{meth}`~libtmux.common.EnvironmentMixin.show_environment` and
+{meth}`~libtmux.common.EnvironmentMixin.getenv`, mask variable values to `***`
+in `tmux_stdout` while preserving variable names and returning unmasked values
+to Python callers.
+
+Command-line masking in `tmux_cmd` also covers clustered flags (`-de`, `-ke`,
+`-Ee`, `-gt`), subcommand aliases and unambiguous prefixes (`setenv`,
+`showenv`, `neww`, `splitw`, `popup`), `;`-chained commands, `{ ... }` command
+blocks, and tmux command strings passed to {meth}`~libtmux.Server.if_shell`,
+{meth}`~libtmux.Server.run_shell` (`-C`),
+{meth}`~libtmux.hooks.HooksMixin.set_hook`, `bind-key`,
+{meth}`~libtmux.Server.confirm_before`,
+{meth}`~libtmux.Server.command_prompt`,
+{meth}`~libtmux.Server.display_menu`, `choose-tree`, `choose-client`,
+`choose-buffer`, `switch-mode`, and `display-panes`. See {ref}`logging`.
+
+#### Caller-controlled log context stays on one line (#748)
+
+Command arguments, socket labels, object identities, targets, and failed
+lookup paths escape control characters before rendering, so one value cannot
+forge additional log lines.
+
+### Documentation
+
+#### Logging configuration and record reference (#748)
+
+{ref}`logging` documents logger ownership, levels, structured fields, failure
+routing, symmetric environment masking, handler filter placement, formatter
+field selection, and `caplog` assertions.
+
 ### What's new
 
 #### Request a terminal clipboard (#889)

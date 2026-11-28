@@ -848,18 +848,34 @@ def test_logged_command_line_masks_environment_values(
     session: Session,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Environment values are masked in the logged command line; names stay."""
+    """Environment values are masked in command and stdout records; names stay."""
     caplog.set_level(logging.DEBUG, logger="libtmux.common")
 
     session.set_environment("API_TOKEN", "hunter2")
     session.new_window(environment={"OTHER_TOKEN": "swordfish"})
+    env = session.show_environment()
+    fetched = session.getenv("API_TOKEN")
 
-    logged = [r.tmux_cmd for r in caplog.records if hasattr(r, "tmux_cmd")]
-    assert logged
-    assert not [line for line in logged if "hunter2" in line or "swordfish" in line]
-    assert [line for line in logged if "API_TOKEN" in line]
-    assert [line for line in logged if "OTHER_TOKEN=***" in line]
-    assert session.show_environment()["API_TOKEN"] == "hunter2"
+    assert env["API_TOKEN"] == "hunter2"
+    assert fetched == "hunter2"
+
+    logged_cmds = [
+        getattr(r, "tmux_cmd", "") for r in caplog.records if hasattr(r, "tmux_cmd")
+    ]
+    logged_stdout = [
+        line for r in caplog.records for line in getattr(r, "tmux_stdout", ())
+    ]
+    assert logged_cmds
+    assert logged_stdout
+    assert not [
+        line for line in logged_cmds if "hunter2" in line or "swordfish" in line
+    ]
+    assert not [
+        line for line in logged_stdout if "hunter2" in line or "swordfish" in line
+    ]
+    assert [line for line in logged_cmds if "API_TOKEN" in line]
+    assert [line for line in logged_cmds if "OTHER_TOKEN=***" in line]
+    assert "API_TOKEN=***" in logged_stdout
 
 
 def test_compat_sentinel_matches_the_builtin() -> None:
