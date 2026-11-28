@@ -116,13 +116,40 @@ count.
 clipboard on tmux 3.6a and later. It returns when tmux accepts the request.
 If the terminal replies with clipboard data, tmux creates a new paste buffer.
 
-#### Optional command deadlines (#807)
+#### Command and channel timeouts (#807)
 
-Set deadlines for individual tmux commands while existing calls keep
-their blocking behavior. On expiry, libtmux cleans up its client;
-operations tmux already accepted can still take effect. Object command
-deadlines refuse custom server dispatchers and injected engines before
-effects; unbounded calls retain their existing routes.
+{class}`~libtmux.Server` accepts a keyword-only `timeout` (exposed at
+{attr}`~libtmux.Server.timeout`) that bounds commands and object listings run
+against it, and {meth}`~libtmux.Server.cmd`, {meth}`~libtmux.Session.cmd`,
+{meth}`~libtmux.Window.cmd`, {meth}`~libtmux.Pane.cmd`,
+{class}`~libtmux.common.tmux_cmd`, {func}`~libtmux.neo.fetch_objs`, and
+{func}`~libtmux.neo.fetch_obj` accept a per-call `timeout` that overrides the
+server default (including `timeout=None` to restore an unbounded wait). The
+default remains `None`, waiting indefinitely.
+
+When a command exceeds its bound, libtmux kills and reaps the spawned tmux
+client without draining inherited pipes and raises
+{exc}`~libtmux.exc.TmuxCommandTimeout`, which subclasses both
+{exc}`~libtmux.exc.TmuxTransportError` (a {exc}`~libtmux.exc.LibTmuxException`)
+and Python's built-in `TimeoutError`. Environment values in the formatted error
+message are masked to `***` and control characters are escaped onto one line.
+Lenient listing accessors ({attr}`~libtmux.Server.sessions`,
+{attr}`~libtmux.Server.windows`, {attr}`~libtmux.Server.panes`,
+{attr}`~libtmux.Server.clients`, {attr}`~libtmux.Server.attached_sessions`, and
+{attr}`~libtmux.Window.linked_sessions`) and
+{meth}`~libtmux.Server.raise_if_dead` propagate
+{exc}`~libtmux.exc.TmuxCommandTimeout` instead of reporting a wedged server as
+empty, while {meth}`~libtmux.Server.is_alive` returns `False`.
+
+{meth}`~libtmux.Server.wait_for` also accepts `timeout` for ordinary signal
+waits (`lock=True`, `unlock=True`, and `set_flag=True` raise `ValueError` when
+combined with `timeout`). Interactive terminal calls
+({meth}`~libtmux.Server.attach_session`, {meth}`~libtmux.Session.attach`,
+{meth}`~libtmux.Server.new_session` with `attach=True`, and
+{meth}`~libtmux.Pane.display_popup` without `close_existing=True`) and
+unbounded channel or lock waits bypass {attr}`~libtmux.Server.timeout` by
+default. See {ref}`channel-completion` and {ref}`automation-patterns` for
+details.
 
 ### Fixes
 

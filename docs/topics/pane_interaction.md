@@ -326,6 +326,68 @@ logic:
 True
 ```
 
+(channel-completion)=
+
+### Cooperative completion through a channel
+
+For commands you control, a unique `tmux wait-for` channel signals an explicit
+completion point without polling. {meth}`~libtmux.Server.wait_for` accepts a
+positive finite `timeout` in seconds on an ordinary wait and raises
+{exc}`~libtmux.exc.TmuxCommandTimeout` if the signal does not arrive in time.
+Omitting `timeout` keeps the wait unbounded even when
+{attr}`~libtmux.Server.timeout` is configured on the server.
+
+This example runs a noninteractive producer on the waiter's server and signals
+the channel after its work finishes:
+
+```python
+>>> import shlex, uuid
+>>> channel = "job-" + uuid.uuid4().hex
+>>> endpoint = server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+>>> signal = shlex.join(
+...     [server.tmux_bin or "tmux", "-S", endpoint, "wait-for", "-S", channel]
+... )
+>>> job = session.new_window(
+...     window_name="channel-job",
+...     window_shell=shlex.join(["/bin/sh", "-c", signal + "; exec cat"]),
+... )
+>>> server.wait_for(channel, timeout=2.0)
+>>> job.kill()
+```
+
+An existing pane requires its shell to execute the submitted line and its
+`tmux` command to address the same server socket. Reaching the signal means
+that point in the command ran; it does not report the producer's exit status.
+Expiry kills and reaps only the waiting tmux client — the producer and server
+keep running.
+
+Three details of tmux's channel table (`cmd-wait-for.c`) shape how you name
+and reuse channels:
+
+- **Post-timeout waiter cleanup.** On tmux 3.8+, disconnecting a timed-out
+  client withdraws its queued wait (`cmd_wait_for_client_lost`). On tmux 3.7c
+  and earlier, the abandoned wait entry stays queued, so the next `wait-for -S`
+  on that channel wakes the dead entry rather than recording a remembered
+  signal. Give each operation a fresh channel name (such as a UUID) to avoid
+  stale entries across tmux versions.
+- **Double `-S` clears a remembered signal.** Sending `wait-for -S` when no
+  client is waiting marks the channel woken; sending a second `wait-for -S`
+  before any waiter arrives removes the channel and clears that remembered
+  state. Signal once per fresh channel.
+- **Server shutdown flushes waiters with exit status `0`.** When the tmux
+  server exits (`cmd_wait_for_flush`), tmux releases every waiting client with
+  return code `0` and empty stderr. Check {meth}`~libtmux.Server.is_alive` or
+  read an explicit result marker when distinguishing a normal signal from
+  server shutdown matters.
+
+Bounds apply only to ordinary signal waits. `lock=True`, `unlock=True`, and
+`set_flag=True` refuse an explicit `timeout` with `ValueError` because
+killing a queued `wait-for -L` client cannot safely release a lock tmux grants
+later. When {attr}`~libtmux.Server.timeout` is set on the server, immediate
+`set_flag=True` and `unlock=True` calls inherit that bound while ordinary waits
+and `lock=True` remain unbounded. See {ref}`automation-patterns` for combining
+channels with status capture and multi-pane workflows.
+
 ## Querying pane state
 
 {meth}`~libtmux.Pane.display_message` asks tmux to evaluate a format string

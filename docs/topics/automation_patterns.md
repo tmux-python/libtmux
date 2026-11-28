@@ -18,13 +18,14 @@ finish, clean up after yourself — so start there. The later sections (state
 machines, task queues) are for the rarer cases where a single pane drives a longer
 sequence of steps; reach for them when you actually need them.
 
-When you control the command and do not need a timeout, synchronize through
-{meth}`~libtmux.Server.wait_for` instead of polling the pane. When you need a
-bounded wait, a retry, or output you do not control, the later patterns call
-{meth}`~libtmux.Pane.capture_pane` in a loop and `sleep` between reads. Those polls
-match complete output lines that cannot also occur in the shell's echoed input.
-Polling costs latency — each read is a tmux round-trip, and a `sleep` between polls
-is dead time you pay whether the output arrived or not.
+When you control the command, synchronize through
+{meth}`~libtmux.Server.wait_for` (optionally bounded with `timeout`) instead of
+polling the pane; see {ref}`channel-completion`. When you need a retry or
+output from a command you do not control, the later patterns call
+{meth}`~libtmux.Pane.capture_pane` in a loop and `sleep` between reads. Those
+polls match complete output lines that cannot also occur in the shell's echoed
+input. Polling costs latency — each read is a tmux round-trip, and a `sleep`
+between polls is dead time you pay whether the output arrived or not.
 
 Open two terminals:
 
@@ -126,9 +127,12 @@ block on that channel with {meth}`~libtmux.Server.wait_for`. tmux remembers a si
 sent before the waiter starts, so this has no lost-wakeup race. It also avoids
 confusing the shell's echoed command with the command's output.
 
-{meth}`~libtmux.Server.wait_for` has no timeout. Make sure every expected exit path
-reaches `tmux wait-for -S` so a failed command cannot leave your script blocked.
-Channels are server-wide, so give each in-flight command a distinct channel name.
+{meth}`~libtmux.Server.wait_for` waits indefinitely by default, or raises
+{exc}`~libtmux.exc.TmuxCommandTimeout` when given `timeout`. Either make sure
+every expected exit path reaches `tmux wait-for -S`, or pass `timeout` so a
+failed command cannot leave your script blocked; see {ref}`channel-completion`
+for channel lifecycle caveats. Channels are server-wide, so give each in-flight
+command a distinct channel name.
 
 ```python
 >>> monitor_window = session.new_window(window_name='monitor', attach=False)
@@ -632,10 +636,12 @@ True
 
 ### 1. Use explicit completion signals
 
-Timing is a guess; a completion signal is a fact. When you control the command and
-can block without a timeout, signal a distinct tmux channel and wait on it. For a
-bounded poll, match a complete output line that the echoed command cannot contain.
-Both patterns react to work the shell performed rather than text it merely echoed.
+Timing is a guess; a completion signal is a fact. When you control the command,
+signal a distinct tmux channel and wait on it with
+{meth}`~libtmux.Server.wait_for` (passing `timeout` when the wait needs a
+ceiling). When you do not control the command, poll for a complete output line
+that the echoed command cannot contain. Both patterns react to work the shell
+performed rather than text it merely echoed.
 
 ```python
 >>> bp_window = session.new_window(window_name='best-practice', attach=False)
