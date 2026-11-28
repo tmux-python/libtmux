@@ -35,7 +35,7 @@ libtmux is a typed Python API over [tmux], the terminal multiplexer. Stop shelli
 ## Requirements & support
 
 - tmux: >= 3.3a
-- Python: >= 3.11 (CPython and PyPy)
+- Python: >= 3.11, < 4.0 (CPython and PyPy)
 
 Maintenance-only backports (no new fixes):
 
@@ -44,32 +44,30 @@ Maintenance-only backports (no new fixes):
 
 ## 📦 Installation
 
-Release:
+Install libtmux into the Python environment that will import it:
 
 ```console
-$ pip install libtmux
+$ python -m pip install libtmux
 ```
 
-With pipx:
-
-```console
-$ pipx install libtmux
-```
-
-With uv / uvx:
+With uv in a project:
 
 ```console
 $ uv add libtmux
 ```
 
+For an ad hoc Python REPL:
+
 ```console
-$ uvx --from "libtmux" python
+$ uv run \
+    --with libtmux \
+    python
 ```
 
 From the main branch (bleeding edge):
 
 ```console
-$ pip install 'git+https://github.com/tmux-python/libtmux.git'
+$ python -m pip install 'git+https://github.com/tmux-python/libtmux.git'
 ```
 
 Tip: libtmux is pre-1.0, and a minor release can change the API. Pin the
@@ -90,10 +88,32 @@ libtmux==0.N.*
 pyproject.toml:
 
 ```toml
-libtmux = "0.N.*"
+[project]
+dependencies = ["libtmux==0.N.*"]
 ```
 
 ## 🚀 Quickstart
+
+Create a server on a temporary socket. The context managers stop the server
+and remove the temporary directory when the block exits:
+
+```python
+>>> import tempfile
+>>> import libtmux
+>>> with tempfile.TemporaryDirectory() as directory:
+...     with libtmux.Server(socket_path=f"{directory}/tmux.sock", kill_on_exit=True) as server:
+...         session = server.new_session(session_name="demo")
+...         window = session.active_window
+...         pane = window.active_pane
+...         pane.send_keys("echo hello")
+...         print(session.session_name)
+demo
+```
+
+The shorter reference examples below use `server`, `session`, `window`,
+`pane`, and imported classes supplied by this repository's doctest setup.
+In your own code, create those objects as above or select them from an
+existing server. `monkeypatch` in the environment example is a pytest fixture.
 
 ### Open a tmux session
 

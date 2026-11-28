@@ -56,6 +56,12 @@ True
 ['important-work']
 ```
 
+Here `Server` is this repository's isolated {fixture}`TestServer` factory;
+each call gets a unique socket and registered cleanup. In application code,
+use `libtmux.Server(socket_path=..., kill_on_exit=True)` with a socket inside
+a `tempfile.TemporaryDirectory`. Nest the server context inside the directory
+context so the server stops before its socket is removed.
+
 When you intend to destroy the server and all its sessions, set
 {attr}`~libtmux.Server.kill_on_exit`:
 
