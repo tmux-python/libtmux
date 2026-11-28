@@ -13,14 +13,17 @@ _Notes on the upcoming release will go here._
 
 ## libtmux 0.70.0 (2026-11-28)
 
-libtmux 0.70.0 adds opt-in command, channel, and listing timeouts with
+libtmux 0.70.0 moves static type checking from mypy to strict
+[ty](https://docs.astral.sh/ty/) (`all = "error"`) and
+[Ruff](https://docs.astral.sh/ruff/) `ANN` annotations while adding `@overload`
+return types on {meth}`~libtmux.options.OptionsMixin.show_option` and
+{class}`~libtmux._internal.query_list.QueryList` (#682). It also adds opt-in
+command, channel, and listing timeouts with
 {exc}`~libtmux.exc.TmuxCommandTimeout` (#807), defines structured logging and
-failure-routing contracts with symmetric environment masking (#748), adds
-{meth}`~libtmux.Client.request_clipboard` on tmux 3.6a and later (#889), and
-adds `@overload` return types on
-{meth}`~libtmux.options.OptionsMixin.show_option` and
-{class}`~libtmux._internal.query_list.QueryList` (#682); see {ref}`logging`,
-{ref}`channel-completion`, {ref}`clients`, and {ref}`migration`.
+failure-routing contracts with symmetric environment masking (#748), and adds
+{meth}`~libtmux.Client.request_clipboard` on tmux 3.6a and later (#889); see
+{ref}`logging`, {ref}`channel-completion`, {ref}`clients`, and
+{ref}`migration`.
 
 ### Breaking changes
 
@@ -30,16 +33,26 @@ Calls through {func}`~libtmux.neo.fetch_objs` no longer emit the `tmux list
 queried` and `tmux list parsed` `DEBUG` records from `libtmux.neo`. They produce
 `tmux command dispatched` and `tmux command completed` records from
 `libtmux.common` instead. Applications that configure module-specific logging
-now select the command logger:
+now select the command logger.
+
+Before:
 
 ```python
 import logging
 
-# Before
-query_logger = logging.getLogger("libtmux.neo")
+logging.getLogger("libtmux.neo").setLevel(logging.DEBUG)
+```
 
-# After
-query_logger = logging.getLogger("libtmux.common")
+After:
+
+```python
+>>> import logging
+>>> command_logger = logging.getLogger("libtmux.common")
+>>> previous_level = command_logger.level
+>>> command_logger.setLevel(logging.DEBUG)
+>>> command_logger.isEnabledFor(logging.DEBUG)
+True
+>>> command_logger.setLevel(previous_level)
 ```
 
 `libtmux.common` carries every tmux subprocess rather than list queries alone.
@@ -52,22 +65,30 @@ A failure that libtmux propagates or translates no longer emits an `ERROR`
 record first. Applications that consumed those records now log at their own
 exception boundary.
 
+Before, libtmux logged an `ERROR` record before raising:
+
 ```python
-import logging
+from libtmux import Server
 
-from libtmux import exc
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    session.kill_window("missing-window")
+```
 
-logger = logging.getLogger(__name__)
+After, log at your own exception boundary:
 
-# Before
-operation()
-
-# After
-try:
-    operation()
-except exc.LibTmuxException:
-    logger.exception("libtmux operation failed")
-    raise
+```python
+>>> import logging
+>>> from libtmux import exc
+>>> logger = logging.getLogger(__name__)
+>>> failed = False
+>>> try:
+...     session.kill_window("missing-window")
+... except exc.LibTmuxException:
+...     logger.exception("failed to kill window")
+...     failed = True
+>>> failed
+True
 ```
 
 #### Unusable tmux executables share one exception (#748)
@@ -79,20 +100,30 @@ Missing, non-executable, and malformed tmux executables now raise
 launches preserve the operating-system message and cause. Other launch
 failures remain native `OSError` values.
 
-```python
-from libtmux import exc
+Before:
 
-# Before
+```python
+from libtmux import Server, exc
+
+server = Server(socket_name="ci", tmux_bin="/nonexistent/tmux")
 try:
     server.raise_if_dead()
 except (exc.TmuxCommandNotFound, OSError):
     available = False
+```
 
-# After
-try:
-    server.raise_if_dead()
-except exc.TmuxCommandNotFound:
-    available = False
+After:
+
+```python
+>>> from libtmux import Server, exc
+>>> broken = Server(socket_name="ci", tmux_bin="/nonexistent/tmux")
+>>> available = True
+>>> try:
+...     broken.raise_if_dead()
+... except exc.TmuxCommandNotFound:
+...     available = False
+>>> available
+False
 ```
 
 #### `temp_window()` accepts keyword arguments after `window_name` (#619)
@@ -101,18 +132,27 @@ except exc.TmuxCommandNotFound:
 parameter to match {meth}`~libtmux.Session.new_window`, where parameters after
 `window_name` are keyword-only. Positional arguments past `window_name` raised
 `TypeError` inside {meth}`~libtmux.Session.new_window` and are now rejected at
-the {func}`~libtmux.test.temporary.temp_window` call site as well:
+the {func}`~libtmux.test.temporary.temp_window` call site as well.
+
+Before:
 
 ```python
+from libtmux import Server
 from libtmux.test.temporary import temp_window
 
-# Before
-with temp_window(session, "work", True) as window:
-    ...
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    with temp_window(session, "work", False) as temp:
+        assert temp.window_name == "work"
+```
 
-# After
-with temp_window(session, "work", attach=True) as window:
-    ...
+After:
+
+```python
+>>> from libtmux.test.temporary import temp_window
+>>> with temp_window(session, "work", attach=False) as temp:
+...     print(temp.window_name)
+work
 ```
 
 ### What's new
@@ -182,16 +222,40 @@ unbounded channel or lock waits bypass {attr}`~libtmux.Server.timeout` by
 default. See {ref}`channel-completion` and {ref}`automation-patterns` for
 details.
 
+```python
+>>> from libtmux import exc
+>>> try:
+...     server.wait_for("unanswered-signal", timeout=0.05)
+... except exc.TmuxCommandTimeout as error:
+...     print(f"timed out after {error.timeout}s: {error.argv[-1]}")
+timed out after 0.05s: unanswered-signal
+```
+
 #### Typed option and query lookups (#682)
 
 {meth}`~libtmux.options.OptionsMixin.show_option` declares `@overload`
-signatures for known option keys and `@` user options, narrowing return types
-without casts. {meth}`~libtmux._internal.query_list.QueryList.get` and
-{meth}`~libtmux._internal.query_list.QueryList.filter` preserve the element
-type across typed lookup arguments, and
-{func}`~libtmux.test.temporary.temp_session`,
+signatures for known built-in option keys so scalar, indexed-array, and mapping
+return types narrow without casts, while dynamic and `@` user option names keep
+the general option union.
+{meth}`~libtmux._internal.query_list.QueryList.get` and
+{meth}`~libtmux._internal.query_list.QueryList.filter` preserve element and
+`default` types across typed lookup arguments, `.cmd()` narrows positional
+arguments to `StrPath | int`, and {func}`~libtmux.test.temporary.temp_session`,
 {func}`~libtmux.test.temporary.temp_window`, and the `TestServer` pytest
 fixture carry explicit parameter types.
+
+```python
+>>> from libtmux import Window
+>>> base_index: int | None = session.show_option("base-index", global_=True)
+>>> isinstance(base_index, int)
+True
+>>> matched: Window | None = session.windows.get(
+...     window_id=window.window_id,
+...     default=None,
+... )
+>>> matched == window
+True
+```
 
 ### Fixes
 
@@ -329,13 +393,22 @@ See {ref}`options-and-hooks` and {ref}`migration`.
 Before, numeric and `on`/`off` user options were coerced (`3`, `True`, `False`):
 
 ```python
-retries = session.show_option("@retries")
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    session.set_option("@retries", "3")
+    retries = session.show_option("@retries")
 ```
 
 After, convert explicitly when your application wants an integer or boolean:
 
 ```python
-retries = int(session.show_option("@retries"))
+>>> _ = session.set_option("@retries", "3")
+>>> raw_retries = session.show_option("@retries")
+>>> retries = int(raw_retries) if isinstance(raw_retries, str) else 0
+>>> retries
+3
 ```
 
 #### Empty tmux fields read as `""` (#900)
@@ -349,15 +422,24 @@ as `None`.
 Before:
 
 ```python
-if pane.pane_title is None:
-    ...
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    pane = session.active_pane
+    if pane is not None and pane.pane_title is None:
+        pane.set_title("worker")
 ```
 
 After:
 
 ```python
-if not pane.pane_title:
-    ...
+>>> _ = pane.set_title("")
+>>> pane.refresh()
+>>> if not pane.pane_title:
+...     _ = pane.set_title("worker")
+>>> pane.pane_title
+'worker'
 ```
 
 #### `with Server()` no longer kills the server on exit (#728)
@@ -373,15 +455,19 @@ blocks still destroy their object. See {ref}`context_managers` and
 Before, leaving the block killed whatever server was on that socket:
 
 ```python
-with Server(socket_name="my-work") as server:
-    pass
+from libtmux import Server
+
+with Server(socket_name="my-work") as work_server:
+    work_server.new_session(session_name="build")
 ```
 
 After, pass `kill_on_exit=True` when you want leaving the block to kill the server:
 
 ```python
-with Server(socket_name="my-work", kill_on_exit=True) as server:
-    pass
+>>> with Server(socket_name="libtmux_changes_work", kill_on_exit=True) as work_server:
+...     _ = work_server.new_session(session_name="build")
+>>> work_server.is_alive()
+False
 ```
 
 ## libtmux 0.68.0 (2026-11-24)
@@ -411,13 +497,28 @@ returned `[]` whatever the command printed. It now raises
 {exc}`~libtmux.exc.VersionTooLow` there. Calls with `background=True`,
 `as_tmux_command=True` or `target_pane=` run as before.
 
-```python
-# Before, on tmux 3.3a or 3.4
-server.run_shell("echo hi")  # []
+Before, on tmux 3.3a or 3.4:
 
-# After
-server.run_shell("echo hi")  # raises VersionTooLow
-server.run_shell("echo hi", background=True)  # still runs
+```python
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    server.new_session(session_name="build")
+    output = server.run_shell("echo hi")  # [] on tmux 3.3a and 3.4
+```
+
+After, run in the background or catch {exc}`~libtmux.exc.VersionTooLow` on tmux
+3.3a and 3.4:
+
+```python
+>>> from libtmux import exc
+>>> try:
+...     output = server.run_shell("echo hi")
+... except exc.VersionTooLow:
+...     server.run_shell("echo hi", background=True)
+...     output = []
+>>> isinstance(output, list)
+True
 ```
 
 #### `select_existing` and `kill_existing` together raise `ValueError` (#827)
@@ -439,15 +540,30 @@ Methods that already raised {exc}`~libtmux.exc.LibTmuxException` for a missing
 target now raise {exc}`~libtmux.exc.TmuxObjectDoesNotExist`, a subclass with
 the same message, so `except LibTmuxException` keeps working.
 
-```python
-# Before
-lines = pane.capture_pane()  # [] when the pane was closed
+Before:
 
-# After
-try:
-    lines = pane.capture_pane()
-except libtmux.exc.TmuxObjectDoesNotExist:
-    lines = []
+```python
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    extra_pane = session.active_window.split()
+    extra_pane.kill()
+    lines = extra_pane.capture_pane()  # [] when the pane was closed
+```
+
+After:
+
+```python
+>>> from libtmux import exc
+>>> closed_pane = window.split()
+>>> closed_pane.kill()
+>>> try:
+...     lines = closed_pane.capture_pane()
+... except exc.TmuxObjectDoesNotExist:
+...     lines = []
+>>> lines
+[]
 ```
 
 ### What's new
@@ -552,13 +668,26 @@ exactly in {meth}`~libtmux.Server.kill_session`,
 whose name matches exactly. It previously also killed a session whose name only
 began with the requested name, so creating `doom` could remove `doomsday`.
 
-```python
-# Before: also killed "doomsday"
-server.new_session("doom", kill_session=True)
+Before, creating `"doom"` with `kill_session=True` also killed `"doomsday"`:
 
-# After, to still remove it
-server.kill_session("doomsday", exact=True)
-server.new_session("doom", kill_session=True)
+```python
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    server.new_session("doomsday")
+    server.new_session("doom", kill_session=True)
+```
+
+After, pass `exact=True` to {meth}`~libtmux.Server.kill_session` to remove it
+explicitly:
+
+```python
+>>> _ = server.new_session("doomsday")
+>>> _ = server.kill_session("doomsday", exact=True)
+>>> doom = server.new_session("doom", kill_session=True)
+>>> doom.session_name
+'doom'
+>>> doom.kill()
 ```
 
 #### `#` in names, titles, start directories and buffer paths is literal (#901)
@@ -577,18 +706,33 @@ title of {meth}`~libtmux.Pane.display_popup`, the title of
 and the `cwd` of {meth}`~libtmux.Server.run_shell` on tmux 3.8, the first
 release that expands it.
 
-To keep tmux's expansion, wrap the value in {class}`~libtmux.Format`:
+To keep tmux's expansion, wrap the value in {class}`~libtmux.Format`.
+
+Before:
 
 ```python
-# Before
-pane.split(start_directory="#{pane_current_path}")
-window.rename_window("#{pane_current_command}")
+from libtmux import Server
 
-# After
-from libtmux import Format
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    target_window = session.active_window
+    active_pane = session.active_pane
+    assert active_pane is not None
+    active_pane.split(start_directory="#{pane_current_path}")
+    target_window.rename_window("#{pane_current_command}")
+```
 
-pane.split(start_directory=Format("#{pane_current_path}"))
-window.rename_window(Format("#{pane_current_command}"))
+After:
+
+```python
+>>> from libtmux import Format
+>>> target_window = session.new_window(window_name="fmt", attach=False)
+>>> split_pane = pane.split(start_directory=Format("#{pane_current_path}"))
+>>> renamed = target_window.rename_window(Format("#{session_name}"))
+>>> renamed.window_name == session.session_name
+True
+>>> split_pane.kill()
+>>> target_window.kill()
 ```
 
 See {ref}`formats` for which arguments are literal and how to opt in.
@@ -601,10 +745,15 @@ See {ref}`formats` for which arguments are literal and how to opt in.
 argument can use `#{...}` while the others stay literal:
 
 ```python
-session.new_window(
-    window_name="build#2",
-    start_directory=Format("#{pane_current_path}"),
-)
+>>> from libtmux import Format
+>>> build_window = session.new_window(
+...     window_name="build#2",
+...     start_directory=Format("#{pane_current_path}"),
+...     attach=False,
+... )
+>>> build_window.window_name
+'build#2'
+>>> build_window.kill()
 ```
 
 `+` and {meth}`~libtmux.Format.join` add text from users or files and keep it
@@ -651,13 +800,34 @@ writable by its owner only. It used to follow the process umask, which usually
 made saved scrollback and paste buffers readable by every local user. A file
 that already exists keeps its permissions.
 
-```python
-# Before: the new file was usually world-readable
-server.save_buffer(path)
+Before, the new file usually followed the process umask:
 
-# After: owner-only; widen it yourself to share it
-server.save_buffer(path)
-path.chmod(0o644)
+```python
+import pathlib
+import tempfile
+
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server, tempfile.TemporaryDirectory() as tmp:
+    server.new_session(session_name="build")
+    server.set_buffer("snapshot")
+    path = pathlib.Path(tmp) / "buffer.txt"
+    server.save_buffer(path)
+```
+
+After, the new file is owner-only; widen its mode explicitly to share it:
+
+```python
+>>> import pathlib, stat, tempfile
+>>> server.set_buffer("snapshot")
+>>> with tempfile.TemporaryDirectory() as tmp:
+...     path = pathlib.Path(tmp) / "buffer.txt"
+...     server.save_buffer(path)
+...     print(oct(stat.S_IMODE(path.stat().st_mode)))
+...     path.chmod(0o644)
+...     print(oct(stat.S_IMODE(path.stat().st_mode)))
+0o600
+0o644
 ```
 
 #### `send_keys(hex_keys=True)` no longer adds Enter (#904)
@@ -667,12 +837,22 @@ you give it. It used to follow them with Enter, so an escape sequence or a
 partial keystroke also ran the line. Without `hex_keys`, Enter is still sent by
 default, and `enter=True`, `enter=False` and `enter=None` mean what they did.
 
-```python
-# Before: the bytes, then Enter
-pane.send_keys("1b 5b 41", hex_keys=True)
+Before, `hex_keys=True` sent the bytes followed by Enter:
 
-# After, to keep the Enter
-pane.send_keys("1b 5b 41", hex_keys=True, enter=True)
+```python
+from libtmux import Server
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    active_pane = session.active_pane
+    assert active_pane is not None
+    active_pane.send_keys("1b 5b 41", hex_keys=True)
+```
+
+After, pass `enter=True` to keep the trailing Enter:
+
+```python
+>>> pane.send_keys("1b 5b 41", hex_keys=True, enter=True)
 ```
 
 ### What's new
