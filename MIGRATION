@@ -125,7 +125,7 @@ _Detailed migration steps for the next version will be posted here._
 {meth}`Server.raise_if_dead() <libtmux.Server.raise_if_dead>` translate a
 missing, non-executable, or malformed tmux executable into
 {exc}`~libtmux.exc.TmuxCommandNotFound`. That exception subclasses
-{exc}`~libtmux.exc.LibTmuxException`, not `OSError`. Through 0.62.0 a
+{exc}`~libtmux.exc.LibTmuxException`, not `OSError`. Through 0.69.0 a
 non-executable binary surfaced as `PermissionError` and a malformed one as
 `OSError`, so a handler written for either class stops firing.
 
@@ -169,7 +169,7 @@ except exc.TmuxCommandNotFound as error:
 
 ### Raised failures no longer emit an `ERROR` record
 
-Through 0.62.0 libtmux logged an `ERROR` record before propagating or
+Through 0.69.0 libtmux logged an `ERROR` record before propagating or
 translating a failure. A raised failure now reaches the caller through the
 exception channel alone. `ERROR` records mark the opposite case, a boundary
 that swallowed a failure and returned an empty result:
@@ -198,7 +198,7 @@ except exc.LibTmuxException:
 
 {func}`~libtmux.neo.fetch_objs`, the query path behind the object list
 accessors, emitted `tmux list queried` and `tmux list parsed` on `libtmux.neo`
-through 0.62.0. The shared command producer emits `tmux command dispatched`
+through 0.69.0. The shared command producer emits `tmux command dispatched`
 and `tmux command completed` on `libtmux.common` in their place.
 
 **Who is affected:** logging configuration naming `libtmux.neo`, and

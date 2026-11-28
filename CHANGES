@@ -69,11 +69,17 @@ launches preserve the operating-system message and cause. Other launch
 failures remain native `OSError` values.
 
 ```python
-available = True
+from libtmux import exc
+
+# Before
 try:
     server.raise_if_dead()
-# Before: except (exc.TmuxCommandNotFound, OSError):
-# After:
+except (exc.TmuxCommandNotFound, OSError):
+    available = False
+
+# After
+try:
+    server.raise_if_dead()
 except exc.TmuxCommandNotFound:
     available = False
 ```
@@ -84,11 +90,12 @@ except exc.TmuxCommandNotFound:
 
 Command `DEBUG` records add best-effort subcommand and socket fields while
 retaining the complete command, exit status, bounded output snapshots, and
-line counts. Lifecycle `INFO` records consistently identify affected sockets,
-sessions, windows, panes, and targets.
+line counts. Lifecycle `INFO` records identify affected sockets, sessions,
+windows, panes, and targets.
 
-Applications can route and format these fields independently through
-standard-library handlers without modifying the original records.
+Applications route and format these fields through standard-library
+{class}`~logging.Handler` and {class}`~logging.Formatter` objects without
+modifying the shared records; see {ref}`logging`.
 
 #### Handled failures produce one diagnostic (#748)
 
@@ -96,13 +103,33 @@ standard-library handlers without modifying the original records.
 {attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`, and
 {attr}`Server.clients <libtmux.Server.clients>` now emit one `ERROR` record
 when they convert a tmux execution failure to an empty result. Expected probes
-and failures returned to callers stay quiet.
+such as {meth}`Server.is_alive() <libtmux.Server.is_alive>` and failures raised
+to callers stay quiet.
 
 Malformed `terminal-features`, `terminal-overrides`, and `command-alias`
 entries produce one aggregate `WARNING` per option with the skipped-entry
 count.
 
 ### Fixes
+
+#### Environment values stay masked in `show-environment` output and chained commands (#748)
+
+Completion `DEBUG` records for `show-environment`, including
+{meth}`~libtmux.common.EnvironmentMixin.show_environment` and
+{meth}`~libtmux.common.EnvironmentMixin.getenv`, mask variable values to `***`
+in `tmux_stdout` while preserving variable names and returning unmasked values
+to Python callers.
+
+Command-line masking in `tmux_cmd` also covers clustered flags (`-de`, `-ke`,
+`-Ee`, `-gt`), subcommand aliases and unambiguous prefixes (`setenv`,
+`showenv`, `neww`, `splitw`, `popup`), `;`-chained commands, `{ ... }` command
+blocks, and tmux command strings passed to {meth}`~libtmux.Server.if_shell`,
+{meth}`~libtmux.Server.run_shell` (`-C`),
+{meth}`~libtmux.hooks.HooksMixin.set_hook`, `bind-key`,
+{meth}`~libtmux.Server.confirm_before`,
+{meth}`~libtmux.Server.command_prompt`,
+{meth}`~libtmux.Server.display_menu`, `choose-tree`, `choose-client`,
+`choose-buffer`, `switch-mode`, and `display-panes`. See {ref}`logging`.
 
 #### Caller-controlled log context stays on one line (#748)
 
@@ -115,8 +142,8 @@ forge additional log lines.
 #### Logging configuration and record reference (#748)
 
 {ref}`logging` documents logger ownership, levels, structured fields, failure
-routing, payload policy, handler filtering and formatting, and `caplog`
-assertions.
+routing, symmetric environment masking, handler filter placement, formatter
+field selection, and `caplog` assertions.
 
 ### What's new
 
