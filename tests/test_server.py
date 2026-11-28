@@ -9,23 +9,31 @@ import logging
 import os
 import pathlib
 import shutil
+import signal
 import socket
 import stat
 import subprocess
+import sys
+import threading
 import time
+import types
 import typing as t
 import warnings
 
 import pytest
 
 from libtmux import exc
+from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
+from libtmux.pane import Pane
 from libtmux.server import Server
+from libtmux.window import Window
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
+    from libtmux.common import tmux_cmd
     from libtmux.session import Session
 
 logger = logging.getLogger(__name__)
@@ -2468,3 +2476,498 @@ def test_new_session_kill_session_matches_name_exactly(
     with pytest.raises(exc.LibTmuxException):
         server.new_session(session_name="foo", kill_session=True)
     assert server.cmd("has-session", target="=foobar").returncode == 0
+
+
+def test_wait_for_deadline_reaps_only_its_client(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing signal expires with TmuxCommandTimeout and leaves server alive."""
+    server.new_session(session_name="bounded-wait", window_command="cat")
+    processes: list[subprocess.Popen[str]] = []
+    spawn = subprocess.Popen
+
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        process = spawn(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", record)
+    with pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught:
+        server.wait_for("never-signalled", timeout=0.05)
+    assert caught.value.__cause__ is None
+    assert caught.value.timeout == 0.05
+    assert caught.value.argv[-2:] == ("wait-for", "never-signalled")
+    assert len(processes) == 1
+    process = processes[0]
+    assert process.returncode is not None
+    assert process.stdout is not None and process.stdout.closed
+    assert process.stderr is not None and process.stderr.closed
+    assert server.cmd("display-message", "-p", "still-alive").stdout == ["still-alive"]
+
+
+@pytest.mark.parametrize("timeout", [0.5, sys.float_info.max])
+def test_wait_for_deadline_consumes_a_remembered_signal(
+    server: Server,
+    timeout: float,
+) -> None:
+    """A signal sent first is consumed with an ordinary or large finite bound."""
+    server.new_session(session_name="remembered", window_command="cat")
+    server.wait_for("remembered-signal", set_flag=True)
+    server.wait_for("remembered-signal", timeout=timeout)
+
+
+@pytest.mark.parametrize("bad_timeout", [True, False, "1"])
+def test_wait_for_non_numeric_timeout_refuses_before_popen(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_timeout: object,
+) -> None:
+    """Non-numeric wait_for timeouts raise TypeError before spawning tmux."""
+
+    def refuse_spawn(*_args: object, **_kwargs: object) -> t.NoReturn:
+        msg = "invalid timeout reached subprocess.Popen"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_spawn)
+    with pytest.raises(TypeError, match="float, int, or None"):
+        Server().wait_for("unused", timeout=t.cast("float", bad_timeout))
+
+
+@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
+def test_wait_for_invalid_deadline_refuses_before_effects(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout: float,
+) -> None:
+    """Invalid wait_for bounds raise ValueError without starting a tmux client."""
+
+    def refuse_spawn(*_args: object, **_kwargs: object) -> t.NoReturn:
+        msg = "invalid deadline reached subprocess.Popen"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_spawn)
+    with pytest.raises(ValueError, match="positive finite"):
+        Server().wait_for("unused", timeout=timeout)
+
+
+@pytest.mark.parametrize("flag", ["lock", "unlock", "set_flag"])
+def test_wait_for_deadline_refuses_channel_mutation_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+) -> None:
+    """A bounded signal wait refuses lock, unlock, and set_flag before dispatch."""
+
+    def refuse_spawn(*_args: object, **_kwargs: object) -> t.NoReturn:
+        msg = "mutation flag with timeout reached subprocess.Popen"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_spawn)
+    kwargs: dict[str, t.Any] = {flag: True}
+    with pytest.raises(ValueError, match="timeout bounds only an ordinary signal wait"):
+        Server(tmux_bin="/not-an-executable").wait_for(
+            "unused",
+            timeout=0.5,
+            **kwargs,
+        )
+
+
+def test_wait_for_preserves_legacy_subclass_and_checks_timeout_param() -> None:
+    """wait_for omits timeout on legacy Server.cmd and rejects timeout=0.5."""
+    calls: list[tuple[str, tuple[t.Any, ...], dict[str, t.Any]]] = []
+
+    class RoutedServer(Server):
+        def cmd(self, cmd: str, *args: object, **kwargs: object) -> tmux_cmd:
+            calls.append((cmd, args, dict(kwargs)))
+            return t.cast("tmux_cmd", types.SimpleNamespace(stderr=[]))
+
+    routed = RoutedServer(tmux_bin="/not-an-executable")
+    routed.wait_for("channel", lock=True)
+    assert calls == [("wait-for", ("-L", "channel"), {})]
+    with pytest.raises(NotImplementedError, match="explicit timeout"):
+        routed.wait_for("unused", timeout=0.5)
+    assert len(calls) == 1
+
+
+def test_wait_for_deadline_receives_a_signal_after_registration(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A same-invocation readiness signal precedes the native blocking wait."""
+    server.new_session(session_name="registered-wait", window_command="cat")
+    spawn = subprocess.Popen
+    clients: list[subprocess.Popen[str]] = []
+
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        if command[-2:] != ["wait-for", "registered-main"]:
+            return spawn(
+                command,
+                stdout=stdout,
+                stderr=stderr,
+                text=text,
+                encoding=encoding,
+                errors=errors,
+            )
+        prefix = command[:-2]
+        client = spawn(
+            [*prefix, "wait-for", "-S", "registered-armed", ";", *command[-2:]],
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
+        clients.append(client)
+        try:
+            subprocess.run(
+                [
+                    *prefix,
+                    "wait-for",
+                    "registered-armed",
+                    ";",
+                    "wait-for",
+                    "-S",
+                    "registered-main",
+                ],
+                timeout=0.5,
+                check=True,
+                capture_output=True,
+            )
+        except BaseException:
+            client.kill()
+            client.wait(timeout=0.5)
+            if client.stdout is not None:
+                client.stdout.close()
+            if client.stderr is not None:
+                client.stderr.close()
+            raise
+        return client
+
+    monkeypatch.setattr(subprocess, "Popen", record)
+    server.wait_for("registered-main", timeout=0.5)
+    assert len(clients) == 1
+    assert clients[0].returncode == 0
+
+
+def test_wait_for_deadline_closes_a_pipe_held_after_client_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pipe holder cannot turn expiry cleanup into an unbounded post-kill drain."""
+    spawn = subprocess.Popen
+    clients: list[subprocess.Popen[str]] = []
+    holders: list[subprocess.Popen[bytes]] = []
+
+    def record(*_args: object, **_kwargs: object) -> subprocess.Popen[str]:
+        read_fd, write_fd = os.pipe()
+        try:
+            client = spawn(
+                [sys.executable, "-c", "import time; time.sleep(5)"],
+                stdout=write_fd,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+            )
+            clients.append(client)
+            client.stdout = os.fdopen(read_fd, encoding="utf-8")
+            holders.append(spawn(["cat"], stdin=subprocess.PIPE, stdout=write_fd))
+        finally:
+            os.close(write_fd)
+        return client
+
+    def _on_alarm(_signum: int, _frame: types.FrameType | None) -> t.NoReturn:
+        msg = "post-kill cleanup hung draining a pipe held by a child process"
+        raise AssertionError(msg)
+
+    previous_handler = signal.signal(signal.SIGALRM, _on_alarm)
+    signal.setitimer(signal.ITIMER_REAL, 2.0)
+    monkeypatch.setattr(subprocess, "Popen", record)
+    try:
+        with pytest.raises(exc.TmuxCommandTimeout):
+            Server(tmux_bin="unused").wait_for("absent", timeout=0.05)
+        assert clients[0].returncode is not None
+        assert clients[0].stdout is not None and clients[0].stdout.closed
+        assert clients[0].stderr is not None and clients[0].stderr.closed
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous_handler)
+        for holder in holders:
+            holder.kill()
+            holder.wait(timeout=0.5)
+            if holder.stdin is not None:
+                holder.stdin.close()
+
+
+def test_server_timeout_exempts_ordinary_and_lock_waits_but_bounds_signals(
+    server: Server,
+    hanging_tmux: tuple[str, pathlib.Path],
+) -> None:
+    """Server(timeout=0.2) leaves wait_for() and lock=True unbounded, bounds -S/-U."""
+    server.new_session(session_name="server-timeout-wait", window_command="cat")
+    assert server.socket_name is not None
+    bounded = Server(socket_name=server.socket_name, timeout=0.2)
+
+    def _delayed_signal() -> None:
+        time.sleep(0.35)
+        server.wait_for("slow-signal", set_flag=True)
+
+    signaller = threading.Thread(target=_delayed_signal)
+    signaller.start()
+    try:
+        bounded.wait_for("slow-signal")
+    finally:
+        signaller.join(timeout=2.0)
+
+    server.wait_for("held-lock", lock=True)
+
+    def _delayed_unlock() -> None:
+        time.sleep(0.35)
+        server.wait_for("held-lock", unlock=True)
+
+    unlocker = threading.Thread(target=_delayed_unlock)
+    unlocker.start()
+    try:
+        bounded.wait_for("held-lock", lock=True)
+    finally:
+        unlocker.join(timeout=2.0)
+        server.wait_for("held-lock", unlock=True)
+
+    binary, _pids_dir = hanging_tmux
+    wedged = Server(tmux_bin=binary, timeout=0.2)
+    with pytest.raises(exc.TmuxCommandTimeout):
+        wedged.wait_for("wedged-signal", set_flag=True)
+    with pytest.raises(exc.TmuxCommandTimeout):
+        wedged.wait_for("wedged-lock", unlock=True)
+
+
+@pytest.mark.parametrize(
+    "accessor",
+    [
+        "sessions",
+        "windows",
+        "panes",
+        "clients",
+        "attached_sessions",
+        "linked_sessions",
+        "raise_if_dead",
+    ],
+)
+def test_wedged_server_raises_command_timeout_instead_of_empty(
+    hanging_tmux: tuple[str, pathlib.Path],
+    accessor: str,
+) -> None:
+    """Listings and raise_if_dead propagate TmuxCommandTimeout on a wedged server."""
+    binary, pids_dir = hanging_tmux
+    wedged = Server(tmux_bin=binary, timeout=0.2)
+
+    with pytest.raises(exc.TmuxCommandTimeout):
+        if accessor == "linked_sessions":
+            _ = Window(server=wedged, window_id="@0").linked_sessions
+        elif accessor == "raise_if_dead":
+            wedged.raise_if_dead()
+        else:
+            _ = getattr(wedged, accessor)
+
+    pid_files = list(pids_dir.glob("*.pid"))
+    assert len(pid_files) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_files[0].read_text(encoding="utf-8")), 0)
+
+
+def test_wedged_server_is_alive_returns_false_quietly(
+    hanging_tmux: tuple[str, pathlib.Path],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Server.is_alive() returns False on TmuxCommandTimeout without ERROR logs."""
+    binary, pids_dir = hanging_tmux
+    wedged = Server(tmux_bin=binary, timeout=0.2)
+
+    with caplog.at_level(logging.ERROR, logger="libtmux"):
+        assert wedged.is_alive() is False
+
+    assert not caplog.records
+    pid_files = list(pids_dir.glob("*.pid"))
+    assert len(pid_files) == 1
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_files[0].read_text(encoding="utf-8")), 0)
+
+
+def test_per_call_timeout_none_overrides_server_timeout(server: Server) -> None:
+    """cmd(..., timeout=None) restores an unbounded wait on Server(timeout=0.2)."""
+    server.new_session(session_name="override-unbounded", window_command="cat")
+    assert server.socket_name is not None
+    bounded = Server(socket_name=server.socket_name, timeout=0.2)
+
+    with pytest.raises(exc.TmuxCommandTimeout):
+        bounded.cmd("wait-for", "override-never")
+
+    def _delayed_signal() -> None:
+        time.sleep(0.35)
+        server.wait_for("override-ch", set_flag=True)
+
+    signaller = threading.Thread(target=_delayed_signal)
+    signaller.start()
+    try:
+        res = bounded.cmd("wait-for", "override-ch", timeout=None)
+        assert res.returncode == 0
+    finally:
+        signaller.join(timeout=2.0)
+
+
+def test_interactive_tty_wrappers_exempt_server_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Interactive attach, new_session(attach=True), and popup pass timeout=None."""
+    recorded: list[tuple[str, float | object | None]] = []
+    fake_session_line = ""
+
+    class SpyServer(Server):
+        def cmd(
+            self,
+            cmd: str,
+            *args: object,
+            target: str | int | None = None,
+            timeout: float | _UnsetType | None = _UNSET,
+        ) -> tmux_cmd:
+            recorded.append((cmd, timeout))
+            stdout = [fake_session_line] if cmd == "new-session" else []
+            return t.cast(
+                "tmux_cmd",
+                types.SimpleNamespace(stdout=stdout, stderr=[], returncode=0),
+            )
+
+    monkeypatch.setattr("libtmux.server.get_version", lambda **_kw: "3.7")
+    from libtmux.neo import get_output_format
+    from libtmux.session import Session as TmuxSession
+
+    fields, _ = get_output_format("list-sessions", "3.7")
+    from libtmux.formats import FORMAT_SEPARATOR
+
+    vals = [""] * len(fields)
+    vals[fields.index("session_id")] = "$1"
+    vals[fields.index("session_name")] = "demo"
+    fake_session_line = FORMAT_SEPARATOR.join(vals) + FORMAT_SEPARATOR
+
+    srv = SpyServer(socket_name="tty-exempt", timeout=0.2)
+    srv.attach_session("demo", exact=True)
+    sess = TmuxSession(server=srv, session_id="$1")
+    sess.attach()
+    srv.new_session(attach=True)
+    srv.new_session(attach=False)
+    pane = Pane(server=srv, pane_id="%1")
+    pane.display_popup(command="true")
+    pane.display_popup(close_existing=True)
+
+    assert recorded == [
+        ("attach-session", None),
+        ("attach-session", None),
+        ("new-session", None),
+        ("new-session", _UNSET),
+        ("display-popup", None),
+        ("display-popup", _UNSET),
+    ]
+
+
+def test_legacy_server_cmd_supports_high_level_unbounded_wrappers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Legacy Server.cmd(self, cmd, *args, target=None) works across high-level APIs."""
+    from libtmux.formats import FORMAT_SEPARATOR
+    from libtmux.neo import get_output_format
+    from libtmux.session import Session as TmuxSession
+
+    monkeypatch.setattr("libtmux.server.get_version", lambda **_kw: "3.7")
+    fields, _ = get_output_format("list-sessions", "3.7")
+    vals = [""] * len(fields)
+    vals[fields.index("session_id")] = "$1"
+    vals[fields.index("session_name")] = "demo"
+    fake_session_line = FORMAT_SEPARATOR.join(vals) + FORMAT_SEPARATOR
+
+    recorded: list[tuple[str, tuple[object, ...], str | int | None]] = []
+
+    class LegacyServer(Server):
+        def cmd(  # type: ignore[override]
+            self,
+            cmd: str,
+            *args: object,
+            target: str | int | None = None,
+        ) -> tmux_cmd:
+            recorded.append((cmd, args, target))
+            stdout = [fake_session_line] if cmd == "new-session" else []
+            return t.cast(
+                "tmux_cmd",
+                types.SimpleNamespace(stdout=stdout, stderr=[], returncode=0),
+            )
+
+    srv = LegacyServer(socket_name="legacy-high-level")
+    assert srv.timeout is None
+    srv.new_session(attach=False)
+    srv.new_session(attach=True)
+    srv.attach_session("demo", exact=True)
+    srv.wait_for("ready")
+    srv.wait_for("ready", set_flag=True)
+    sess = TmuxSession(server=srv, session_id="$1")
+    sess.attach()
+    pane = Pane(server=srv, pane_id="%1")
+    pane.display_popup(command="true")
+    pane.display_popup(close_existing=True)
+
+    assert [call[0] for call in recorded] == [
+        "new-session",
+        "new-session",
+        "attach-session",
+        "wait-for",
+        "wait-for",
+        "attach-session",
+        "display-popup",
+        "display-popup",
+    ]
+
+
+def test_custom_wildcard_server_cmd_rejects_server_timeout_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Server(timeout=...) and .timeout setter reject **kwargs cmd lacking timeout."""
+    from libtmux.session import Session as TmuxSession
+
+    class RoutedServer(Server):
+        def cmd(self, cmd: str, *args: object, **kwargs: object) -> tmux_cmd:
+            return t.cast("tmux_cmd", types.SimpleNamespace(stderr=[]))
+
+    with pytest.raises(NotImplementedError, match="explicit timeout"):
+        RoutedServer(socket_name="routed-init", timeout=0.5)
+
+    routed = RoutedServer(socket_name="routed-setter")
+    with pytest.raises(NotImplementedError, match="explicit timeout"):
+        routed.timeout = 0.5
+    assert routed.timeout is None
+
+    stock_timed = Server(socket_name="monkeypatched-timed", timeout=0.5)
+    monkeypatch.setattr(
+        stock_timed,
+        "cmd",
+        lambda *_args, **_kwargs: types.SimpleNamespace(stderr=[]),
+    )
+    scoped_sess = TmuxSession(server=stock_timed, session_id="$1")
+    with pytest.raises(NotImplementedError, match="explicit timeout"):
+        scoped_sess.cmd("display-message", "-p", "hi")
