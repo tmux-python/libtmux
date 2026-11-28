@@ -12,7 +12,7 @@ import os
 import subprocess
 import typing as t
 
-from libtmux._internal.log_context import command_extra
+from libtmux._internal.log_context import command_extra, object_extra
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
@@ -80,8 +80,7 @@ class ControlMode:
 
         self._log_extra = {
             **command_extra(cmd),
-            "tmux_subcommand": "attach-session",
-            "tmux_target": str(self.session.session_id),
+            **object_extra("attach-session", target=self.session.session_id),
         }
 
         try:

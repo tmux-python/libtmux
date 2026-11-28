@@ -159,6 +159,42 @@ def test_control_mode_debug_logging_keeps_command_context(
     assert shlex.split(record.tmux_cmd)[-1] == target
 
 
+def test_control_mode_escapes_control_characters_in_target(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Control mode routes tmux_target through object_extra scalar escaping."""
+    from libtmux._internal.control_mode import ControlMode
+
+    class _DummyServer:
+        tmux_bin = "/bin/false"
+
+        def _socket_args(self) -> list[str]:
+            return ["-L", "sock"]
+
+    class _DummySession:
+        session_id = "$1\nERROR forged"
+
+    def _stop_launch(*args: object, **kwargs: object) -> t.NoReturn:
+        msg = "launch intercepted"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr("libtmux._internal.control_mode.subprocess.Popen", _stop_launch)
+    ctl = ControlMode(
+        server=t.cast("Server", _DummyServer()),
+        session=t.cast("Session", _DummySession()),
+    )
+    with (
+        caplog.at_level(logging.DEBUG, logger="libtmux._internal.control_mode"),
+        pytest.raises(RuntimeError, match="launch intercepted"),
+    ):
+        ctl.__enter__()
+
+    assert ctl._log_extra["tmux_subcommand"] == "attach-session"
+    assert ctl._log_extra["tmux_target"] == "'$1\\nERROR forged'"
+    assert "\n" not in ctl._log_extra["tmux_target"]
+
+
 def test_lifecycle_info_logging(
     server: Server,
     caplog: pytest.LogCaptureFixture,
@@ -849,3 +885,659 @@ def test_parse_failure_propagates_without_logging(
     assert [
         record for record in caplog.records if record.levelno == logging.ERROR
     ] == []
+
+
+def test_environment_round_trip_redacts_cmd_and_stdout_only_in_logs(
+    session: Session,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Round-trip environment calls return secrets while masking DEBUG records."""
+    from libtmux.common import tmux_cmd
+
+    secret = "s3cr3t-round-trip-value"
+    dash_secret = "s3cr3t-dash-value"
+    multiline_secret = (
+        "line1-s3cr3t\nline2=s3cr3t\n-line3-s3cr3t\n-----END OPENSSH PRIVATE KEY-----"
+    )
+    server = session.server
+    socket_arg = f"-L{server.socket_name}"
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+        session.set_environment("DEPLOY_KEY", secret)
+        session.set_environment("-dash_key", dash_secret)
+        session.set_environment("MULTI_KEY", multiline_secret)
+        server.set_environment("MULTI_KEY", multiline_secret)
+        session_env = session.show_environment()
+        server_env = server.show_environment()
+        session_val = session.getenv("DEPLOY_KEY")
+        dash_proc = tmux_cmd(
+            socket_arg,
+            "show-environment",
+            "-t",
+            session.session_id,
+            "--",
+            "-dash_key",
+        )
+        multi_proc = tmux_cmd(socket_arg, "show-environment", "-g", "MULTI_KEY")
+        session_shell_proc = tmux_cmd(
+            socket_arg,
+            "show-environment",
+            "-t",
+            session.session_id,
+            "-s",
+        )
+        server_shell_proc = tmux_cmd(
+            socket_arg,
+            "show-environment",
+            "-g",
+            "-s",
+        )
+
+    assert session_env["DEPLOY_KEY"] == secret
+    assert session_env["-dash_key"] == dash_secret
+    assert "MULTI_KEY" in session_env
+    assert "MULTI_KEY" in server_env
+    assert session_val == secret
+    assert dash_proc.stdout == [f"-dash_key={dash_secret}"]
+    assert multi_proc.stdout == [
+        "MULTI_KEY=line1-s3cr3t",
+        "line2=s3cr3t",
+        "-line3-s3cr3t",
+        "-----END OPENSSH PRIVATE KEY-----",
+    ]
+    assert any(secret in line for line in session_shell_proc.stdout)
+    assert any("line1-s3cr3t" in line for line in session_shell_proc.stdout)
+    assert any("line1-s3cr3t" in line for line in server_shell_proc.stdout)
+
+    for record in caplog.records:
+        tmux_cmd_str = getattr(record, "tmux_cmd", "")
+        tmux_stdout = getattr(record, "tmux_stdout", [])
+        for needle in (
+            secret,
+            dash_secret,
+            "line1-s3cr3t",
+            "line2=s3cr3t",
+            "-line3-s3cr3t",
+            "-----END OPENSSH PRIVATE KEY-----",
+        ):
+            assert needle not in tmux_cmd_str
+            assert all(needle not in line for line in tmux_stdout)
+
+    stdout_lines = [
+        line for record in caplog.records for line in getattr(record, "tmux_stdout", ())
+    ]
+    assert "DEPLOY_KEY=***" in stdout_lines
+    assert "-dash_key=***" in stdout_lines
+    assert "MULTI_KEY=***" in stdout_lines
+    assert 'DEPLOY_KEY="***"; export DEPLOY_KEY;' in stdout_lines
+    assert 'MULTI_KEY="***"; export MULTI_KEY;' in stdout_lines
+
+
+def test_non_environment_wire_payloads_stay_visible_and_errors_stay_quiet(
+    session: Session,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Typed keys and buffers stay visible at DEBUG; raised errors emit no ERROR."""
+    from libtmux import exc
+
+    window = session.active_window
+    pane = window.active_pane
+    assert pane is not None
+    server = session.server
+
+    key_payload = "typed-wire-payload"
+    buf_payload = "buffer-wire-payload"
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="libtmux"):
+        pane.send_keys(key_payload, enter=False)
+        server.set_buffer(buf_payload)
+        pane.reset()
+        with pytest.raises(exc.LibTmuxException):
+            server.kill_session("nonexistent_session_for_logging_check")
+
+    logged_cmds = [
+        getattr(record, "tmux_cmd", "")
+        for record in caplog.records
+        if hasattr(record, "tmux_cmd")
+    ]
+    assert any(key_payload in cmd for cmd in logged_cmds)
+    assert any(buf_payload in cmd for cmd in logged_cmds)
+    assert any(
+        "send-keys" in cmd and "';'" in cmd and "clear-history" in cmd
+        for cmd in logged_cmds
+    )
+    assert [
+        record for record in caplog.records if record.levelno >= logging.ERROR
+    ] == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        pytest.param(
+            ["tmux", "-2L", "sock", "neww", "-de", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux -2L sock neww -de 'TOKEN=***'",
+                "tmux_subcommand": "neww",
+                "tmux_socket": "sock",
+            },
+            id="clustered-global-2L-and-subcommand-de",
+        ),
+        pytest.param(
+            ["tmux", "-uS", "/tmp/s", "new-window", "-deTOKEN=secret"],
+            {
+                "tmux_cmd": "tmux -uS /tmp/s new-window '-deTOKEN=***'",
+                "tmux_subcommand": "new-window",
+                "tmux_socket": "/tmp/s",
+            },
+            id="clustered-global-uS-and-attached-de",
+        ),
+        pytest.param(
+            ["tmux", "-Z", "new-session", "-e", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux -Z new-session -e 'TOKEN=***'",
+            },
+            id="unknown-global-fails-closed-without-metadata",
+        ),
+        pytest.param(
+            ["tmux", "-Z", "optval", "setenv", "TOKEN", "secret"],
+            {
+                "tmux_cmd": "tmux -Z optval setenv TOKEN '***'",
+            },
+            id="unknown-global-with-arg-fails-closed",
+        ),
+        pytest.param(
+            ["tmux", "--future-option=value", "splitw", "-Ee", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux --future-option=value splitw -Ee 'TOKEN=***'",
+            },
+            id="unknown-long-global-fails-closed",
+        ),
+        pytest.param(
+            ["tmux", "respawnp", "-ke", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux respawnp -ke 'TOKEN=***'",
+                "tmux_subcommand": "respawnp",
+            },
+            id="clustered-ke-on-respawnp",
+        ),
+        pytest.param(
+            ["tmux", "sp", "-ht", "%1", "-e", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux sp -ht %1 -e 'TOKEN=***'",
+                "tmux_subcommand": "sp",
+            },
+            id="prefix-sp-and-clustered-ht",
+        ),
+        pytest.param(
+            ["tmux", "popup", "-b", "rounded", "-e", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux popup -b rounded -e 'TOKEN=***'",
+                "tmux_subcommand": "popup",
+            },
+            id="popup-alias-with-b-value-flag",
+        ),
+        pytest.param(
+            ["tmux", "new-w", "-n", "-eFAKE=1", "-e", "REAL=secret"],
+            {
+                "tmux_cmd": "tmux new-w -n -eFAKE=1 -e 'REAL=***'",
+                "tmux_subcommand": "new-w",
+            },
+            id="value-flag-n-consumes-separate-eFAKE",
+        ),
+        pytest.param(
+            ["tmux", "new-window", "-n-eFAKE=1", "-e", "REAL=secret"],
+            {
+                "tmux_cmd": "tmux new-window -n-eFAKE=1 -e 'REAL=***'",
+                "tmux_subcommand": "new-window",
+            },
+            id="value-flag-n-consumes-attached-eFAKE",
+        ),
+        pytest.param(
+            ["tmux", "new-window", "-e", "INHERIT_ONLY", "sh", "-e", "PLAIN=arg"],
+            {
+                "tmux_cmd": "tmux new-window -e INHERIT_ONLY sh -e PLAIN=arg",
+                "tmux_subcommand": "new-window",
+            },
+            id="inherit-env-and-stop-at-first-positional",
+        ),
+        pytest.param(
+            ["tmux", "set-environment", "-gt", "$0", "--", "-dash", "secret"],
+            {
+                "tmux_cmd": "tmux set-environment -gt '$0' -- -dash '***'",
+                "tmux_subcommand": "set-environment",
+            },
+            id="setenv-clustered-gt-and-double-dash-negative-name",
+        ),
+        pytest.param(
+            ["tmux", "set-environment", "-u", "SECRET"],
+            {
+                "tmux_cmd": "tmux set-environment -u SECRET",
+                "tmux_subcommand": "set-environment",
+            },
+            id="setenv-unset-flag",
+        ),
+        pytest.param(
+            ["tmux", "set-environment", "-gr", "SECRET", "extra"],
+            {
+                "tmux_cmd": "tmux set-environment -gr SECRET extra",
+                "tmux_subcommand": "set-environment",
+            },
+            id="setenv-remove-flag-skips-masking",
+        ),
+        pytest.param(
+            ["tmux", "new", "-e", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux new -e 'TOKEN=***'",
+                "tmux_subcommand": "new",
+            },
+            id="new-exact-alias-for-new-session",
+        ),
+        pytest.param(
+            ["tmux", "new-", "-e", "TOKEN=secret"],
+            {
+                "tmux_cmd": "tmux new- -e TOKEN=secret",
+                "tmux_subcommand": "new-",
+            },
+            id="ambiguous-new-dash-left-unchanged",
+        ),
+        pytest.param(
+            ["tmux", "display-message", "-p", "new-window   -e   KEEP=spaces"],
+            {
+                "tmux_cmd": "tmux display-message -p 'new-window   -e   KEEP=spaces'",
+                "tmux_subcommand": "display-message",
+            },
+            id="display-message-does-not-collide-with-display-menu",
+        ),
+        pytest.param(
+            [
+                "tmux",
+                "send-keys",
+                "-t",
+                "%1",
+                "-R",
+                ";",
+                "clear-history",
+                "-t",
+                "%1",
+            ],
+            {
+                "tmux_cmd": "tmux send-keys -t %1 -R ';' clear-history -t %1",
+                "tmux_subcommand": "send-keys",
+            },
+            id="pane-reset-standalone-semicolon-preserved",
+        ),
+        pytest.param(
+            ["tmux", "new-window", "-eK=secret;", "display-message", "ok"],
+            {
+                "tmux_cmd": "tmux new-window '-eK=***;' display-message ok",
+                "tmux_subcommand": "new-window",
+            },
+            id="unescaped-trailing-semicolon-splits-and-reattaches",
+        ),
+        pytest.param(
+            ["tmux", "set-environment", "--", "KEY\\;", "secret\\;"],
+            {
+                "tmux_cmd": "tmux set-environment -- 'KEY\\;' '***'",
+                "tmux_subcommand": "set-environment",
+            },
+            id="escaped-trailing-semicolon-is-data",
+        ),
+        pytest.param(
+            [
+                "tmux",
+                "if-shell",
+                "-F",
+                "1",
+                "new-window -e K=secret",
+                'display-message  "keep   spaces"',
+            ],
+            {
+                "tmux_cmd": (
+                    "tmux if-shell -F 1 "
+                    + shlex.quote("new-window -e 'K=***'")
+                    + " "
+                    + shlex.quote('display-message  "keep   spaces"')
+                ),
+                "tmux_subcommand": "if-shell",
+            },
+            id="if-shell-redacts-secret-and-preserves-untouched-whitespace",
+        ),
+        pytest.param(
+            ["tmux", "run-shell", "-C", "setenv TOKEN secret"],
+            {
+                "tmux_cmd": "tmux run-shell -C " + shlex.quote("setenv TOKEN '***'"),
+                "tmux_subcommand": "run-shell",
+            },
+            id="run-shell-with-C-redacts-carrier",
+        ),
+        pytest.param(
+            ["tmux", "run-shell", "setenv  TOKEN  shell_not_tmux"],
+            {
+                "tmux_cmd": "tmux run-shell 'setenv  TOKEN  shell_not_tmux'",
+                "tmux_subcommand": "run-shell",
+            },
+            id="run-shell-without-C-leaves-shell-command-untouched",
+        ),
+        pytest.param(
+            [
+                "tmux",
+                "set-hook",
+                "-g",
+                "after-new-window",
+                "set-environment TOKEN secret",
+            ],
+            {
+                "tmux_cmd": (
+                    "tmux set-hook -g after-new-window "
+                    + shlex.quote("set-environment TOKEN '***'")
+                ),
+                "tmux_subcommand": "set-hook",
+            },
+            id="set-hook-carrier-redacts-command",
+        ),
+        pytest.param(
+            ["tmux", "set-hook", "-g", "session-renamed", 'display-message  "a   b"'],
+            {
+                "tmux_cmd": (
+                    "tmux set-hook -g session-renamed "
+                    + shlex.quote('display-message  "a   b"')
+                ),
+                "tmux_subcommand": "set-hook",
+            },
+            id="set-hook-carrier-preserves-non-redacted-whitespace",
+        ),
+        pytest.param(
+            ["tmux", "bind-key", "C-b", "new-window -de K=secret"],
+            {
+                "tmux_cmd": (
+                    "tmux bind-key C-b " + shlex.quote("new-window -de 'K=***'")
+                ),
+                "tmux_subcommand": "bind-key",
+            },
+            id="bind-key-string-carrier-redacts-command",
+        ),
+        pytest.param(
+            ["tmux", "confirm-before", "setenv K secret"],
+            {
+                "tmux_cmd": "tmux confirm-before " + shlex.quote("setenv K '***'"),
+                "tmux_subcommand": "confirm-before",
+            },
+            id="confirm-before-carrier-redacts-command",
+        ),
+        pytest.param(
+            ["tmux", "command-prompt", "splitw -e K=secret"],
+            {
+                "tmux_cmd": "tmux command-prompt " + shlex.quote("splitw -e 'K=***'"),
+                "tmux_subcommand": "command-prompt",
+            },
+            id="command-prompt-carrier-redacts-command",
+        ),
+        pytest.param(
+            [
+                "tmux",
+                "display-menu",
+                "Env",
+                "e",
+                "new-window -e K=secret",
+                "",
+                "Say",
+                "s",
+                'display-message  "two   spaces"',
+            ],
+            {
+                "tmux_cmd": (
+                    "tmux display-menu Env e "
+                    + shlex.quote("new-window -e 'K=***'")
+                    + " '' Say s "
+                    + shlex.quote('display-message  "two   spaces"')
+                ),
+                "tmux_subcommand": "display-menu",
+            },
+            id="display-menu-triples-and-separator",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", 'new-window "unterminated'],
+            {
+                "tmux_cmd": "tmux if-shell -F 1 'new-window \"unterminated'",
+                "tmux_subcommand": "if-shell",
+            },
+            id="malformed-carrier-quotes-do-not-crash",
+        ),
+        pytest.param(
+            [
+                "tmux",
+                "bind-key",
+                "C-b",
+                "{",
+                "new-window",
+                "-e",
+                "K=secret",
+                ";",
+                "setenv",
+                "B",
+                "secret2",
+                "}",
+            ],
+            {
+                "tmux_cmd": (
+                    "tmux bind-key C-b '{' new-window -e 'K=***' ';' setenv B '***' '}'"
+                ),
+                "tmux_subcommand": "bind-key",
+            },
+            id="bind-key-argv-brace-block",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", "{ new-window -e K=secret }"],
+            {
+                "tmux_cmd": (
+                    "tmux if-shell -F 1 " + shlex.quote("{ new-window -e 'K=***' }")
+                ),
+                "tmux_subcommand": "if-shell",
+            },
+            id="if-shell-string-brace-block-preserves-braces",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", "ls;neww -e K=secret"],
+            {
+                "tmux_cmd": ("tmux if-shell -F 1 " + shlex.quote("ls;neww -e 'K=***'")),
+                "tmux_subcommand": "if-shell",
+            },
+            id="if-shell-unspaced-semicolon-chain",
+        ),
+        pytest.param(
+            ["tmux", "bind", "C-b", "display-message ok\nsetenv K secret"],
+            {
+                "tmux_cmd": (
+                    "tmux bind C-b " + ascii("display-message ok\nsetenv K '***'")
+                ),
+                "tmux_subcommand": "bind",
+            },
+            id="bind-key-newline-separated-carrier",
+        ),
+        pytest.param(
+            ["tmux", "choose-tree", "-F", "#{session_name}", "ls;setenv K secret"],
+            {
+                "tmux_cmd": (
+                    "tmux choose-tree -F '#{session_name}' "
+                    + shlex.quote("ls;setenv K '***'")
+                ),
+                "tmux_subcommand": "choose-tree",
+            },
+            id="choose-tree-template-carrier-unspaced-semicolon",
+        ),
+        pytest.param(
+            ["tmux", "display-pa", "-d", "0", "new-window -e K=secret"],
+            {
+                "tmux_cmd": (
+                    "tmux display-pa -d 0 " + shlex.quote("new-window -e 'K=***'")
+                ),
+                "tmux_subcommand": "display-pa",
+            },
+            id="display-panes-prefix-carrier",
+        ),
+        pytest.param(
+            ["tmux", "choose-client", "display-message  ok\nlist-clients  -F  x"],
+            {
+                "tmux_cmd": (
+                    "tmux choose-client "
+                    + ascii("display-message  ok\nlist-clients  -F  x")
+                ),
+                "tmux_subcommand": "choose-client",
+            },
+            id="carrier-newline-preserves-exact-untouched-whitespace",
+        ),
+    ],
+)
+def test_command_extra_c_grammar_redaction(
+    argv: list[str],
+    expected: dict[str, str],
+) -> None:
+    """Command redaction follows tmux's C option, alias, chain, and carrier grammar."""
+    from libtmux._internal.log_context import command_extra
+
+    assert command_extra(argv) == expected
+
+
+@pytest.mark.parametrize(
+    ("argv", "lines", "expected"),
+    [
+        pytest.param(
+            ["tmux", "show-environment"],
+            ["-dash=secret2", "API_TOKEN=secret", "-REMOVED", "multiline_tail"],
+            ["-dash=***", "API_TOKEN=***", "-REMOVED", "***"],
+            id="default-format-with-unset-dash-and-multiline",
+        ),
+        pytest.param(
+            ["tmux", "show-environment"],
+            [
+                "MULTI_KEY=line1",
+                "line2=s3cr3t",
+                "-line3-s3cr3t",
+                "-----END OPENSSH PRIVATE KEY-----",
+                "-SSH_AGENT_PID",
+                "-SSH_AUTH_SOCK",
+                "-XAUTHORITY",
+            ],
+            [
+                "MULTI_KEY=***",
+                "***",
+                "***",
+                "***",
+                "-SSH_AGENT_PID",
+                "-SSH_AUTH_SOCK",
+                "-XAUTHORITY",
+            ],
+            id="rb-tree-pem-dash-and-equals-continuations-bounded-by-later-vars",
+        ),
+        pytest.param(
+            ["tmux", "show-environment"],
+            [
+                "z_key=header",
+                "aGVsbG8==",
+                "-----END OPENSSH PRIVATE KEY-----",
+                "-line3-s3cr3t",
+                "line2=s3cr3t",
+            ],
+            ["z_key=***", "***", "***", "***", "***"],
+            id="rb-tree-base64-pem-and-continuations-after-tail-var",
+        ),
+        pytest.param(
+            ["tmux", "-Z", "showenv", "-g"],
+            ["GLOBAL_SECRET=value", "-UNSET_GLOBAL"],
+            ["GLOBAL_SECRET=***", "-UNSET_GLOBAL"],
+            id="unknown-global-and-showenv-alias",
+        ),
+        pytest.param(
+            ["tmux", "show-e", "MULTI"],
+            ["MULTI=first", "second=secret", "-third_secret"],
+            ["MULTI=***", "***", "***"],
+            id="single-variable-multiline-with-equals-and-leading-dash",
+        ),
+        pytest.param(
+            ["tmux", "show-environment", "-gs"],
+            [
+                'SINGLE="secret"; export SINGLE;',
+                "unset REMOVED;",
+                'MULTI="line1\\"; export MULTI;',
+                "line2_secret",
+                'line3"; export MULTI;',
+                'AFTER="next_secret"; export AFTER;',
+            ],
+            [
+                'SINGLE="***"; export SINGLE;',
+                "unset REMOVED;",
+                'MULTI="***"; export MULTI;',
+                "***",
+                "***",
+                'AFTER="***"; export AFTER;',
+            ],
+            id="shell-format-single-unset-and-escaped-multiline",
+        ),
+        pytest.param(
+            ["tmux", "show-environment", ";", "list-sessions"],
+            ["API_TOKEN=secret", "work: 1 windows"],
+            ["***", "***"],
+            id="chained-standalone-semicolon-masks-all-lines",
+        ),
+        pytest.param(
+            ["tmux", "showenv;", "list-sessions"],
+            ["API_TOKEN=secret", "work: 1 windows"],
+            ["***", "***"],
+            id="chained-attached-semicolon-masks-all-lines",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", "show-environment"],
+            ["API_TOKEN=secret"],
+            ["***"],
+            id="carrier-show-environment-masks-all-lines",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", "{ show-environment }"],
+            ["API_TOKEN=secret"],
+            ["***"],
+            id="carrier-string-brace-block-show-environment",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", "{", "show-environment", "}"],
+            ["API_TOKEN=secret"],
+            ["***"],
+            id="carrier-argv-brace-block-show-environment",
+        ),
+        pytest.param(
+            ["tmux", "if-shell", "-F", "1", "showenv;ls"],
+            ["API_TOKEN=secret", "work: 1 windows"],
+            ["***", "***"],
+            id="carrier-unspaced-semicolon-showenv",
+        ),
+        pytest.param(
+            ["tmux", "choose-tree", "ls\nshow-environment"],
+            ["work: 1 windows", "API_TOKEN=secret"],
+            ["***", "***"],
+            id="choose-tree-newline-show-environment",
+        ),
+        pytest.param(
+            ["tmux", "display-panes", "showenv"],
+            ["API_TOKEN=secret"],
+            ["***"],
+            id="display-panes-carrier-showenv",
+        ),
+        pytest.param(
+            ["tmux", "list-sessions"],
+            ["work: 1 windows", "other=value"],
+            ["work: 1 windows", "other=value"],
+            id="non-show-environment-unchanged",
+        ),
+    ],
+)
+def test_redact_stdout_c_grammar(
+    argv: list[str],
+    lines: list[str],
+    expected: list[str],
+) -> None:
+    """Stdout redaction covers show-environment formats, chains, and carriers."""
+    from libtmux._internal.log_context import redact_stdout
+
+    assert redact_stdout(argv, lines) == expected
