@@ -53,6 +53,7 @@ sections below for detailed migration examples and code samples.
 
 | Method(s) | Deprecated | Replacement | Since | Raises |
 |-----------|------------|-------------|-------|--------|
+| `temp_window()` | `*args` after `window_name` | Keyword arguments matching `Session.new_window()` | 0.70.0 (2026-11-28) | 0.70.0 |
 | Options/hooks methods | `g` | `global_` | 0.50.0 (2025-11-30) | _(warning)_ |
 | `set_environment()` / `command_prompt()` | `expand_format` | `expand_formats` | 0.68.0 (2026-11-24) | _(warning)_ |
 | `set_option()` | `_format` | `expand_formats` | 0.68.0 (2026-11-24) | _(warning)_ |
@@ -117,7 +118,7 @@ sections below for detailed migration examples and code samples.
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
-## libtmux 0.70.x: Failure and logging channels (#748)
+## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
 ### An unusable tmux binary raises `TmuxCommandNotFound`
 
@@ -221,6 +222,17 @@ import logging
 
 logging.getLogger("libtmux.common").setLevel(logging.DEBUG)
 ```
+
+### Positional arguments after `window_name` in `temp_window()` (#619)
+
+{func}`~libtmux.test.temporary.temp_window` no longer declares `*args` after
+`window_name`. {meth}`~libtmux.Session.new_window` already required keyword
+arguments after `window_name`, so positional extras failed at runtime; removing
+`*args` surfaces invalid positional calls directly on
+{func}`~libtmux.test.temporary.temp_window`.
+
+**Who is affected:** callers passing positional arguments past `window_name` to
+{func}`~libtmux.test.temporary.temp_window`. Pass them by keyword name instead.
 
 ## libtmux 0.69.0: User-option strings, empty fields, and scoped servers (#826, #900, #728)
 

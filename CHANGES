@@ -3,13 +3,24 @@
 For development installation, see
 [development releases](https://libtmux.git-pull.com/quickstart/#developmental-releases).
 
-## libtmux 0.70.x (Yet to be released)
+## libtmux 0.71.x (Yet to be released)
 
 <!-- To maintainers and contributors: Please add notes for the forthcoming version below -->
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.70.0 (2026-11-28)
+
+libtmux 0.70.0 adds opt-in command, channel, and listing timeouts with
+{exc}`~libtmux.exc.TmuxCommandTimeout` (#807), defines structured logging and
+failure-routing contracts with symmetric environment masking (#748), adds
+{meth}`~libtmux.Client.request_clipboard` on tmux 3.6a and later (#889), and
+adds `@overload` return types on
+{meth}`~libtmux.options.OptionsMixin.show_option` and
+{class}`~libtmux._internal.query_list.QueryList` (#682); see {ref}`logging`,
+{ref}`channel-completion`, {ref}`clients`, and {ref}`migration`.
 
 ### Breaking changes
 
@@ -84,6 +95,26 @@ except exc.TmuxCommandNotFound:
     available = False
 ```
 
+#### `temp_window()` accepts keyword arguments after `window_name` (#619)
+
+{func}`~libtmux.test.temporary.temp_window` drops its unused variadic `*args`
+parameter to match {meth}`~libtmux.Session.new_window`, where parameters after
+`window_name` are keyword-only. Positional arguments past `window_name` raised
+`TypeError` inside {meth}`~libtmux.Session.new_window` and are now rejected at
+the {func}`~libtmux.test.temporary.temp_window` call site as well:
+
+```python
+from libtmux.test.temporary import temp_window
+
+# Before
+with temp_window(session, "work", True) as window:
+    ...
+
+# After
+with temp_window(session, "work", attach=True) as window:
+    ...
+```
+
 ### What's new
 
 #### Structured records identify tmux work (#748)
@@ -151,6 +182,17 @@ unbounded channel or lock waits bypass {attr}`~libtmux.Server.timeout` by
 default. See {ref}`channel-completion` and {ref}`automation-patterns` for
 details.
 
+#### Typed option and query lookups (#682)
+
+{meth}`~libtmux.options.OptionsMixin.show_option` declares `@overload`
+signatures for known option keys and `@` user options, narrowing return types
+without casts. {meth}`~libtmux._internal.query_list.QueryList.get` and
+{meth}`~libtmux._internal.query_list.QueryList.filter` preserve the element
+type across typed lookup arguments, and
+{func}`~libtmux.test.temporary.temp_session`,
+{func}`~libtmux.test.temporary.temp_window`, and the `TestServer` pytest
+fixture carry explicit parameter types.
+
 ### Fixes
 
 #### Environment values stay masked in `show-environment` output and chained commands (#748)
@@ -178,6 +220,12 @@ Command arguments, socket labels, object identities, targets, and failed
 lookup paths escape control characters before rendering, so one value cannot
 forge additional log lines.
 
+#### `Server.raise_if_dead()` suppresses `list-sessions` output (#641)
+
+{meth}`~libtmux.Server.raise_if_dead` redirects `stdout` and `stderr` to
+`subprocess.DEVNULL` when probing `list-sessions`, keeping live session lines
+and server stderr off the caller's terminal streams.
+
 ### Documentation
 
 #### Logging configuration and record reference (#748)
@@ -186,23 +234,43 @@ forge additional log lines.
 routing, symmetric environment masking, handler filter placement, formatter
 field selection, and `caplog` assertions.
 
-#### tmux manual links
+#### tmux manual links (#774)
 
 The references for {class}`~libtmux.Server`, {class}`~libtmux.Session`,
 {class}`~libtmux.Window`, {class}`~libtmux.Pane`, and
 {class}`~libtmux.Client` link to the versioned tmux manual and the commands
 that create or attach their native objects.
 
-#### Server members grouped by purpose (#785)
+#### Server overview and capability directory (#785, #813)
 
 The {class}`~libtmux.Server` API reference now opens with what a server is and
-a "What is on here" overview that groups every current member by what you reach
-for it to do, from connecting and listing to options, hooks, and the calls that
-need an attached terminal, each linked to its entry. It also states that
-{attr}`~libtmux.Server.sessions`, {attr}`~libtmux.Server.clients`, and
-{attr}`~libtmux.Server.attached_sessions` read as empty when tmux cannot be
-reached, and points to {meth}`~libtmux.Server.is_alive` for telling that from
-an empty server.
+a "What is on here" overview that groups every non-deprecated member by what
+you reach for it to do — from connecting and listing to options, hooks, client
+control, messages and access, and calls that need an attached terminal — each
+linked to its entry. It also states that {attr}`~libtmux.Server.sessions`,
+{attr}`~libtmux.Server.clients`, and {attr}`~libtmux.Server.attached_sessions`
+read as empty when tmux cannot be reached, and points to
+{meth}`~libtmux.Server.is_alive` for telling that from an empty server.
+
+#### Library installation and completion-marker examples (#797)
+
+{ref}`quickstart` and `README.md` install `libtmux` into the active Python
+environment (`pip install` and `uv add` / `uv pip install`) rather than
+isolated CLI tool environments, add a standalone `TemporaryDirectory` plus
+`Server(kill_on_exit=True)` example, and match complete marker lines with
+`time.monotonic()` deadlines in {ref}`pane-interaction` and
+{ref}`automation-patterns`.
+
+#### Minor-series install pins and AI policy (#824, #793)
+
+`README.md` uses a `libtmux==0.N.*` minor-series pin example paired with a
+`libtmux.__version__` lookup command and links the project's `AI_POLICY.md`.
+
+#### Python brand kit and social sharing cards (#760, #816)
+
+`README.md` and the Sphinx documentation ship the Python library logo, icon
+set, web manifest, and light/dark Open Graph and Twitter sharing cards showing
+a session query.
 
 ### Development
 
@@ -218,7 +286,14 @@ One tmux-side behavior change is worth knowing: on 3.7c, creating a floating
 pane with {meth}`~libtmux.Pane.new_pane` in a zoomed window unzooms the
 window, where tmux 3.7 through 3.7b left it zoomed.
 
-#### Local Node.js selection
+#### Workspace cleanup recipes (#783)
+
+The root `justfile` adds `just clean` and `just clean-dry` (`git clean -fdX`
+preserving `.env` and `.env.*`) for ignored build artifacts, and a
+confirmation-gated `just nuke` (`git clean -fdx` preserving `.env` and
+`.env.*`) when untracked files must go too.
+
+#### Local Node.js selection (#834)
 
 The development checkout no longer selects a Node.js version through
 `.nvmrc`. The optional Markdown formatter uses your installed Prettier.
