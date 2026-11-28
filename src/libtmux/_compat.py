@@ -53,6 +53,12 @@ if t.TYPE_CHECKING or sys.version_info < (3, 15):
 else:
     from builtins import sentinel
 
+_UNSET: t.Final = sentinel("UNSET")
+if t.TYPE_CHECKING:
+    _UnsetType: t.TypeAlias = _SentinelBackport
+else:
+    _UnsetType = type(_UNSET)
+
 
 import re
 from typing import Iterator, List, Tuple

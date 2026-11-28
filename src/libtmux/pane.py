@@ -13,7 +13,7 @@ import typing as t
 import warnings
 
 from libtmux import exc
-from libtmux._compat import sentinel
+from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.support.capabilities import capability_since
@@ -421,6 +421,7 @@ class Pane(
         cmd: str,
         *args: t.Any,
         target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         """Execute tmux subcommand within pane context.
 
@@ -442,15 +443,46 @@ class Pane(
         ----------
         target : str, optional
             Optional custom target override. By default, the target is the pane ID.
+        timeout : float or None, optional
+            Positive finite seconds for this command, or ``None`` to wait
+            indefinitely. When omitted, inherits :attr:`Server.timeout`.
+            Expiry kills and reaps the spawned tmux client and raises
+            :exc:`~libtmux.exc.TmuxCommandTimeout`.
 
         Returns
         -------
         :meth:`server.cmd`
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the effective timeout elapses before the client exits.
+        TypeError
+            When *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            When *timeout* is non-positive, ``NaN``, or infinite.
+        NotImplementedError
+            When *timeout* is explicitly provided and a custom
+            :meth:`Server.cmd` lacks an explicit ``timeout`` parameter.
+
+        Notes
+        -----
+        .. versionchanged:: 0.70.0
+
+           Added ``timeout``.
         """
+        from libtmux.server import _dispatch_scoped_cmd
+
         if target is None:
             target = self.pane_id
 
-        return self.server.cmd(cmd, *args, target=target)
+        return _dispatch_scoped_cmd(
+            self.server,
+            cmd,
+            *args,
+            target=target,
+            timeout=timeout,
+        )
 
     """
     Commands (tmux-like)
@@ -1975,7 +2007,12 @@ class Pane(
         if command is not None:
             tmux_args += (escape_trailing_separator(command),)
 
-        proc = self.cmd("display-popup", *tmux_args)
+        from libtmux.server import _should_omit_unbounded_timeout
+
+        if close_existing or _should_omit_unbounded_timeout(self.server):
+            proc = self.cmd("display-popup", *tmux_args)
+        else:
+            proc = self.cmd("display-popup", *tmux_args, timeout=None)
 
         raise_if_stderr(proc, "display-popup")
 

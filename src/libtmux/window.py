@@ -35,6 +35,7 @@ from libtmux.neo import Obj, fetch_obj, fetch_objs
 from libtmux.pane import Pane
 
 from . import exc
+from ._compat import _UNSET, _UnsetType
 from .common import PaneDict, WindowOptionDict
 from .options import OptionsMixin
 
@@ -89,7 +90,8 @@ class Window(
     **Finding its neighbours.** A window can sit in several sessions.
     :attr:`~libtmux.Window.session` is the session recorded on this instance, and
     :attr:`~libtmux.Window.linked_sessions` lists every one that holds the window,
-    each once, and is empty when either listing it needs fails.
+    each once, and is empty when either listing it needs fails (except on
+    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates).
     :attr:`~libtmux.Window.active_pane` is ``None`` when no pane is active.
 
     - Parent: :attr:`~libtmux.Window.session`
@@ -409,7 +411,8 @@ class Window(
         at, and they come back in the order tmux lists them. Fetching the
         holders takes two list commands total, independent of how many there
         are.
-        If either listing fails, the result is empty.
+        If either listing fails, the result is empty, except when a configured
+        timeout raises :exc:`~libtmux.exc.TmuxCommandTimeout`.
 
         Returns
         -------
@@ -456,6 +459,8 @@ class Window(
                 server=self.server,
                 list_cmd="list-sessions",
             )
+        except exc.TmuxCommandTimeout:
+            raise
         except exc.LibTmuxException:
             return QueryList([])
 
@@ -556,6 +561,7 @@ class Window(
         cmd: str,
         *args: t.Any,
         target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         """Execute tmux subcommand within window context.
 
@@ -579,15 +585,46 @@ class Window(
         ----------
         target : str, optional
             Optional custom target override. By default, the target is the window ID.
+        timeout : float or None, optional
+            Positive finite seconds for this command, or ``None`` to wait
+            indefinitely. When omitted, inherits :attr:`Server.timeout`.
+            Expiry kills and reaps the spawned tmux client and raises
+            :exc:`~libtmux.exc.TmuxCommandTimeout`.
 
         Returns
         -------
         :meth:`server.cmd`
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the effective timeout elapses before the client exits.
+        TypeError
+            When *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            When *timeout* is non-positive, ``NaN``, or infinite.
+        NotImplementedError
+            When *timeout* is explicitly provided and a custom
+            :meth:`Server.cmd` lacks an explicit ``timeout`` parameter.
+
+        Notes
+        -----
+        .. versionchanged:: 0.70.0
+
+           Added ``timeout``.
         """
+        from libtmux.server import _dispatch_scoped_cmd
+
         if target is None:
             target = self.window_id
 
-        return self.server.cmd(cmd, *args, target=target)
+        return _dispatch_scoped_cmd(
+            self.server,
+            cmd,
+            *args,
+            target=target,
+            timeout=timeout,
+        )
 
     """
     Commands (tmux-like)

@@ -30,6 +30,7 @@ from libtmux.pane import Pane
 from libtmux.window import Window
 
 from . import exc
+from ._compat import _UNSET, _UnsetType
 from .common import (
     EnvironmentMixin,
     WindowDict,
@@ -516,6 +517,7 @@ class Session(
         cmd: str,
         *args: t.Any,
         target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         """Execute tmux subcommand within session context.
 
@@ -537,13 +539,34 @@ class Session(
         ----------
         target : str, optional
             Optional custom target override. By default, the target is the session ID.
+        timeout : float or None, optional
+            Positive finite seconds for this command, or ``None`` to wait
+            indefinitely. When omitted, inherits :attr:`Server.timeout`.
+            Expiry kills and reaps the spawned tmux client and raises
+            :exc:`~libtmux.exc.TmuxCommandTimeout`.
 
         Returns
         -------
         :meth:`server.cmd`
 
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the effective timeout elapses before the client exits.
+        TypeError
+            When *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            When *timeout* is non-positive, ``NaN``, or infinite.
+        NotImplementedError
+            When *timeout* is explicitly provided and a custom
+            :meth:`Server.cmd` lacks an explicit ``timeout`` parameter.
+
         Notes
         -----
+        .. versionchanged:: 0.70.0
+
+           Added ``timeout``.
+
         .. versionchanged:: 0.34
 
            Passing target by ``-t`` is ignored. Use ``target`` keyword argument instead.
@@ -552,9 +575,17 @@ class Session(
 
             Renamed from ``.tmux`` to ``.cmd``.
         """
+        from libtmux.server import _dispatch_scoped_cmd
+
         if target is None:
             target = self.session_id
-        return self.server.cmd(cmd, *args, target=target)
+        return _dispatch_scoped_cmd(
+            self.server,
+            cmd,
+            *args,
+            target=target,
+            timeout=timeout,
+        )
 
     """
     Commands (tmux-like)
@@ -750,9 +781,12 @@ class Session(
         if flags_ is not None and isinstance(flags_, list):
             flags += tuple(f"{','.join(flags_)}")
 
-        proc = self.cmd(
-            "attach-session",
-            *flags,
+        from libtmux.server import _should_omit_unbounded_timeout
+
+        proc = (
+            self.cmd("attach-session", *flags)
+            if _should_omit_unbounded_timeout(self.server)
+            else self.cmd("attach-session", *flags, timeout=None)
         )
 
         raise_if_stderr(proc, "attach-session")

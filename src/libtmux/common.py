@@ -10,16 +10,18 @@ from __future__ import annotations
 import errno
 import functools
 import logging
+import math
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import time
 import typing as t
 import warnings
 
 from . import exc
-from ._compat import LooseVersion
+from ._compat import _UNSET, LooseVersion, _UnsetType
 from ._internal.log_context import (
     LOG_OUTPUT_LINE_LIMIT,
     command_extra,
@@ -28,13 +30,14 @@ from ._internal.log_context import (
 from .formats import Format, _escape_format
 
 if t.TYPE_CHECKING:
-    from collections.abc import Callable
-
     from libtmux._internal.types import StrPath
 
 logger = logging.getLogger(__name__)
 
 _UNUSABLE_TMUX_ERRNOS = frozenset({errno.EACCES, errno.ENOENT, errno.ENOEXEC})
+
+# Older selectors cannot represent a single wait longer than about 24 days.
+_COMMUNICATE_SLICE_SECONDS = 86_400
 
 #: Minimum version of tmux required to run libtmux
 TMUX_MIN_VERSION = "3.3a"
@@ -73,7 +76,7 @@ class EnvironmentMixin:
 
     _add_option = None
 
-    cmd: Callable[[t.Any, t.Any], tmux_cmd]
+    cmd: CmdProtocol
 
     def __init__(self, add_option: str | None = None) -> None:
         self._add_option = add_option
@@ -242,11 +245,10 @@ class EnvironmentMixin:
         """
         tmux_args: tuple[str | int, ...] = ()
 
-        tmux_args += ("show-environment",)
         if self._add_option:
             tmux_args += (self._add_option,)
         tmux_args += (name,)
-        cmd = self.cmd(*tmux_args)
+        cmd = self.cmd("show-environment", *tmux_args)
         output = cmd.stdout
         opts = [tuple(item.split("=", 1)) for item in output]
         opts_dict: dict[str, str | bool] = {}
@@ -360,10 +362,35 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
         stderr = "\n".join(proc.stderr)
         if _is_target_not_found_error(stderr):
             raise exc.TmuxObjectDoesNotExist._from_stderr(stderr, subcommand)
-        raise exc.LibTmuxException(
-            stderr,
-            subcommand=subcommand,
-        )
+        raise exc.LibTmuxException(stderr, subcommand=subcommand)
+
+
+def _validate_timeout(timeout: float | None) -> float | None:
+    """Validate an optional positive finite timeout in seconds."""
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        msg = "timeout must be a float, int, or None"
+        raise TypeError(msg)
+    try:
+        validated = float(timeout)
+    except OverflowError:
+        msg = "timeout must be a positive finite number of seconds"
+        raise ValueError(msg) from None
+    if not math.isfinite(validated) or validated <= 0:
+        msg = "timeout must be a positive finite number of seconds"
+        raise ValueError(msg)
+    return validated
+
+
+def _resolve_timeout(
+    timeout: float | _UnsetType | None,
+    default: float | None,
+) -> float | None:
+    """Return *default* when *timeout* is unset, else validate *timeout*."""
+    if timeout is _UNSET:
+        return default
+    return _validate_timeout(t.cast("float | None", timeout))
 
 
 def escape_trailing_separator(value: str) -> str:
@@ -398,6 +425,31 @@ def escape_trailing_separator(value: str) -> str:
 class tmux_cmd:
     """Run any :term:`tmux(1)` command through :py:mod:`subprocess`.
 
+    Parameters
+    ----------
+    *args : object
+        tmux argv, stringified after the executable.
+    tmux_bin : str, optional
+        Executable path; otherwise resolve ``tmux`` on ``PATH``.
+    timeout : float, optional
+        Positive finite seconds, or ``None`` (the default) to wait
+        indefinitely. Expiry kills and reaps the spawned tmux client and raises
+        :exc:`~libtmux.exc.TmuxCommandTimeout`. Server mutations already
+        accepted by tmux are not rolled back.
+
+    Raises
+    ------
+    :exc:`~libtmux.exc.TmuxCommandNotFound`
+        When the ``tmux`` executable cannot be found or executed.
+    :exc:`~libtmux.exc.TmuxCommandTimeout`
+        When *timeout* elapses before the tmux client exits.
+    :class:`OSError`
+        When the operating system rejects the launch for another reason.
+    TypeError
+        When *timeout* is neither ``int``, ``float``, nor ``None``.
+    ValueError
+        When *timeout* is non-positive, ``NaN``, or infinite.
+
     Examples
     --------
     Create a new session, check for error:
@@ -412,18 +464,19 @@ class tmux_cmd:
     >>> print(f'tmux command returned {" ".join(proc.stdout)}')
     tmux command returned 2
 
+    Bound a command that waits for a signal which never arrives:
+
+    >>> try:
+    ...     server.cmd("wait-for", "deadline-example", timeout=0.01)
+    ... except exc.TmuxCommandTimeout as error:
+    ...     error.timeout
+    0.01
+
     Equivalent to:
 
     .. code-block:: console
 
         $ tmux new-session -s my session
-
-    Raises
-    ------
-    :exc:`~libtmux.exc.TmuxCommandNotFound`
-        When the tmux binary cannot be found or executed.
-    :class:`OSError`
-        When the operating system rejects the launch for another reason.
 
     Notes
     -----
@@ -431,11 +484,20 @@ class tmux_cmd:
     ends the command there and starts the next. Use
     :func:`escape_trailing_separator` for a value that must stay data.
 
+    .. versionchanged:: 0.70.0
+        Added *timeout*.
+
     .. versionchanged:: 0.8
         Renamed from ``tmux`` to ``tmux_cmd``.
     """
 
-    def __init__(self, *args: t.Any, tmux_bin: str | None = None) -> None:
+    def __init__(
+        self,
+        *args: t.Any,
+        tmux_bin: str | None = None,
+        timeout: float | None = None,
+    ) -> None:
+        validated_timeout = _validate_timeout(timeout)
         resolved = tmux_bin or shutil.which("tmux")
         cmd = [resolved or "tmux"]
         cmd += args  # add the command arguments to cmd
@@ -464,8 +526,47 @@ class tmux_cmd:
             _raise_if_unusable_tmux(error)
             raise
 
-        stdout, stderr = self.process.communicate()
-        returncode = self.process.returncode
+        deadline = (
+            None if validated_timeout is None else time.monotonic() + validated_timeout
+        )
+        completed = False
+        try:
+            while True:
+                if deadline is None:
+                    interval = None
+                else:
+                    remaining = deadline - time.monotonic()
+                    interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
+                try:
+                    stdout, stderr = self.process.communicate(timeout=interval)
+                    completed = True
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() < deadline:
+                        continue
+                    if self.process.poll() is None:
+                        self.process.kill()
+                    self.process.wait()
+                    assert validated_timeout is not None
+                    raise exc.TmuxCommandTimeout(cmd, validated_timeout) from None
+            returncode = self.process.returncode
+        except exc.TmuxCommandTimeout:
+            raise
+        except BaseException:
+            if self.process.poll() is None:
+                self.process.kill()
+            self.process.wait()
+            raise
+        finally:
+            if not completed:
+                # Draining pipes after SIGKILL can hang on an inherited fd.
+                for stream in (
+                    self.process.stdin,
+                    self.process.stdout,
+                    self.process.stderr,
+                ):
+                    if stream is not None:
+                        stream.close()
 
         self.returncode = returncode
 

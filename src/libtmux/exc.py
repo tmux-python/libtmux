@@ -8,11 +8,174 @@ libtmux.exc
 from __future__ import annotations
 
 import os
+import shlex
 import typing as t
 
 if t.TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from libtmux._internal.types import StrPath
     from libtmux.neo import ListExtraArgs
+
+
+_REDACTED = "***"
+
+# tmux.c getopt("2c:CDdf:hlL:NqS:T:uUvV") plus libtmux's -8 flag.
+_GLOBAL_VALUE_FLAGS = frozenset("cfLST")
+
+# (canonical_name, alias, min_unambiguous_prefix, value_taking_short_flags)
+_ENV_SUBCOMMAND_SPECS: tuple[tuple[str, str, str, frozenset[str]], ...] = (
+    ("display-popup", "popup", "display-po", frozenset("bcdehsStTwxy")),
+    ("new-pane", "newp", "new-p", frozenset("BceFlmpRsStTxXyY")),
+    ("new-session", "new", "new-s", frozenset("ceFfnstxy")),
+    ("new-window", "neww", "new-w", frozenset("ceFnt")),
+    ("respawn-pane", "respawnp", "respawn-p", frozenset("cet")),
+    ("respawn-window", "respawnw", "respawn-w", frozenset("cet")),
+    ("split-window", "splitw", "sp", frozenset("BceFlmpRsStT")),
+)
+_CONTROL_ESCAPES: dict[int, str] = {
+    0x00: r"\x00",
+    0x09: r"\t",
+    0x0A: r"\n",
+    0x0D: r"\r",
+    0x1B: r"\x1b",
+}
+
+
+def _match_env_subcommand(token: str) -> tuple[str, frozenset[str]] | None:
+    """Classify *token* if it names an ``-e`` or ``set-environment`` command."""
+    if not token:
+        return None
+    if token == "setenv" or (
+        "set-environment".startswith(token) and len(token) >= len("set-e")
+    ):
+        return ("set-environment", frozenset("t"))
+    for canonical, alias, min_prefix, value_flags in _ENV_SUBCOMMAND_SPECS:
+        if token == alias or (
+            canonical.startswith(token) and len(token) >= len(min_prefix)
+        ):
+            return ("env-flag", value_flags)
+    return None
+
+
+def _skip_global_flags(argv: Sequence[str], idx: int) -> int:
+    """Advance *idx* past leading client-level ``tmux`` flags."""
+    while idx < len(argv):
+        tok = argv[idx]
+        if tok == "--":
+            return idx + 1
+        if not tok.startswith("-") or tok == "-":
+            return idx
+        step = 1
+        for j in range(1, len(tok)):
+            if tok[j] in _GLOBAL_VALUE_FLAGS:
+                step = 1 if j + 1 < len(tok) else 2
+                break
+        idx += step
+    return idx
+
+
+def _redact_env_flag_segment(
+    out: list[str],
+    start: int,
+    end: int,
+    value_flags: frozenset[str],
+) -> None:
+    """Mask ``-e NAME=value`` (standalone or clustered) in ``out[start:end]``."""
+    i = start
+    while i < end:
+        tok = out[i]
+        if tok == "--" or not tok.startswith("-") or tok == "-":
+            break
+        step = 1
+        for j in range(1, len(tok)):
+            ch = tok[j]
+            if ch == "e":
+                if j + 1 < len(tok):
+                    prefix = tok[: j + 1]
+                    key, eq, _ = tok[j + 1 :].partition("=")
+                    if eq:
+                        out[i] = f"{prefix}{key}={_REDACTED}"
+                    step = 1
+                else:
+                    if i + 1 < end:
+                        key, eq, _ = out[i + 1].partition("=")
+                        if eq:
+                            out[i + 1] = f"{key}={_REDACTED}"
+                    step = 2
+                break
+            if ch in value_flags:
+                step = 1 if j + 1 < len(tok) else 2
+                break
+        i += step
+
+
+def _redact_set_env_segment(out: list[str], start: int, end: int) -> None:
+    """Mask the value argument of ``set-environment`` in ``out[start:end]``."""
+    unset_or_remove = False
+    positional: list[int] = []
+    i = start
+    while i < end:
+        tok = out[i]
+        if tok == "--":
+            positional.extend(range(i + 1, end))
+            break
+        if not tok.startswith("-") or tok == "-":
+            positional.extend(range(i, end))
+            break
+        step = 1
+        for j in range(1, len(tok)):
+            ch = tok[j]
+            if ch in {"r", "u"}:
+                unset_or_remove = True
+            elif ch == "t":
+                step = 1 if j + 1 < len(tok) else 2
+                break
+        i += step
+    if not unset_or_remove and len(positional) >= 2:
+        out[positional[1]] = _REDACTED
+
+
+def _redact_env_values(argv: Sequence[str]) -> list[str]:
+    """Return *argv* with environment values masked and their names kept."""
+    out = list(argv)
+    if not out:
+        return out
+
+    idx = 0 if _match_env_subcommand(out[0]) is not None else _skip_global_flags(out, 1)
+
+    while idx < len(out):
+        end = idx
+        while end < len(out) and out[end] != ";":
+            end += 1
+        matched = _match_env_subcommand(out[idx])
+        if matched is not None:
+            kind, value_flags = matched
+            if kind == "env-flag":
+                _redact_env_flag_segment(out, idx + 1, end, value_flags)
+            else:
+                _redact_set_env_segment(out, idx + 1, end)
+        idx = end + 1
+    return out
+
+
+def _escape_control_chars(value: str) -> str:
+    """Escape ASCII and C1 control characters onto a single printable line."""
+    out: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if code in _CONTROL_ESCAPES:
+            out.append(_CONTROL_ESCAPES[code])
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _format_command(argv: Sequence[str]) -> str:
+    """Render *argv* onto one line with environment values masked."""
+    return _escape_control_chars(shlex.join(_redact_env_values(argv)))
 
 
 def _format_query(query: t.Mapping[str, t.Any]) -> str:
@@ -99,6 +262,76 @@ class TmuxSessionExists(LibTmuxException):
 
 class TmuxCommandNotFound(LibTmuxException):
     """Application binary for tmux not found or not executable."""
+
+
+class TmuxTransportError(LibTmuxException):
+    """Transport failed to communicate with the tmux client or server.
+
+    .. versionadded:: 0.70.0
+    """
+
+
+class TmuxCommandTimeout(TmuxTransportError, TimeoutError):
+    """A tmux client invocation exceeded its wall-clock timeout.
+
+    The spawned tmux client is killed with ``SIGKILL`` and reaped before this
+    exception is raised. Commands already accepted by the tmux server, as well
+    as running panes and the server itself, are not rolled back or stopped.
+    Environment assignments in the formatted message have their values masked
+    to ``***`` and control characters escaped onto a single line.
+
+    Parameters
+    ----------
+    argv : Sequence[str]
+        Command vector of the timed-out tmux client.
+    timeout : float
+        Timeout in seconds that the command exceeded.
+
+    Attributes
+    ----------
+    argv : tuple[str, ...]
+        Immutable command vector of the timed-out tmux client.
+    timeout : float
+        Timeout in seconds that the command exceeded.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> err = exc.TmuxCommandTimeout(["tmux", "wait-for", "build-done"], 0.5)
+    >>> err.argv
+    ('tmux', 'wait-for', 'build-done')
+    >>> err.cmd
+    ['tmux', 'wait-for', 'build-done']
+    >>> err.timeout
+    0.5
+    >>> str(err)
+    'tmux command timed out after 0.5s: tmux wait-for build-done'
+    >>> issubclass(exc.TmuxCommandTimeout, exc.LibTmuxException)
+    True
+    >>> issubclass(exc.TmuxCommandTimeout, TimeoutError)
+    True
+
+    .. versionadded:: 0.70.0
+    """
+
+    def __init__(self, argv: Sequence[str], timeout: float) -> None:
+        self.argv: tuple[str, ...] = tuple(argv)
+        self.timeout: float = float(timeout)
+        super().__init__(
+            f"tmux command timed out after {self.timeout}s: "
+            f"{_format_command(self.argv)}",
+        )
+
+    @property
+    def cmd(self) -> list[str]:
+        """Return :attr:`argv` as a mutable ``list[str]`` copy."""
+        return list(self.argv)
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[TmuxCommandTimeout], tuple[tuple[str, ...], float]]:
+        """Serialize :attr:`argv` and :attr:`timeout` across worker processes."""
+        return (type(self), (self.argv, self.timeout))
 
 
 class NotInsideTmux(LibTmuxException):
