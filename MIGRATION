@@ -137,21 +137,27 @@ native `OSError`.
 **Before:**
 
 ```python
+from libtmux import Server, exc
+
+server = Server(socket_name="ci", tmux_bin="/nonexistent/tmux")
 try:
     server.raise_if_dead()
-except OSError:
+except (exc.TmuxCommandNotFound, OSError):
     available = False
 ```
 
 **After:**
 
 ```python
-from libtmux import exc
-
-try:
-    server.raise_if_dead()
-except exc.TmuxCommandNotFound:
-    available = False
+>>> from libtmux import Server, exc
+>>> broken = Server(socket_name="ci", tmux_bin="/nonexistent/tmux")
+>>> available = True
+>>> try:
+...     broken.raise_if_dead()
+... except exc.TmuxCommandNotFound:
+...     available = False
+>>> available
+False
 ```
 
 The operating system's diagnostic survives the translation whenever the launch
@@ -160,12 +166,18 @@ was attempted: the message carries it and `__cause__` holds the original
 `__cause__` is `None`.
 
 ```python
-from libtmux import exc
-
-try:
-    server.raise_if_dead()
-except exc.TmuxCommandNotFound as error:
-    errno = getattr(error.__cause__, "errno", None)
+>>> import errno, pathlib, tempfile
+>>> from libtmux import exc
+>>> from libtmux.common import tmux_cmd
+>>> with tempfile.TemporaryDirectory() as tmp:
+...     bad_tmux = pathlib.Path(tmp) / "tmux"
+...     _ = bad_tmux.write_text("#!/bin/sh\n", encoding="utf-8")
+...     try:
+...         tmux_cmd("-V", tmux_bin=str(bad_tmux))
+...     except exc.TmuxCommandNotFound as error:
+...         cause = error.__cause__
+...         isinstance(cause, OSError) and cause.errno == errno.EACCES
+True
 ```
 
 ### Raised failures no longer emit an `ERROR` record
@@ -182,17 +194,17 @@ that swallowed a failure and returned an empty result:
 records to detect failed operations. Log at your own exception boundary:
 
 ```python
-import logging
-
-from libtmux import exc
-
-logger = logging.getLogger(__name__)
-
-try:
-    operation()
-except exc.LibTmuxException:
-    logger.exception("libtmux operation failed")
-    raise
+>>> import logging
+>>> from libtmux import exc
+>>> logger = logging.getLogger(__name__)
+>>> failed = False
+>>> try:
+...     session.kill_window("missing-window")
+... except exc.LibTmuxException:
+...     logger.exception("failed to kill window")
+...     failed = True
+>>> failed
+True
 ```
 
 ### Query `DEBUG` records come from `libtmux.common`
@@ -218,9 +230,13 @@ logging.getLogger("libtmux.neo").setLevel(logging.DEBUG)
 **After:**
 
 ```python
-import logging
-
-logging.getLogger("libtmux.common").setLevel(logging.DEBUG)
+>>> import logging
+>>> command_logger = logging.getLogger("libtmux.common")
+>>> previous_level = command_logger.level
+>>> command_logger.setLevel(logging.DEBUG)
+>>> command_logger.isEnabledFor(logging.DEBUG)
+True
+>>> command_logger.setLevel(previous_level)
 ```
 
 ### Positional arguments after `window_name` in `temp_window()` (#619)
@@ -233,6 +249,27 @@ arguments after `window_name`, so positional extras failed at runtime; removing
 
 **Who is affected:** callers passing positional arguments past `window_name` to
 {func}`~libtmux.test.temporary.temp_window`. Pass them by keyword name instead.
+
+**Before:**
+
+```python
+from libtmux import Server
+from libtmux.test.temporary import temp_window
+
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    with temp_window(session, "work", False) as temp:
+        assert temp.window_name == "work"
+```
+
+**After:**
+
+```python
+>>> from libtmux.test.temporary import temp_window
+>>> with temp_window(session, "work", attach=False) as temp:
+...     print(temp.window_name)
+work
+```
 
 ## libtmux 0.69.0: User-option strings, empty fields, and scoped servers (#826, #900, #728)
 
@@ -248,11 +285,12 @@ If your code needs a number or boolean from a user option, convert it
 explicitly according to the values your application stores:
 
 ```python
->>> _ = session.set_option('@count', '123')
->>> int(session.show_option('@count'))
+>>> _ = session.set_option("@count", "123")
+>>> raw_count = session.show_option("@count")
+>>> int(raw_count) if isinstance(raw_count, str) else 0
 123
->>> _ = session.set_option('@enabled', 'off')
->>> session.show_option('@enabled') == 'on'
+>>> _ = session.set_option("@enabled", "off")
+>>> session.show_option("@enabled") == "on"
 False
 ```
 
@@ -305,16 +343,28 @@ and pane context managers retain their existing destruction behavior. See
 {meth}`~libtmux.Server.command_prompt` took `expand_format`, and
 {meth}`~libtmux.options.OptionsMixin.set_option` took `_format`. Each now takes
 `expand_formats`, the name {meth}`~libtmux.Pane.send_keys` already used. The
-old spellings still work and emit a `DeprecationWarning`:
+old spellings still work and emit a `DeprecationWarning`.
+
+**Before:**
 
 ```python
-# Before
-session.set_environment("BUILD", "#{session_name}", expand_format=True)
-session.set_option("@label", "#{session_name}", _format=True)
+from libtmux import Server
 
-# After
-session.set_environment("BUILD", "#{session_name}", expand_formats=True)
-session.set_option("@label", "#{session_name}", expand_formats=True)
+with Server(socket_name="ci", kill_on_exit=True) as server:
+    session = server.new_session(session_name="build")
+    session.set_environment("BUILD", "#{session_name}", expand_format=True)
+    session.set_option("@label", "#{session_name}", _format=True)
+```
+
+**After:**
+
+```python
+>>> session.set_environment("BUILD", "#{session_name}", expand_formats=True)
+>>> _ = session.set_option("@label", "#{session_name}", expand_formats=True)
+>>> session.getenv("BUILD") == session.session_name
+True
+>>> session.show_option("@label") == session.session_name
+True
 ```
 
 ## libtmux 0.62.0: Query exceptions join the hierarchy (#718)
