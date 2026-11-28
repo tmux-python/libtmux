@@ -103,7 +103,8 @@ class ControlMode:
 
         logger.debug("control mode client started", extra=self._log_extra)
 
-        self.stdout = self._proc.stdout  # type: ignore[assignment]
+        assert self._proc.stdout is not None
+        self.stdout = self._proc.stdout
         client_pid = str(self._proc.pid)
 
         def client_registered() -> bool:

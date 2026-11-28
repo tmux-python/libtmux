@@ -15,6 +15,7 @@ import warnings
 
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.types import StrPath
 from libtmux.common import (
     escape_trailing_separator,
     has_gte_version,
@@ -41,10 +42,7 @@ from .common import (
 
 if t.TYPE_CHECKING:
     import types
-    from typing import Self
-
-    from libtmux._internal.types import StrPath
-    from libtmux.common import tmux_cmd
+    from typing import Never, Self
 
     from .server import Server
 
@@ -401,6 +399,7 @@ class Session(
     def search_windows(
         self,
         *,
+        # Match public keyword name — https://docs.astral.sh/ruff/rules/builtin-argument-shadowing/
         filter: str | Format | None = None,  # noqa: A002
     ) -> QueryList[Window]:
         """Windows in this session, optionally filtered by tmux.
@@ -456,6 +455,7 @@ class Session(
     def search_panes(
         self,
         *,
+        # Match public keyword name — https://docs.astral.sh/ruff/rules/builtin-argument-shadowing/
         filter: str | Format | None = None,  # noqa: A002
     ) -> QueryList[Pane]:
         """Panes in this session, optionally filtered by tmux.
@@ -515,7 +515,7 @@ class Session(
     def cmd(
         self,
         cmd: str,
-        *args: t.Any,
+        *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
@@ -778,7 +778,7 @@ class Session(
         if exit_ is not None and exit_:
             flags += ("-x",)
 
-        if flags_ is not None and isinstance(flags_, list):
+        if flags_ is not None:
             flags += tuple(f"{','.join(flags_)}")
 
         from libtmux.server import _should_omit_unbounded_timeout
@@ -1247,7 +1247,7 @@ class Session(
             )
 
         window_args += ("-F#{window_id}",)  # output
-        if window_name is not None and isinstance(window_name, (str, Format)):
+        if window_name is not None:
             window_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
 
         if environment:
@@ -1274,14 +1274,11 @@ class Session(
                     raise_if_stderr(proc, "select-window")
                 return existing
 
-        target: str | None = None
-        if window_index is not None:
-            # empty string for window_index will use the first one available
-            target = f"{self.session_id}:{window_index}"
+        # Empty string for window_index selects the first available index.
+        target = f"{self.session_id}:{window_index}"
         if target_window:
             target = target_window
-        elif window_index is not None:
-            # empty string for window_index will use the first one available
+        else:
             window_args += (f"-t{self.session_id}:{window_index}",)
 
         if window_shell:
@@ -1459,7 +1456,7 @@ class Session(
             version="0.30.0",
         )
 
-    def get(self, key: str, default: t.Any | None = None) -> t.Any:
+    def get(self, key: str, default: object = None) -> Never:
         """Return key-based lookup. Deprecated by attributes.
 
         .. deprecated:: 0.17
@@ -1474,7 +1471,7 @@ class Session(
             version="0.17.0",
         )
 
-    def __getitem__(self, key: str) -> t.Any:
+    def __getitem__(self, key: str) -> Never:
         """Return item lookup by key. Deprecated in favor of attributes.
 
         .. deprecated:: 0.17

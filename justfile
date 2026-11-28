@@ -4,7 +4,7 @@
 set shell := ["bash", "-uc"]
 
 # File patterns
-py_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]py$' 2> /dev/null"
+py_files := "find . -type f \\( -path './.github/scripts/*' -o -not -path '*/\\.*' \\) | grep -i '.*[.]py$' 2> /dev/null"
 doc_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]rst$\\|.*[.]md$\\|.*[.]css$\\|.*[.]py$\\|mkdocs\\.yml\\|CHANGES\\|TODO\\|.*conf\\.py' 2> /dev/null"
 all_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]py$\\|.*[.]rst$\\|.*[.]md$\\|.*[.]css$\\|.*[.]py$\\|mkdocs\\.yml\\|CHANGES\\|TODO\\|.*conf\\.py' 2> /dev/null"
 
@@ -83,12 +83,12 @@ build-capabilities:
 # Format code with ruff
 [group: 'lint']
 ruff-format:
-    uv run ruff format .
+    uv run ruff format . .github/scripts
 
 # Run ruff linter
 [group: 'lint']
 ruff:
-    uv run ruff check .
+    uv run ruff check . .github/scripts
 
 # Watch files and run ruff on change
 [group: 'lint']
@@ -102,20 +102,20 @@ watch-ruff:
         just _entr-warn
     fi
 
-# Run mypy type checker
+# Run ty type checker
 [group: 'lint']
-mypy:
-    uv run mypy $({{ py_files }})
+ty:
+    uv run ty check
 
-# Watch files and run mypy on change
+# Watch files and run ty on change
 [group: 'lint']
-watch-mypy:
+watch-ty:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v entr > /dev/null; then
-        {{ py_files }} | entr -c just mypy
+        {{ py_files }} | entr -c just ty
     else
-        just mypy
+        just ty
         just _entr-warn
     fi
 

@@ -27,13 +27,15 @@ from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
+from libtmux.common import tmux_cmd
 from libtmux.pane import Pane
 from libtmux.server import Server
 from libtmux.window import Window
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg
+    from libtmux.pytest_plugin import ServerFactory
     from libtmux.session import Session
 
 logger = logging.getLogger(__name__)
@@ -724,7 +726,7 @@ def test_socket_name_precedence(server: Server) -> None:
             myserver2.kill()
 
 
-def test_server_context_manager(TestServer: type[Server]) -> None:
+def test_server_context_manager(TestServer: ServerFactory) -> None:
     """Leaving the block does not kill the server, even one it started."""
     with TestServer() as server:
         session = server.new_session()
@@ -743,7 +745,7 @@ def test_server_context_manager(TestServer: type[Server]) -> None:
 )
 @pytest.mark.parametrize("raises", [False, True], ids=["normal", "exception"])
 def test_server_context_manager_spares_borrowed_server(
-    TestServer: type[Server],
+    TestServer: ServerFactory,
     appears_during_scope: bool,
     raises: bool,
 ) -> None:
@@ -758,6 +760,10 @@ def test_server_context_manager_spares_borrowed_server(
         if raises
         else contextlib.nullcontext()
     )
+    session = None
+    pane = None
+    pane_pid: str | None = None
+    server_pid: list[str] = []
     with expectation as caught, Server(socket_name=owner.socket_name) as scoped:
         if appears_during_scope:
             owner.new_session(session_name="important-work", shell_command="exec cat")
@@ -775,6 +781,9 @@ def test_server_context_manager_spares_borrowed_server(
     if raises:
         assert caught is not None
         assert caught.value is failure
+    assert session is not None
+    assert pane is not None
+    assert pane_pid is not None
     assert owner.is_alive()
     assert [item.session_id for item in owner.sessions] == [session.session_id]
     assert owner.cmd("display-message", "-p", "#{pid}").stdout == server_pid
@@ -815,7 +824,7 @@ def test_server_context_manager_spares_the_default_socket(
 
 
 def test_server_context_manager_kill_on_exit_true(
-    TestServer: type[Server],
+    TestServer: ServerFactory,
 ) -> None:
     """``kill_on_exit=True`` kills a live server the block did not start."""
     pre_existing = TestServer()
@@ -831,7 +840,7 @@ def test_server_context_manager_kill_on_exit_true(
 
 
 def test_server_context_manager_kill_on_exit_true_when_block_started_it(
-    TestServer: type[Server],
+    TestServer: ServerFactory,
 ) -> None:
     """``kill_on_exit=True`` tears down a server the block itself started."""
     with TestServer(kill_on_exit=True) as scoped:
@@ -967,8 +976,10 @@ def test_tmux_bin_custom_path(caplog: pytest.LogCaptureFixture) -> None:
         assert s.tmux_bin == tmux_path
         with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
             s.cmd("list-sessions")
-        running_records = [r for r in caplog.records if hasattr(r, "tmux_cmd")]
-        assert any(tmux_path in r.tmux_cmd for r in running_records)
+        running_records = [
+            str(r.tmux_cmd) for r in caplog.records if hasattr(r, "tmux_cmd")
+        ]
+        assert any(tmux_path in cmd_line for cmd_line in running_records)
     finally:
         if s.is_alive():
             s.kill()
@@ -1166,15 +1177,22 @@ def test_command_prompt_extra_flags(
     captured: list[tuple[str, ...]] = []
     real_cmd = server.cmd
 
-    class _StubResult:
-        stderr: t.ClassVar[list[str]] = []
-        stdout: t.ClassVar[list[str]] = []
+    class _StubResult(tmux_cmd):
+        def __init__(self) -> None:
+            self.cmd = ["tmux"]
+            self.stderr = []
+            self.stdout = []
+            self.returncode = 0
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         if cmd == "command-prompt":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     server.command_prompt("set -g @x '%1'", **kwargs)
@@ -1192,15 +1210,22 @@ def test_command_prompt_expand_format_is_deprecated(
     captured: list[tuple[str, ...]] = []
     real_cmd = server.cmd
 
-    class _StubResult:
-        stderr: t.ClassVar[list[str]] = []
-        stdout: t.ClassVar[list[str]] = []
+    class _StubResult(tmux_cmd):
+        def __init__(self) -> None:
+            self.cmd = ["tmux"]
+            self.stderr = []
+            self.stdout = []
+            self.returncode = 0
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         if cmd == "command-prompt":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     with pytest.warns(DeprecationWarning, match="expand_formats"):
@@ -1317,15 +1342,22 @@ def test_display_menu_flags(
     captured: list[tuple[str, ...]] = []
     real_cmd = server.cmd
 
-    class _StubResult:
-        stderr: t.ClassVar[list[str]] = []
-        stdout: t.ClassVar[list[str]] = []
+    class _StubResult(tmux_cmd):
+        def __init__(self) -> None:
+            self.cmd = ["tmux"]
+            self.stderr = []
+            self.stdout = []
+            self.returncode = 0
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         if cmd == "display-menu":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     server.display_menu(*items, **kwargs)
@@ -1386,15 +1418,22 @@ def test_refresh_client_request_clipboard(
     captured: list[tuple[str, ...]] = []
     real_cmd = server.cmd
 
-    class _StubResult:
-        stderr: t.ClassVar[list[str]] = []
-        stdout: t.ClassVar[list[str]] = []
+    class _StubResult(tmux_cmd):
+        def __init__(self) -> None:
+            self.cmd = ["tmux"]
+            self.stderr = []
+            self.stdout = []
+            self.returncode = 0
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         if cmd == "refresh-client":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
     if has_gte_version("3.7", tmux_bin=server.tmux_bin):
@@ -1441,15 +1480,22 @@ def test_server_access_argv(
     captured: list[tuple[str, ...]] = []
     real_cmd = server.cmd
 
-    class _StubResult:
-        stderr: t.ClassVar[list[str]] = []
-        stdout: t.ClassVar[list[str]] = []
+    class _StubResult(tmux_cmd):
+        def __init__(self) -> None:
+            self.cmd = ["tmux"]
+            self.stderr = []
+            self.stdout = []
+            self.returncode = 0
 
-    def fake_cmd(cmd: str, *args: str, **_kw: t.Any) -> t.Any:
+    def fake_cmd(
+        cmd: str,
+        *args: str,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         if cmd == "server-access":
             captured.append((cmd, *args))
             return _StubResult()
-        return real_cmd(cmd, *args, **_kw)
+        return real_cmd(cmd, *args, target=target)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
 
@@ -2274,11 +2320,15 @@ def test_run_shell_command_starting_with_a_dash(
         capabilities._BY_ID, entry.id, dataclasses.replace(entry, since="1.0")
     )
     server = session.server
-    seen: list[tuple[t.Any, ...]] = []
+    seen: list[tuple[CmdArg, ...]] = []
 
-    def record(cmd: str, *args: t.Any, **kwargs: t.Any) -> t.Any:
+    def record(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
         seen.append((cmd, *args))
-        return real_cmd("display-message", "-p", "")
+        return real_cmd("display-message", "-p", "", target=target)
 
     real_cmd = server.cmd
     monkeypatch.setattr(server, "cmd", record)
@@ -2905,20 +2955,20 @@ def test_legacy_server_cmd_supports_high_level_unbounded_wrappers(
 
     recorded: list[tuple[str, tuple[object, ...], str | int | None]] = []
 
-    class LegacyServer(Server):
-        def cmd(  # type: ignore[override]
-            self,
-            cmd: str,
-            *args: object,
-            target: str | int | None = None,
-        ) -> tmux_cmd:
-            recorded.append((cmd, args, target))
-            stdout = [fake_session_line] if cmd == "new-session" else []
-            return t.cast(
-                "tmux_cmd",
-                types.SimpleNamespace(stdout=stdout, stderr=[], returncode=0),
-            )
+    def legacy_cmd(
+        _self: Server,
+        cmd: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
+        recorded.append((cmd, args, target))
+        stdout = [fake_session_line] if cmd == "new-session" else []
+        return t.cast(
+            "tmux_cmd",
+            types.SimpleNamespace(stdout=stdout, stderr=[], returncode=0),
+        )
 
+    LegacyServer = type("LegacyServer", (Server,), {"cmd": legacy_cmd})
     srv = LegacyServer(socket_name="legacy-high-level")
     assert srv.timeout is None
     srv.new_session(attach=False)

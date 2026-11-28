@@ -10,9 +10,6 @@ Notes
 from __future__ import annotations
 
 import typing as t
+from os import PathLike
 
-if t.TYPE_CHECKING:
-    from os import PathLike
-    from typing import TypeAlias
-
-StrPath: TypeAlias = "str | PathLike[str]"
+StrPath: t.TypeAlias = str | PathLike[str]

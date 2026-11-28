@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import locale
 import logging
 import os
@@ -17,6 +18,7 @@ import typing as t
 import pytest
 
 import libtmux
+import libtmux.common
 from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux.common import (
@@ -35,6 +37,7 @@ from libtmux.common import (
 )
 
 if t.TYPE_CHECKING:
+    from libtmux.common import CmdArg
     from libtmux.server import Server
     from libtmux.session import Session
 
@@ -50,8 +53,23 @@ def test_command_deadline_reaps_only_its_client(
     processes: list[subprocess.Popen[str]] = []
     spawn = subprocess.Popen
 
-    def record(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
-        process = spawn(*args, **kwargs)
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        process = spawn(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
         processes.append(process)
         return process
 
@@ -275,19 +293,16 @@ def test_object_deadline_refuses_custom_dispatch_without_explicit_timeout(
     monkeypatch: pytest.MonkeyPatch, scope: str, dispatch: str
 ) -> None:
     """A custom Server.cmd without an explicit timeout param refuses explicit bounds."""
-    calls: list[dict[str, t.Any]] = []
+    calls: list[dict[str, object]] = []
     result = t.cast("tmux_cmd", object())
 
-    def custom(*_args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def custom(*_args: object, **kwargs: object) -> tmux_cmd:
         calls.append(kwargs)
         return result
 
     server: libtmux.Server
     if dispatch == "subclass":
-
-        class RoutedServer(libtmux.Server):
-            cmd = custom
-
+        RoutedServer = type("RoutedServer", (libtmux.Server,), {"cmd": custom})
         server = RoutedServer(
             socket_name="custom-deadline", tmux_bin="/not-an-executable"
         )
@@ -324,19 +339,19 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
     scope: str,
 ) -> None:
     """Legacy Server.cmd works when timeout is omitted; explicit timeout param works."""
-    legacy_calls: list[tuple[str, tuple[t.Any, ...], str | int | None]] = []
+    legacy_calls: list[tuple[str, tuple[object, ...], str | int | None]] = []
     sentinel_result = t.cast("tmux_cmd", object())
 
-    class LegacyServer(libtmux.Server):
-        def cmd(  # type: ignore[override]
-            self,
-            cmd: str,
-            *args: object,
-            target: str | int | None = None,
-        ) -> tmux_cmd:
-            legacy_calls.append((cmd, args, target))
-            return sentinel_result
+    def legacy_cmd(
+        _self: libtmux.Server,
+        cmd: str,
+        *args: object,
+        target: str | int | None = None,
+    ) -> tmux_cmd:
+        legacy_calls.append((cmd, args, target))
+        return sentinel_result
 
+    LegacyServer = type("LegacyServer", (libtmux.Server,), {"cmd": legacy_cmd})
     legacy = LegacyServer(socket_name="legacy-sub", tmux_bin="/not-an-executable")
     legacy_target = {
         "session": libtmux.Session(server=legacy, session_id="$0"),
@@ -355,7 +370,7 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
         def cmd(
             self,
             cmd: str,
-            *args: object,
+            *args: CmdArg,
             target: str | int | None = None,
             timeout: float | _UnsetType | None = _UNSET,
         ) -> tmux_cmd:
@@ -521,13 +536,28 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
         _, error = child.communicate(timeout=0.5)
         assert child.returncode == 0, error
 
-    def record(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
-        process = spawn(*args, **kwargs)
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        process = spawn(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
         clients.append(process)
         communicate = process.communicate
 
         def sliced(
-            input: t.Any = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
+            input: str | None = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
             timeout: float | None = None,
         ) -> tuple[str, str]:
             nonlocal calls
@@ -582,7 +612,7 @@ def test_get_version_is_memoized_for_same_tmux_bin(
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -608,9 +638,13 @@ def test_get_version_cache_keyed_by_tmux_bin(
             self.stdout = [line]
             self.stderr: list[str] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(
+        *args: CmdArg,
+        tmux_bin: str | None = None,
+    ) -> _MockProc:
         call_count["n"] += 1
-        return _MockProc(versions[kwargs["tmux_bin"]])
+        assert tmux_bin is not None
+        return _MockProc(versions[tmux_bin])
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", _mock_tmux_cmd)
     get_version.cache_clear()
@@ -634,7 +668,7 @@ def test_get_version_cache_clear_invalidates(
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -669,7 +703,7 @@ def test_get_version_binary_swap_requires_explicit_cache_clear(
             self.stdout = [line]
             self.stderr: list[str] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         proc = _MockProc(versions[call_count["n"]])
         call_count["n"] += 1
         return proc
@@ -1002,7 +1036,7 @@ def test_version_parsing(
         stdout = mock_stdout
         stderr = mock_stderr
 
-    def mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> MockTmuxOutput:
+    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> MockTmuxOutput:
         return MockTmuxOutput()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
@@ -1217,12 +1251,12 @@ def test_tmux_cmd_pre_execution_logging(
     with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
         server.cmd("list-sessions")
     running_records = [
-        r
+        str(r.tmux_cmd)
         for r in caplog.records
         if hasattr(r, "tmux_cmd") and not hasattr(r, "tmux_exit_code")
     ]
     assert len(running_records) > 0
-    assert "list-sessions" in running_records[0].tmux_cmd
+    assert "list-sessions" in running_records[0]
 
 
 def test_libtmux_exception_subcommand_default_none() -> None:
@@ -1385,10 +1419,12 @@ def test_logged_command_line_masks_environment_values(
     assert fetched == "hunter2"
 
     logged_cmds = [
-        getattr(r, "tmux_cmd", "") for r in caplog.records if hasattr(r, "tmux_cmd")
+        str(getattr(r, "tmux_cmd", ""))
+        for r in caplog.records
+        if hasattr(r, "tmux_cmd")
     ]
     logged_stdout = [
-        line for r in caplog.records for line in getattr(r, "tmux_stdout", ())
+        str(line) for r in caplog.records for line in getattr(r, "tmux_stdout", ())
     ]
     assert logged_cmds
     assert logged_stdout
@@ -1420,7 +1456,7 @@ def test_compat_sentinel_matches_the_builtin() -> None:
     if sys.version_info >= (3, 15):
         import builtins
 
-        assert sentinel is builtins.sentinel  # type: ignore[attr-defined,unused-ignore]
+        assert sentinel is getattr(builtins, "sentinel", None)
 
 
 def test_compat_sentinel_backport() -> None:
@@ -1437,3 +1473,33 @@ def test_compat_sentinel_backport() -> None:
     assert bool(unset) is True
     assert copy.copy(unset) is unset
     assert copy.deepcopy(unset) is unset
+
+
+def test_environment_mixin_dispatches_through_cmd_protocol(
+    session: Session,
+) -> None:
+    """``EnvironmentMixin`` forwards global flags and variable ops through ``cmd``."""
+    server = session.server
+    server.set_environment("CHAR_TEST_VAR", "alpha")
+    assert server.getenv("CHAR_TEST_VAR") == "alpha"
+    assert server.show_environment()["CHAR_TEST_VAR"] == "alpha"
+
+    server.unset_environment("CHAR_TEST_VAR")
+    assert server.getenv("CHAR_TEST_VAR") is None
+
+    server.set_environment("CHAR_TEST_REMOVE", "beta")
+    server.remove_environment("CHAR_TEST_REMOVE")
+    assert server.getenv("CHAR_TEST_REMOVE") is None
+
+
+def test_skip_default_fields_repr_mixin_omits_defaults() -> None:
+    """``SkipDefaultFieldsReprMixin`` renders only non-default dataclass fields."""
+    from libtmux._internal.dataclasses import SkipDefaultFieldsReprMixin
+
+    @dataclasses.dataclass(repr=False)
+    class Sample(SkipDefaultFieldsReprMixin):
+        name: str
+        count: int = 0
+
+    assert repr(Sample("only")) == "Sample(name=only)"
+    assert repr(Sample("many", count=3)) == "Sample(name=many, count=3)"
