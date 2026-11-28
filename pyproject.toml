@@ -145,7 +145,7 @@ python-version = "3.11"
 include = [
   "src",
   "tests",
-  "docs/_ext",
+  "docs",
   ".github/scripts",
   "conftest.py",
 ]
