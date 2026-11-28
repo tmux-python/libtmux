@@ -69,7 +69,7 @@ dev = [
   "pytest-cov",
   # Lint
   "ruff>=0.17.3",
-  "ty>=0.0.107",
+  "ty>=0.0.112",
 ]
 
 docs = [
@@ -92,7 +92,7 @@ coverage =[
 ]
 lint = [
   "ruff>=0.17.3",
-  "ty>=0.0.107",
+  "ty>=0.0.112",
 ]
 
 [project.entry-points.pytest11]
@@ -135,6 +135,8 @@ sphinx-gp-sitemap = false
 sphinx-gp-theme = false
 sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
+# Adopt ty releases immediately, bypassing the global cooldown.
+ty = false
 
 [tool.ty.environment]
 python-version = "3.11"
