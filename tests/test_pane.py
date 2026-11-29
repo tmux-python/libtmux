@@ -34,14 +34,19 @@ def setup_shell_window(
 ) -> Window:
     """Set up a shell window with consistent environment and prompt.
 
-    Args:
-        session: The tmux session to create the window in
-        window_name: Name for the new window
-        environment: Optional environment variables to set in the window
+    Parameters
+    ----------
+    session : Session
+        The tmux session to create the window in.
+    window_name : str
+        Name for the new window.
+    environment : dict[str, str], optional
+        Environment variables to set in the window.
 
     Returns
     -------
-        The created Window object with shell ready
+    Window
+        The created window with its shell prompt ready.
     """
     env = shutil.which("env")
     assert env is not None, "Cannot find usable `env` in PATH."

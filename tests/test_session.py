@@ -36,14 +36,19 @@ def setup_shell_window(
 ) -> Window:
     """Set up a shell window with consistent environment and prompt.
 
-    Args:
-        session: The tmux session to create the window in
-        window_name: Name for the new window
-        environment: Optional environment variables to set in the window
+    Parameters
+    ----------
+    session : Session
+        The tmux session to create the window in.
+    window_name : str
+        Name for the new window.
+    environment : dict[str, str], optional
+        Environment variables to set in the window.
 
     Returns
     -------
-        The created Window object with shell ready
+    Window
+        The created window with its shell prompt ready.
     """
     env = shutil.which("env")
     assert env is not None, "Cannot find usable `env` in PATH."
@@ -374,14 +379,13 @@ def test_new_window_with_environment(
     for k, v in environment.items():
         pane.send_keys(f"echo ${k}", literal=True)
 
-        def wait_for_output(value: str = v) -> bool:
+        def echoed(expected: str = v) -> bool:
             try:
-                pane_contents = pane.capture_pane()
-                return any(value in line for line in pane_contents)
+                return pane.capture_pane()[-2:] == [expected, "READY>"]
             except exc.LibTmuxException:
                 return False
 
-        retry_until(wait_for_output, 2, raises=True)
+        retry_until(echoed, 2, raises=True)
 
 
 def test_session_new_window_with_direction(
