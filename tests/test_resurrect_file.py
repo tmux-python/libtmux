@@ -18,7 +18,7 @@ from libtmux.resurrect.resurrect_file import (
 
 def test_resurrect_file_converter_round_trips_core_rows() -> None:
     """tmux-resurrect tab rows convert to and from native archives."""
-    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     archive = WorkspaceArchive(
         saved_at=saved_at,
         active_session_name="alpha",
@@ -62,18 +62,13 @@ def test_resurrect_file_converter_round_trips_core_rows() -> None:
 
 def test_resurrect_file_imports_upstream_grouped_rows() -> None:
     """tmux-resurrect grouped follower rows import without duplicated windows."""
-    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
-    text = "\n".join(
-        (
-            "grouped_session\tbeta\talpha\t:0\t:1",
-            (
-                "pane\talpha\t1\t1\t:*Z\t0\tsrc\t:/work\\ space\t1\tvim"
-                "\t:vim pyproject.toml"
-            ),
-            "window\talpha\t1\t:editor\t1\t:*Z\ttiled\toff",
-            "state\talpha\tbeta",
-            "",
-        ),
+    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
+    text = (
+        "grouped_session\tbeta\talpha\t:0\t:1\n"
+        "pane\talpha\t1\t1\t:*Z\t0\tsrc\t:/work\\ space\t1\tvim"
+        "\t:vim pyproject.toml\n"
+        "window\talpha\t1\t:editor\t1\t:*Z\ttiled\toff\n"
+        "state\talpha\tbeta\n"
     )
 
     archive = archive_from_resurrect_file(text, saved_at=saved_at)

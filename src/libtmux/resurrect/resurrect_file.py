@@ -131,7 +131,7 @@ def archive_from_resurrect_file(
     return WorkspaceArchive(
         active_session_name=active_session_name,
         alternate_session_name=alternate_session_name,
-        saved_at=saved_at or datetime.datetime.now(datetime.timezone.utc),
+        saved_at=saved_at or datetime.datetime.now(datetime.UTC),
         sessions=sessions,
     )
 
@@ -304,7 +304,7 @@ def _unprefixed_int(value: str) -> int | None:
 
 
 def _remove_prefix(value: str) -> str:
-    return value[1:] if value.startswith(":") else value
+    return value.removeprefix(":")
 
 
 def _empty_to_none(value: str) -> str | None:
