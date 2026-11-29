@@ -21,6 +21,9 @@ from libtmux import exc, program
 from libtmux.common import has_gte_version
 
 if t.TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from libtmux.common import CmdArg
     from libtmux.pane import Pane
     from libtmux.session import Session
 
@@ -147,10 +150,14 @@ def test_run_program_cancellation_settles_owned_pane(
     wait = program.Program.wait
 
     def cancel_after_launch(
-        owner: program.Program, **kwargs: t.Any
+        owner: program.Program,
+        *,
+        timeout: float = 5,
+        cancel_event: threading.Event | None = None,
     ) -> program.ProgramExit:
-        kwargs["cancel_event"].set()
-        return wait(owner, **kwargs)
+        assert cancel_event is not None
+        cancel_event.set()
+        return wait(owner, timeout=timeout, cancel_event=cancel_event)
 
     monkeypatch.setattr(program.Program, "wait", cancel_after_launch)
     with pytest.raises(concurrent.futures.CancelledError) as caught:
@@ -176,7 +183,12 @@ def test_program_recovery_before_creation(
     assert owner.recovery.pane_id is None
     assert owner.recovery.cleanup_pending is False
 
-    def no_native_call(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def no_native_call(
+        _args: tuple[str, ...],
+        _deadline: float,
+        _cancel: threading.Event,
+        _limit: int = 16384,
+    ) -> t.NoReturn:
         msg = "Effect-free cleanup must not query a pane"
         raise AssertionError(msg)
 
@@ -209,11 +221,15 @@ def test_program_recovery_retains_unclosed_client(
     def broken_selector() -> selectors.BaseSelector:
         selected = selector()
 
-        def fail(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+        def fail(
+            _fileobj: int | t.IO[bytes],
+            _events: int,
+            _data: tuple[bytearray, int] | None = None,
+        ) -> t.NoReturn:
             msg = "Selector registration failed before pane creation"
             raise OSError(msg)
 
-        selected.register = fail  # type: ignore[method-assign]
+        monkeypatch.setattr(selected, "register", fail)
         return selected
 
     try:
@@ -259,14 +275,29 @@ def test_input_refuses_respawn_between_observation_and_dispatch(
     session.cmd("wait-for", "-L", gate)
 
     def replace_before_input(
-        owner: program.Program, command: str, *args: t.Any, **kwargs: t.Any
+        owner: program.Program,
+        command: str,
+        deadline: float,
+        cancel: threading.Event,
+        limit: int = 16384,
+        *,
+        completed_only: bool = False,
+        live_only: bool = False,
     ) -> bytes:
         if "send-keys" in command:
             response = session.cmd(
                 "respawn-pane", "-k", "-t", owner.pane_id, sys.executable, "-c", child
             )
             assert not response.stderr
-        return guarded(owner, command, *args, **kwargs)
+        return guarded(
+            owner,
+            command,
+            deadline,
+            cancel,
+            limit,
+            completed_only=completed_only,
+            live_only=live_only,
+        )
 
     try:
         with monkeypatch.context() as patch:
@@ -306,7 +337,12 @@ def test_program_rechecks_budget_after_retired_client_cleanup(
         else:
             expired = True
 
-    def construct_after_stop(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def construct_after_stop(
+        _client: program._Client,
+        _command: tuple[str, ...],
+        _env: program._Environment,
+        _limit: int = 16384,
+    ) -> t.NoReturn:
         msg = "A new native client was constructed after cancellation or expiry"
         raise AssertionError(msg)
 
@@ -341,7 +377,7 @@ def test_native_client_waits_for_exit_after_pipe_eof(
     )
     cancel = threading.Event()
 
-    def empty_select(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def empty_select(_timeout: float | None = None) -> t.NoReturn:
         msg = "An empty selector cannot observe process exit"
         raise AssertionError(msg)
 
@@ -384,7 +420,7 @@ def test_program_exit_and_retained_capture(session: Session) -> None:
     assert recovery.pane_id == job.pane_id
     assert recovery.cleanup_pending is True
     with pytest.raises(dataclasses.FrozenInstanceError):
-        recovery.cleanup_pending = False  # type: ignore[misc]
+        setattr(recovery, "cleanup_pending", False)  # noqa: B010
     try:
         result = job.wait(timeout=1)
         assert result.exit_status == 7
@@ -393,7 +429,7 @@ def test_program_exit_and_retained_capture(session: Session) -> None:
         assert json.dumps(arguments) in observation.text
         assert observation.pane_id == result.pane_id == job.pane_id
         with pytest.raises(dataclasses.FrozenInstanceError):
-            result.exit_status = 0  # type: ignore[misc]
+            setattr(result, "exit_status", 0)  # noqa: B010
     finally:
         job.cleanup()
     assert recovery.pane_state == "receipt-recorded"
@@ -433,10 +469,15 @@ def test_cancel_before_launch_cleans_ready_observer(
     marker = tmp_path / "started"
     before = session.server.cmd("list-panes", "-a", "-F", "#{pane_id}").stdout
     original = program._Client.until
-    clients = []
+    clients: list[program._Client] = []
 
-    def ready_then_cancel(client: program._Client, *args: t.Any) -> None:
-        original(client, *args)
+    def ready_then_cancel(
+        client: program._Client,
+        predicate: Callable[[], bool],
+        deadline: float,
+        cancel_arg: threading.Event,
+    ) -> None:
+        original(client, predicate, deadline, cancel_arg)
         if "-C" in client.command:
             clients.append(client)
             cancel.set()
@@ -468,8 +509,13 @@ def test_cleanup_failure_retains_original_and_owner(
     close = program._Client.close
     until = program._Client.until
 
-    def fail_ready(client: program._Client, *args: t.Any) -> None:
-        until(client, *args)
+    def fail_ready(
+        client: program._Client,
+        predicate: Callable[[], bool],
+        deadline: float,
+        cancel_arg: threading.Event,
+    ) -> None:
+        until(client, predicate, deadline, cancel_arg)
         if "-C" in client.command:
             raise original
 
@@ -528,23 +574,45 @@ def test_invalid_program_and_custom_routing_refuse_before_client(
 ) -> None:
     """Native creation must never silently bypass an unsupported dispatcher."""
 
-    def forbidden(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    class _FakeEngine:
+        pass
+
+    def forbidden_popen(
+        _args: Sequence[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> t.NoReturn:
+        _ = (stdin, stdout, stderr, env)
+        pytest.fail("a refused program started a native client")
+
+    def forbidden_cmd(
+        _cmd: str,
+        *_args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | None = None,
+    ) -> t.NoReturn:
+        _ = (target, timeout)
         pytest.fail("a refused program started a native client")
 
     with monkeypatch.context() as patch:
-        patch.setattr(subprocess, "Popen", forbidden)
+        patch.setattr(subprocess, "Popen", forbidden_popen)
         for timeout in (-1, float("inf"), float("nan"), True, 10**1000):
             with pytest.raises(ValueError):
                 session.start_program(["program", "arg"], timeout=timeout)
-        for argv in (["program"], ["", "arg"], ["program", "\0"], "program"):
-            with pytest.raises((TypeError, ValueError)):
+        for argv in (["program"], ["", "arg"], ["program", "\0"]):
+            with pytest.raises(ValueError):
                 session.start_program(argv)
+        with pytest.raises(TypeError):
+            session.start_program(t.cast("Sequence[str]", "program"))
         for attribute in ("engine", "_engine"):
-            patch.setattr(session.server, attribute, object(), raising=False)
+            patch.setattr(session.server, attribute, _FakeEngine(), raising=False)
             with pytest.raises(NotImplementedError):
                 session.start_program(["program", "arg"])
             patch.delattr(session.server, attribute)
-        patch.setattr(session, "cmd", forbidden)
+        patch.setattr(session, "cmd", forbidden_cmd)
         with pytest.raises(NotImplementedError):
             session.start_program(["program", "arg"])
 
@@ -655,7 +723,16 @@ def test_setup_rejects_replaced_server(
     guarded = program.Program._guarded
     replacement: list[Pane] = []
 
-    def replace_before_setup(job: program.Program, *args: t.Any) -> bytes:
+    def replace_before_setup(
+        job: program.Program,
+        commands: str,
+        deadline: float,
+        cancel: threading.Event,
+        limit: int = 16384,
+        *,
+        completed_only: bool = False,
+        live_only: bool = False,
+    ) -> bytes:
         if not replacement:
             session.server.kill()
             session.server.new_session(session_name="foreign0")
@@ -663,7 +740,15 @@ def test_setup_rejects_replaced_server(
             pane = parent.new_window(window_name="foreign").active_pane
             assert pane is not None and pane.pane_id == job.pane_id
             replacement.append(pane)
-        return guarded(job, *args)
+        return guarded(
+            job,
+            commands,
+            deadline,
+            cancel,
+            limit,
+            completed_only=completed_only,
+            live_only=live_only,
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(program.Program, "_guarded", replace_before_setup)
@@ -687,9 +772,13 @@ def test_missing_creation_receipt_stays_uncertain(
     before = len(session.windows)
 
     def lose_receipt(
-        job: program.Program, args: tuple[str, ...], *rest: t.Any
+        job: program.Program,
+        args: tuple[str, ...],
+        deadline: float,
+        cancel: threading.Event,
+        limit: int = 16384,
     ) -> bytes:
-        output = run(job, args, *rest)
+        output = run(job, args, deadline, cancel, limit)
         if args[0] == "if-shell" and args[5].startswith("new-window "):
             return b""
         return output
@@ -763,9 +852,13 @@ def test_program_accepts_connected_next_version(
     run = program.Program._run
 
     def next_version(
-        job: program.Program, args: tuple[str, ...], *rest: t.Any
+        job: program.Program,
+        args: tuple[str, ...],
+        deadline: float,
+        cancel: threading.Event,
+        limit: int = 16384,
     ) -> bytes:
-        output = run(job, args, *rest)
+        output = run(job, args, deadline, cancel, limit)
         if args[-1] == "#{pid}|#{start_time}|#{session_id}|#{version}":
             return output.rsplit(b"|", 1)[0] + b"|next-3.9\n"
         return output
@@ -791,7 +884,7 @@ def test_interrupted_collection_reaps_only_its_client(
     ).stdout
     original = program._Client.until
     interrupted = KeyboardInterrupt()
-    clients = []
+    clients: list[program._Client] = []
 
     def native_wait(
         client: program._Client,
@@ -837,7 +930,7 @@ def test_interrupted_collection_reaps_only_its_client(
 def test_cleanup_preserves_borrowed_pane_in_owned_window(session: Session) -> None:
     """Removing the created pane must not delete a borrowed pane joined beside it."""
     borrowed = session.new_window(window_name="borrowed").active_pane
-    assert borrowed is not None
+    assert borrowed is not None and borrowed.pane_id is not None
     before = borrowed.cmd("display-message", "-p", "#{pane_id}|#{pane_pid}").stdout
     job = session.start_program([sys.executable, "-c", "raise SystemExit(7)"])
     job.wait(timeout=1)
@@ -859,7 +952,11 @@ def test_startup_compensation_refuses_replacement_program(
     until = program._Client.until
     original = subprocess.TimeoutExpired("launch readiness", 0)
 
-    def replaced(job: program.Program, *args: t.Any) -> None:
+    def replaced(
+        job: program.Program,
+        deadline: float,
+        cancel: threading.Event,
+    ) -> None:
         if not owners:
             owners.append(job)
             session.cmd(
@@ -871,15 +968,20 @@ def test_startup_compensation_refuses_replacement_program(
                 "-c",
                 "import os; os.read(0,1)",
             )
-        verify(job, *args)
+        verify(job, deadline, cancel)
 
-    def lose_readiness(client: program._Client, *args: t.Any) -> None:
-        until(client, *args)
+    def lose_readiness(
+        client: program._Client,
+        predicate: Callable[[], bool],
+        deadline: float,
+        cancel: threading.Event,
+    ) -> None:
+        until(client, predicate, deadline, cancel)
         if "-C" in client.command and any(
             "respawn-pane" in arg for arg in client.command
         ):
             pane = session.windows[-1].active_pane
-            assert pane is not None
+            assert pane is not None and pane.pane_id is not None
             session.cmd(
                 "respawn-pane",
                 "-k",
@@ -928,20 +1030,37 @@ def test_selector_registration_failure_reaps_started_client(
 
     constructor = subprocess.Popen
     selector = selectors.DefaultSelector
-    processes = []
+    processes: list[subprocess.Popen[bytes]] = []
 
-    def recorded_process(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[bytes]:
-        process = constructor(*args, **kwargs)
+    def recorded_process(
+        args: Sequence[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> subprocess.Popen[bytes]:
+        process = constructor(
+            args,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+        )
         processes.append(process)
         return process
 
     def broken_selector() -> selectors.BaseSelector:
         selected = selector()
 
-        def fail(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+        def fail(
+            _fileobj: int | t.IO[bytes],
+            _events: int,
+            _data: tuple[bytearray, int] | None = None,
+        ) -> t.NoReturn:
             raise original
 
-        selected.register = fail  # type: ignore[method-assign]
+        monkeypatch.setattr(selected, "register", fail)
         return selected
 
     try:
@@ -983,11 +1102,16 @@ def test_cancel_before_submission_preserves_intervening_program(
     cancel = threading.Event()
     until = program._Client.until
 
-    def replace_empty_pane(client: program._Client, *args: t.Any) -> None:
-        until(client, *args)
+    def replace_empty_pane(
+        client: program._Client,
+        predicate: Callable[[], bool],
+        deadline: float,
+        cancel_arg: threading.Event,
+    ) -> None:
+        until(client, predicate, deadline, cancel_arg)
         if "-C" in client.command:
             pane = session.windows[-1].active_pane
-            assert pane is not None
+            assert pane is not None and pane.pane_id is not None
             session.cmd(
                 "respawn-pane",
                 "-t",
@@ -1044,11 +1168,23 @@ def test_standalone_preserves_operation_and_cleanup_errors(
     cleanup = OSError("example termination cleanup failed")
     terminate = program.Program.terminate
 
-    def failed_collect(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def failed_collect(
+        _job: program.Program,
+        *,
+        start: int = -1000,
+        end: int | t.Literal["-"] = "-",
+        max_text_codepoints: int = 1048576,
+        timeout: float = 5,
+    ) -> t.NoReturn:
+        _ = (start, end, max_text_codepoints, timeout)
         raise original
 
-    def failed_terminate(job: program.Program, **kwargs: t.Any) -> t.NoReturn:
-        terminate(job, **kwargs)
+    def failed_terminate(
+        job: program.Program,
+        *,
+        timeout: float = 5,
+    ) -> t.NoReturn:
+        terminate(job, timeout=timeout)
         raise cleanup
 
     with monkeypatch.context() as patch:
@@ -1057,7 +1193,7 @@ def test_standalone_preserves_operation_and_cleanup_errors(
         with pytest.raises(OSError) as caught:
             main()
     assert caught.value is original
-    assert caught.value.cleanup_errors == (cleanup,)  # type: ignore[attr-defined]
+    assert getattr(caught.value, "cleanup_errors", None) == (cleanup,)
     assert session.server.is_alive()
 
 
