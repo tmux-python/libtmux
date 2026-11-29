@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import typing as t
-from contextlib import nullcontext as does_not_raise
 
 import pytest
 from syrupy.assertion import SnapshotAssertion
@@ -91,19 +90,13 @@ def test_frame_rendering(case: Case, snapshot: SnapshotAssertion) -> None:
         overflow_behavior=case.overflow_behavior,
     )
 
-    ctx: t.Any = (
-        pytest.raises(case.expected_exception)
-        if case.expected_exception
-        else does_not_raise()
-    )
-
-    with ctx as exc_info:
-        frame.set_content(case.lines)
-
-    if case.expected_exception:
+    if case.expected_exception is not None:
+        with pytest.raises(case.expected_exception) as exc_info:
+            frame.set_content(case.lines)
         # The Plugin detects the Exception type and renders the ASCII visual diff
         assert exc_info.value == snapshot
     else:
+        frame.set_content(case.lines)
         # The Plugin detects the TextFrame type and renders the ASCII frame
         assert frame == snapshot
 
