@@ -30,12 +30,17 @@ from libtmux.common import _run_cleanup
 if t.TYPE_CHECKING:
     from collections.abc import Generator
 
-    from libtmux.common import tmux_cmd
+    from libtmux._internal.types import StrPath
+    from libtmux.common import CmdMixin, tmux_cmd
+    from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
     from libtmux.window import Window
 
-Resource = t.TypeVar("Resource")
+    ParentResource: t.TypeAlias = Server | Session | Window
+    OwnedResource: t.TypeAlias = Server | Session | Window | Pane
+
+Resource = t.TypeVar("Resource", bound="CmdMixin | None")
 ObjectKind = t.Literal["server", "session", "window", "pane"]
 _GENERATION_OPTION = "@libtmux_owner_generation"
 _TOKEN = re.compile(r"[0-9a-fA-F]{32}\Z")
@@ -225,10 +230,11 @@ def _creation(
     command: str,
     arguments: tuple[str | int, ...],
     *,
-    parent: object | None = None,
+    parent: OwnedResource | None = None,
 ) -> Generator[tuple[tmux_cmd, _CreationReceipt], None, None]:
     """Keep a creation receipt across materialization and its possible failure."""
     client = copy.copy(server)
+    deadline = server._timeout if server._timeout is not None else 5.0
     operation = shlex.join([command, *(str(arg) for arg in arguments)])
     stale = "libtmux-creation-stale-" + secrets.token_hex(16)
     invalid = "libtmux-creation-invalid-generation-" + secrets.token_hex(16)
@@ -238,7 +244,7 @@ def _creation(
         parent_identity = (
             prior.identity
             if isinstance(prior, _CreationReceipt)
-            else _capture_identity(client, parent_kind, parent_id, 5.0)
+            else _capture_identity(client, parent_kind, parent_id, deadline)
         )
         operation = shlex.join(
             ["if-shell", "-F", parent_identity._condition, operation, stale]
@@ -257,23 +263,23 @@ def _creation(
     result: tmux_cmd | None = None
     receipt: _CreationReceipt | None = None
     try:
-        result = client.cmd(
-            str(arguments[0]),
-            *arguments[1:],
-            timeout=5.0,
-            _on_completion=observed.append,
-        )
+        with client._with_completion(observed.append):
+            result = client.cmd(
+                str(arguments[0]),
+                *arguments[1:],
+                timeout=deadline,
+            )
         _check_creation_guards(result, stale, invalid)
         receipt, result.stdout[0] = _creation_receipt(client, kind, command, result)
         _require_creation_success(result)
         yield result, receipt
-        _verify_identity(client, receipt.identity, 5.0)
+        _verify_identity(client, receipt.identity, deadline)
     except BaseException as failure:
         if receipt is None and observed:
             with contextlib.suppress(UnknownCreation):
                 receipt, _ = _creation_receipt(client, kind, command, observed[0])
         if receipt is not None:
-            _rollback_creation(receipt, failure)
+            _rollback_creation(receipt, failure, timeout=deadline)
         elif result is None:
             message = (
                 f"{command} returned no creation receipt; "
@@ -285,7 +291,9 @@ def _creation(
         raise
 
 
-def _kind_and_id(resource: object) -> tuple[Server, ObjectKind, str | None]:
+def _kind_and_id(
+    resource: CmdMixin | None,
+) -> tuple[Server, ObjectKind, str | None]:
     """Validate an accepted public resource and its exact tmux ID."""
     from libtmux.pane import Pane
     from libtmux.server import Server
@@ -662,17 +670,17 @@ def _find_or_create_server(server: Server, timeout: float) -> FoundOrCreated[Ser
         )
 
     try:
-        result = client.cmd(
-            "start-server",
-            ";",
-            "if-shell",
-            "-F",
-            f"#{{==:#{{{key}}},{nonce}}}",
-            created,
-            existing,
-            timeout=timeout,
-            _on_completion=observed.append,
-        )
+        with client._with_completion(observed.append):
+            result = client.cmd(
+                "start-server",
+                ";",
+                "if-shell",
+                "-F",
+                f"#{{==:#{{{key}}},{nonce}}}",
+                created,
+                existing,
+                timeout=timeout,
+            )
         receipt = accept(result)
         _require_creation_success(result)
         if receipt is not None:
@@ -749,7 +757,7 @@ def _strict_command(
 
 def _matching_ids(
     client: Server,
-    parent: object,
+    parent: ParentResource,
     kind: ObjectKind,
     key: str,
     identity: OwnedIdentity,
@@ -787,13 +795,71 @@ def _matching_ids(
     return matches
 
 
+def _verify_exact_name(
+    client: Server,
+    identity: OwnedIdentity,
+    kind: t.Literal["session", "window"],
+    object_id: str,
+    key: str,
+) -> None:
+    """Reject creations where tmux normalized the requested session or window name."""
+    actual = _strict_command(
+        client,
+        identity,
+        [
+            "display-message",
+            "-p",
+            "-t",
+            object_id,
+            f"#{{{kind}_name}}",
+        ],
+    )
+    actual_name = "\n".join(actual.stdout)
+    if actual_name != key:
+        message = (
+            f"tmux normalized the requested {kind} name to {actual_name!r}; "
+            "cannot create an exact match"
+        )
+        raise ValueError(message)
+
+
+@t.overload
 def _find_or_create_child(
-    parent: Server | Session | Window,
+    parent: Server,
+    kind: t.Literal["session"],
+    key: str,
+    start_directory: StrPath | None,
+    shell: str | None,
+) -> FoundOrCreated[Session]: ...
+
+
+@t.overload
+def _find_or_create_child(
+    parent: Session,
+    kind: t.Literal["window"],
+    key: str,
+    start_directory: StrPath | None,
+    shell: str | None,
+) -> FoundOrCreated[Window]: ...
+
+
+@t.overload
+def _find_or_create_child(
+    parent: Window,
+    kind: t.Literal["pane"],
+    key: str,
+    start_directory: StrPath | None,
+    shell: str | None,
+) -> FoundOrCreated[Pane]: ...
+
+
+def _find_or_create_child(
+    parent: ParentResource,
     kind: t.Literal["session", "window", "pane"],
     key: str,
-    start_directory: str | os.PathLike[str] | None,
+    start_directory: StrPath | None,
     shell: str | None,
-) -> FoundOrCreated[t.Any]:
+) -> FoundOrCreated[Session] | FoundOrCreated[Window] | FoundOrCreated[Pane]:
     """Use strict lookup and original creation receipts for a child resource."""
     from libtmux.common import session_check_name
     from libtmux.pane import Pane
@@ -814,11 +880,6 @@ def _find_or_create_child(
     client = copy.copy(server)
     accepted_parent = copy.copy(parent)
     identity: OwnedIdentity | None = None
-    materializers = {
-        "session": Session.from_session_id,
-        "window": Window.from_window_id,
-        "pane": Pane.from_pane_id,
-    }
     if kind != "session" or not _server_absent(client):
         identity = _capture_identity(client, parent_kind, parent_id, 5.0)
         prior = getattr(parent, "_creation_receipt", None)
@@ -828,9 +889,18 @@ def _find_or_create_child(
         accepted_parent._creation_receipt = _CreationReceipt(client, identity)
         matches = _matching_ids(client, parent, kind, key, identity)
         if matches:
-            value = materializers[kind](server, matches[0])
+            match_id = matches[0]
+            if kind == "session":
+                reused_session = Session.from_session_id(server, match_id)
+                _verify_identity(client, identity, 5.0)
+                return FoundOrCreated(reused_session)
+            if kind == "window":
+                reused_window = Window.from_window_id(server, match_id)
+                _verify_identity(client, identity, 5.0)
+                return FoundOrCreated(reused_window)
+            reused_pane = Pane.from_pane_id(server, match_id)
             _verify_identity(client, identity, 5.0)
-            return FoundOrCreated(value)
+            return FoundOrCreated(reused_pane)
     command = {
         "session": "new-session",
         "window": "new-window",
@@ -854,28 +924,26 @@ def _find_or_create_child(
         tuple(arguments),
         parent=accepted_parent if identity is not None else None,
     ) as (result, receipt):
-        value = materializers[kind](server, result.stdout[0])
-        value._creation_receipt = receipt
-        if kind != "pane":
-            actual = _strict_command(
-                client,
-                receipt.identity,
-                [
-                    "display-message",
-                    "-p",
-                    "-t",
-                    t.cast(str, receipt.identity.object_id),
-                    f"#{{{kind}_name}}",
-                ],
+        object_id = receipt.identity.object_id
+        assert object_id is not None
+        scope: FoundOrCreated[Session] | FoundOrCreated[Window] | FoundOrCreated[Pane]
+        if kind == "session":
+            created_session = Session.from_session_id(server, result.stdout[0])
+            created_session._creation_receipt = receipt
+            _verify_exact_name(client, receipt.identity, kind, object_id, key)
+            scope = FoundOrCreated(
+                created_session, Owned._from_receipt(created_session, receipt)
             )
-            actual_name = "\n".join(actual.stdout)
-            if actual_name != key:
-                message = (
-                    f"tmux normalized the requested {kind} name to {actual_name!r}; "
-                    "cannot create an exact match"
-                )
-                raise ValueError(message)
-        if kind == "pane":
+        elif kind == "window":
+            created_window = Window.from_window_id(server, result.stdout[0])
+            created_window._creation_receipt = receipt
+            _verify_exact_name(client, receipt.identity, kind, object_id, key)
+            scope = FoundOrCreated(
+                created_window, Owned._from_receipt(created_window, receipt)
+            )
+        else:
+            created_pane = Pane.from_pane_id(server, result.stdout[0])
+            created_pane._creation_receipt = receipt
             _strict_command(
                 client,
                 receipt.identity,
@@ -883,10 +951,12 @@ def _find_or_create_child(
                     "set-option",
                     "-p",
                     "-t",
-                    t.cast(str, receipt.identity.object_id),
+                    object_id,
                     "@libtmux_pane_key",
                     key,
                 ],
             )
-        scope = FoundOrCreated(value, Owned._from_receipt(value, receipt))
+            scope = FoundOrCreated(
+                created_pane, Owned._from_receipt(created_pane, receipt)
+            )
     return scope

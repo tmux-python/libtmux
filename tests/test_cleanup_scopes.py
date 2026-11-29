@@ -7,9 +7,10 @@ import typing as t
 import pytest
 
 from libtmux import Pane, Session, Window, exc
+from libtmux._compat import _UNSET, _UnsetType
 
 if t.TYPE_CHECKING:
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg, tmux_cmd
 
 
 def test_window_scope_cleans_after_move(session: Session) -> None:
@@ -18,6 +19,7 @@ def test_window_scope_cleans_after_move(session: Session) -> None:
     destination = server.new_session(session_name="window_destination")
     with session.new_window(window_name="move_me") as window:
         window_id = window.window_id
+        assert window_id is not None
         result = server.cmd(
             "move-window", "-s", window_id, "-t", f"{destination.session_id}:"
         )
@@ -31,8 +33,10 @@ def test_pane_scope_cleans_after_move(session: Session) -> None:
     """Destroy the captured pane after a raw join changes its parent window."""
     server = session.server
     destination = session.new_window(window_name="pane_destination")
+    assert destination.window_id is not None
     with session.active_window.split() as pane:
         pane_id = pane.pane_id
+        assert pane_id is not None
         result = server.cmd("join-pane", "-s", pane_id, "-t", destination.window_id)
         assert result.returncode == 0, result.stderr
         assert pane_id in [item.pane_id for item in destination.panes]
@@ -58,12 +62,17 @@ def test_object_scope_preserves_both_failures_and_can_retry(
     command = server.cmd
     cleanup_error = PermissionError("cleanup denied")
 
-    def denied(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def denied(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if cmd == "if-shell" and any(
             str(arg).startswith(f"kill-{kind} ") for arg in args
         ):
             raise cleanup_error
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         assert obj._creation_receipt is not None
@@ -100,7 +109,12 @@ def test_scope_reports_failed_command_without_disabling_retry(
         obj = session.active_window.split()
     command = server.cmd
 
-    def denied(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def denied(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if cmd == "if-shell" and any(
             str(arg).startswith(f"kill-{kind} ") for arg in args
         ):
@@ -109,7 +123,7 @@ def test_scope_reports_failed_command_without_disabling_retry(
             result.stdout = []
             result.stderr = stderr
             return result
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         assert obj._creation_receipt is not None

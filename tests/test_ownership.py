@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
-import subprocess
 import sys
 import threading
 import time
@@ -14,9 +13,10 @@ import typing as t
 import pytest
 
 from libtmux import Pane, Server, Session, Window, exc
+from libtmux._compat import _UNSET, _UnsetType
 
 if t.TYPE_CHECKING:
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg, tmux_cmd
 
 
 def _resource(server: Server, kind: str) -> Server | Session | Window | Pane:
@@ -132,7 +132,12 @@ def test_owner_preserves_both_failures_then_retries(
     owner = resource.own()
     cleanup_error = PermissionError("cleanup denied")
 
-    def denied(*args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def denied(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         raise cleanup_error
 
     with monkeypatch.context() as patch:
@@ -261,10 +266,10 @@ def test_hung_cleanup_client_is_reaped_and_owner_can_retry(
     client = Server(socket_path=server.socket_path, tmux_bin=wrapper)
     session = client.new_session(session_name="timeout-owned")
     owner = session.own(timeout=1.0)
-    with pytest.raises(subprocess.TimeoutExpired):
+    with pytest.raises(exc.TmuxCommandTimeout):
         owner.close()
     assert not owner.closed
-    assert isinstance(owner.cleanup_error, subprocess.TimeoutExpired)
+    assert isinstance(owner.cleanup_error, exc.TmuxCommandTimeout)
     with pytest.raises(ChildProcessError):
         os.waitpid(int(pid_file.read_text()), os.WNOHANG)
     assert server.has_session("timeout-owned")

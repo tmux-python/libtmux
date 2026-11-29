@@ -65,8 +65,13 @@ class ControlMode:
 
     def __enter__(self) -> Self:
         """Spawn control-mode client and wait for registration."""
-        tmux_bin = self.server._require_tmux_bin()
-        self.server._prepare_socket_directory()
+        tmux_bin = (
+            self.server._require_tmux_bin()
+            if hasattr(self.server, "_require_tmux_bin")
+            else (self.server.tmux_bin or "tmux")
+        )
+        if hasattr(self.server, "_prepare_socket_directory"):
+            self.server._prepare_socket_directory()
         read_fd, self._write_fd = os.pipe()
 
         cmd = [
@@ -92,7 +97,7 @@ class ControlMode:
                     stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
-                    env=self.server.child_environment,
+                    env=getattr(self.server, "child_environment", None),
                 )
             finally:
                 # subprocess owns read_fd now

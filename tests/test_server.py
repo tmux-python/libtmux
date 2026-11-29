@@ -1970,7 +1970,7 @@ def test_lenient_list_accessors_log_and_return_empty(
     assert len(records) == 1
     record = t.cast(t.Any, records[0])
     assert record.tmux_subcommand == list_cmd
-    assert record.tmux_socket == server.socket_name
+    assert record.tmux_socket == server.socket_path
     assert record.tmux_stderr_len == len(stderr)
     assert record.tmux_stderr == stderr[:100]
     assert record.funcName == ("clients" if accessor == "clients" else "sessions")
@@ -2539,6 +2539,7 @@ def test_wait_for_deadline_reaps_only_its_client(
         text: bool = True,
         encoding: str = "utf-8",
         errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
     ) -> subprocess.Popen[str]:
         process = spawn(
             command,
@@ -2547,13 +2548,15 @@ def test_wait_for_deadline_reaps_only_its_client(
             text=text,
             encoding=encoding,
             errors=errors,
+            env=env,
         )
         processes.append(process)
         return process
 
-    monkeypatch.setattr(subprocess, "Popen", record)
-    with pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught:
-        server.wait_for("never-signalled", timeout=0.05)
+    with monkeypatch.context() as mp:
+        mp.setattr(subprocess, "Popen", record)
+        with pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught:
+            server.wait_for("never-signalled", timeout=0.05)
     assert caught.value.__cause__ is None
     assert caught.value.timeout == 0.05
     assert caught.value.argv[-2:] == ("wait-for", "never-signalled")
@@ -2663,6 +2666,7 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
         text: bool = True,
         encoding: str = "utf-8",
         errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
     ) -> subprocess.Popen[str]:
         if command[-2:] != ["wait-for", "registered-main"]:
             return spawn(
@@ -2672,6 +2676,7 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
                 text=text,
                 encoding=encoding,
                 errors=errors,
+                env=env,
             )
         prefix = command[:-2]
         client = spawn(
@@ -2681,6 +2686,7 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
             text=text,
             encoding=encoding,
             errors=errors,
+            env=env,
         )
         clients.append(client)
         try:
@@ -2748,7 +2754,7 @@ def test_wait_for_deadline_closes_a_pipe_held_after_client_exit(
     monkeypatch.setattr(subprocess, "Popen", record)
     try:
         with pytest.raises(exc.TmuxCommandTimeout):
-            Server(tmux_bin="unused").wait_for("absent", timeout=0.05)
+            Server(tmux_bin="/unused").wait_for("absent", timeout=0.05)
         assert clients[0].returncode is not None
         assert clients[0].stdout is not None and clients[0].stdout.closed
         assert clients[0].stderr is not None and clients[0].stderr.closed
@@ -2900,9 +2906,11 @@ def test_interactive_tty_wrappers_exempt_server_timeout(
                 types.SimpleNamespace(stdout=stdout, stderr=[], returncode=0),
             )
 
-    monkeypatch.setattr("libtmux.server.get_version", lambda **_kw: "3.7")
+    from libtmux._compat import LooseVersion
     from libtmux.neo import get_output_format
     from libtmux.session import Session as TmuxSession
+
+    monkeypatch.setattr(Server, "_version", LooseVersion("3.7"))
 
     fields, _ = get_output_format("list-sessions", "3.7")
     from libtmux.formats import FORMAT_SEPARATOR
@@ -2936,11 +2944,12 @@ def test_legacy_server_cmd_supports_high_level_unbounded_wrappers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Legacy Server.cmd(self, cmd, *args, target=None) works across high-level APIs."""
+    from libtmux._compat import LooseVersion
     from libtmux.formats import FORMAT_SEPARATOR
     from libtmux.neo import get_output_format
     from libtmux.session import Session as TmuxSession
 
-    monkeypatch.setattr("libtmux.server.get_version", lambda **_kw: "3.7")
+    monkeypatch.setattr(Server, "_version", LooseVersion("3.7"))
     fields, _ = get_output_format("list-sessions", "3.7")
     vals = [""] * len(fields)
     vals[fields.index("session_id")] = "$1"
