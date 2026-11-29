@@ -12,6 +12,11 @@ import typing as t
 
 import libtmux
 
+if t.TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from libtmux.program import ProgramTermination
+
 
 def main() -> None:
     """Assert exit evidence and preserve the parent until owned-server cleanup."""
@@ -64,7 +69,7 @@ def main() -> None:
         except BaseException as error:  # noqa: BLE001
             operation_error = error
         finally:
-            cleanup: list[t.Callable[[], object]] = [server.kill]
+            cleanup: list[Callable[[], ProgramTermination | None]] = [server.kill]
             if job is not None:
                 cleanup = [job.terminate, job.cleanup, server.kill]
             for close in cleanup:
@@ -73,14 +78,14 @@ def main() -> None:
                 except BaseException as error:  # noqa: BLE001
                     cleanup_errors.append(error)
     if operation_error is not None:
-        operation_error.cleanup_errors = (  # type: ignore[attr-defined]
+        operation_error.__dict__["cleanup_errors"] = (
             *getattr(operation_error, "cleanup_errors", ()),
             *cleanup_errors,
         )
         raise operation_error
     if cleanup_errors:
         failure = cleanup_errors[0]
-        failure.cleanup_errors = tuple(cleanup_errors[1:])  # type: ignore[attr-defined]
+        failure.__dict__["cleanup_errors"] = tuple(cleanup_errors[1:])
         raise failure
 
 

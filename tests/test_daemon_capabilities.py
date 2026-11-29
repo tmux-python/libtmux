@@ -11,6 +11,8 @@ from libtmux import exc, program
 from libtmux.capabilities import ServerCapabilities
 
 if t.TYPE_CHECKING:
+    import threading
+
     from libtmux.session import Session
 
 
@@ -41,7 +43,7 @@ def test_program_release_boundary(version: str, state: str) -> None:
     assert bool(feature.reason)
     assert report.supports("program-owned") is (state == "supported")
     with pytest.raises(dataclasses.FrozenInstanceError):
-        report.version = "changed"  # type: ignore[misc]
+        setattr(report, "version", "changed")  # noqa: B010
     with pytest.raises(KeyError):
         report.feature("unknown-feature")
 
@@ -64,9 +66,13 @@ def test_unsupported_version_refuses_before_creation(
     original = program.Program._run
 
     def version_reply(
-        owner: program.Program, args: tuple[str, ...], *rest: t.Any
+        owner: program.Program,
+        args: tuple[str, ...],
+        deadline: float,
+        cancel: threading.Event,
+        limit: int = 16384,
     ) -> bytes:
-        result = original(owner, args, *rest)
+        result = original(owner, args, deadline, cancel, limit)
         if args[-1] == "#{pid}|#{start_time}|#{session_id}|#{version}":
             return result.rsplit(b"|", 1)[0] + b"|" + version.encode() + b"\n"
         return result
