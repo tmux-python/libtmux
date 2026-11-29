@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import typing as t
 
-from libtmux._internal.protocols import SupportsBatchExecution
+from libtmux._internal.protocols import (
+    ClientProcess,
+    HasConnection,
+    SupportsBatchExecution,
+    SupportsCommandLine,
+    SupportsConnection,
+    SupportsSpawnClient,
+    SupportsTmuxVersion,
+)
 from libtmux.engine import TmuxEngine, TmuxRequest, TmuxResult
+
+if t.TYPE_CHECKING:
+    from libtmux._internal.connection import ServerConnection
 
 __all__ = ("FakeEngine", "RecordingEngine")
 
@@ -154,18 +165,48 @@ class RecordingEngine:
         """Wrapped engine endpoint."""
         return self._inner.endpoint
 
-    def __getattr__(self, name: str) -> t.Any:
-        """Forward non-protocol attributes to the wrapped engine."""
-        return getattr(self._inner, name)
+    @property
+    def connection(self) -> ServerConnection:
+        """Wrapped engine connection when supported."""
+        if isinstance(self._inner, HasConnection):
+            return self._inner.connection
+        msg = f"{type(self._inner).__name__} has no connection attribute"
+        raise AttributeError(msg)
 
-    def with_connection(self, connection: t.Any) -> RecordingEngine:
+    def with_connection(self, connection: ServerConnection) -> RecordingEngine:
         """Rebind the wrapped engine while keeping this recorder's log lists."""
-        rebound = self._inner.with_connection(connection)  # type: ignore[attr-defined]
+        if not isinstance(self._inner, SupportsConnection):
+            msg = f"{type(self._inner).__name__} does not support with_connection()"
+            raise TypeError(msg)
+        rebound = self._inner.with_connection(connection)
         clone = RecordingEngine(rebound)
         clone.requests = self.requests
         clone.results = self.results
         clone.batches = self.batches
         return clone
+
+    def command_line(self, request: TmuxRequest) -> tuple[str, ...]:
+        """Forward argv rendering when the inner engine supports it."""
+        if isinstance(self._inner, SupportsCommandLine):
+            return self._inner.command_line(request)
+        return (
+            "tmux",
+            *request.client_args,
+            *(tok for cmd in request.commands for tok in cmd),
+        )
+
+    def tmux_version(self) -> str | None:
+        """Forward tmux version query when the inner engine supports it."""
+        if isinstance(self._inner, SupportsTmuxVersion):
+            return self._inner.tmux_version()
+        return None
+
+    def spawn_client(self, request: TmuxRequest) -> ClientProcess:
+        """Forward non-blocking client spawn when the inner engine supports it."""
+        if not isinstance(self._inner, SupportsSpawnClient):
+            msg = f"{type(self._inner).__name__} does not support spawn_client()"
+            raise TypeError(msg)
+        return self._inner.spawn_client(request)
 
     def execute(self, request: TmuxRequest) -> TmuxResult:
         """Record *request*, forward to ``inner.execute``, and record result."""

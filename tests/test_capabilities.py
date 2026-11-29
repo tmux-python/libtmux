@@ -265,8 +265,9 @@ def test_parse_tmux_release_and_interval_semantics() -> None:
         "master",
     ]
     keys = [capabilities.parse_tmux_release(v) for v in ordered]
-    assert all(k is not None for k in keys)
-    assert keys == sorted(keys)  # type: ignore[type-var]
+    parsed_keys = [k for k in keys if k is not None]
+    assert len(parsed_keys) == len(ordered)
+    assert parsed_keys == sorted(parsed_keys)
 
     assert capabilities.extract_version_token("tmux-3.3a 3.3a") == "3.3a"
     assert capabilities.supports_interval("3.8a", since="3.2a", until="3.9")

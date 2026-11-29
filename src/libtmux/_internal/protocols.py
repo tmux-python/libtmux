@@ -5,13 +5,23 @@ from __future__ import annotations
 import contextlib
 import inspect
 import subprocess
+import time
 import typing as t
 
 from libtmux import exc
+from libtmux._internal.invocation import (
+    COMMUNICATE_SLICE_SECONDS,
+    validate_timeout,
+)
 
 if t.TYPE_CHECKING:
+    import types
+    from collections.abc import Callable, Sequence
+
     from libtmux._internal.connection import ServerConnection
     from libtmux.engine import TmuxEngine, TmuxRequest, TmuxResult
+
+_SyncResultT = t.TypeVar("_SyncResultT")
 
 
 class ClientProcess:
@@ -54,12 +64,30 @@ class ClientProcess:
         """Wait for completion and return the :class:`~libtmux.engine.TmuxResult`."""
         from libtmux.engine import TmuxResult
 
+        validated = validate_timeout(timeout)
+        deadline = None if validated is None else time.monotonic() + validated
         try:
-            stdout, stderr = self._process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            self.kill()
-            assert timeout is not None
-            raise exc.TmuxCommandTimeout(self.argv, timeout) from None
+            while True:
+                if deadline is None:
+                    interval = None
+                else:
+                    remaining = deadline - time.monotonic()
+                    interval = min(max(remaining, 0.0), COMMUNICATE_SLICE_SECONDS)
+                try:
+                    stdout, stderr = self._process.communicate(timeout=interval)
+                    break
+                except subprocess.TimeoutExpired:
+                    if deadline is not None and time.monotonic() < deadline:
+                        continue
+                    self.kill()
+                    assert validated is not None
+                    raise exc.TmuxCommandTimeout(self.argv, validated) from None
+        except BaseException as error:
+            if not isinstance(error, exc.TmuxCommandTimeout):
+                self.kill()
+            else:
+                self._close_pipes()
+            raise
         self._closed = True
         return TmuxResult(
             argv=self.argv,
@@ -99,7 +127,12 @@ class ClientProcess:
     def __enter__(self) -> t.Self:
         return self
 
-    def __exit__(self, *_: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> None:
         self.terminate()
 
 
@@ -144,7 +177,7 @@ class SupportsTmuxVersion(t.Protocol):
 class SupportsBatchExecution(t.Protocol):
     """Engine implementing native multi-request batch execution."""
 
-    def execute_batch(self, requests: t.Sequence[TmuxRequest]) -> list[TmuxResult]:
+    def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* in order and return one result per request."""
         ...
 
@@ -159,11 +192,11 @@ class SupportsSpawnClient(t.Protocol):
 
 
 def guard_sync_call(
-    engine: object,
-    member: t.Callable[[TmuxRequest], t.Any],
+    engine: TmuxEngine | SupportsCommandLine,
+    member: Callable[[TmuxRequest], _SyncResultT],
     method: str,
     request: TmuxRequest,
-) -> t.Any:
+) -> _SyncResultT:
     """Invoke a synchronous engine method and reject awaitables cleanly.
 
     Closes unstarted coroutines before raising
@@ -183,10 +216,7 @@ def guard_sync_call(
 
 def dispatch_execute(engine: TmuxEngine, request: TmuxRequest) -> TmuxResult:
     """Execute *request* on *engine*, rejecting async engines synchronously."""
-    return t.cast(
-        "TmuxResult",
-        guard_sync_call(engine, engine.execute, "execute", request),
-    )
+    return guard_sync_call(engine, engine.execute, "execute", request)
 
 
 def dispatch_command_line(
@@ -194,7 +224,4 @@ def dispatch_command_line(
     request: TmuxRequest,
 ) -> tuple[str, ...]:
     """Render *request* argv on *engine*, rejecting async methods synchronously."""
-    return t.cast(
-        "tuple[str, ...]",
-        guard_sync_call(engine, engine.command_line, "command_line", request),
-    )
+    return guard_sync_call(engine, engine.command_line, "command_line", request)

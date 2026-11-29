@@ -19,6 +19,7 @@ import threading
 import time
 import typing as t
 import warnings
+from collections.abc import Mapping, Sequence
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
@@ -58,7 +59,7 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import OptionScope
-from libtmux.engine import SubprocessEngine
+from libtmux.engine import DaemonGuard, SubprocessEngine, TmuxEngine
 from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import (
@@ -83,10 +84,8 @@ from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
     import types
-    from collections.abc import Mapping, Sequence
     from typing import Self, TypeAlias
 
-    from libtmux.engine import DaemonGuard, TmuxEngine
     from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
 
     DashLiteral: TypeAlias = t.Literal["-"]
@@ -3917,7 +3916,10 @@ class Server(
     # Dunder
     #
     def _endpoint_key(self) -> str | None:
-        return getattr(self._engine, "endpoint", None)
+        if self._engine is None:
+            return None
+        endpoint = self._engine.endpoint
+        return endpoint if isinstance(endpoint, str) else None
 
     def __eq__(self, other: object) -> bool:
         """Equal operator for :class:`Server` object."""

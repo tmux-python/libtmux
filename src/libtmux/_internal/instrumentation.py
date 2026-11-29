@@ -5,10 +5,23 @@ from __future__ import annotations
 import time
 import typing as t
 
-from libtmux._internal.protocols import SupportsBatchExecution
+from libtmux._internal.protocols import (
+    ClientProcess,
+    HasConnection,
+    SupportsBatchExecution,
+    SupportsCommandLine,
+    SupportsConnection,
+    SupportsSpawnClient,
+    SupportsTmuxVersion,
+)
 
 if t.TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from libtmux._internal.connection import ServerConnection
     from libtmux.engine import TmuxEngine, TmuxRequest, TmuxResult
+
+_StateT = t.TypeVar("_StateT")
 
 __all__ = (
     "CountingSink",
@@ -38,10 +51,10 @@ def command_count(request: TmuxRequest) -> int:
 
 
 @t.runtime_checkable
-class Sink(t.Protocol):
+class Sink(t.Protocol[_StateT]):
     """Observer hooks around engine command execution."""
 
-    def before_command(self, request: TmuxRequest) -> t.Any:
+    def before_command(self, request: TmuxRequest) -> _StateT:
         """Observe *request* prior to dispatch and return per-call state."""
         ...
 
@@ -49,7 +62,7 @@ class Sink(t.Protocol):
         self,
         request: TmuxRequest,
         result: TmuxResult,
-        state: t.Any,
+        state: _StateT,
     ) -> None:
         """Observe a completed *request* and its *result*."""
         ...
@@ -58,7 +71,7 @@ class Sink(t.Protocol):
         self,
         request: TmuxRequest,
         error: BaseException,
-        state: t.Any,
+        state: _StateT,
     ) -> None:
         """Observe an exception raised during *request* dispatch."""
         ...
@@ -106,24 +119,24 @@ class CountingSink:
         self,
         request: TmuxRequest,
         result: TmuxResult,
-        state: t.Any,
+        state: int,
     ) -> None:
         """Record elapsed time for a completed request."""
         del request, result
-        self.elapsed_ns += time.perf_counter_ns() - int(state)
+        self.elapsed_ns += time.perf_counter_ns() - state
 
     def handle_error(
         self,
         request: TmuxRequest,
         error: BaseException,
-        state: t.Any,
+        state: int,
     ) -> None:
         """Record elapsed time for a failed request."""
         del request, error
-        self.elapsed_ns += time.perf_counter_ns() - int(state)
+        self.elapsed_ns += time.perf_counter_ns() - state
 
 
-class InstrumentedEngine:
+class InstrumentedEngine(t.Generic[_StateT]):
     """Wrap a synchronous :class:`~libtmux.engine.TmuxEngine` with observer sinks.
 
     Delegates ``execute_batch`` to ``inner.execute_batch`` when present so
@@ -133,7 +146,7 @@ class InstrumentedEngine:
 
     __slots__ = ("_inner", "_sinks")
 
-    def __init__(self, inner: TmuxEngine, *sinks: Sink) -> None:
+    def __init__(self, inner: TmuxEngine, *sinks: Sink[_StateT]) -> None:
         self._inner = inner
         self._sinks = sinks
 
@@ -147,14 +160,47 @@ class InstrumentedEngine:
         """Wrapped engine endpoint."""
         return self._inner.endpoint
 
-    def __getattr__(self, name: str) -> t.Any:
-        """Forward non-protocol attributes to the wrapped engine."""
-        return getattr(self._inner, name)
+    @property
+    def connection(self) -> ServerConnection:
+        """Wrapped engine connection when supported."""
+        if isinstance(self._inner, HasConnection):
+            return self._inner.connection
+        msg = f"{type(self._inner).__name__} has no connection attribute"
+        raise AttributeError(msg)
 
-    def with_connection(self, connection: t.Any) -> InstrumentedEngine:
+    def with_connection(
+        self,
+        connection: ServerConnection,
+    ) -> InstrumentedEngine[_StateT]:
         """Rebind the inner engine while preserving attached sinks."""
-        rebound = self._inner.with_connection(connection)  # type: ignore[attr-defined]
+        if not isinstance(self._inner, SupportsConnection):
+            msg = f"{type(self._inner).__name__} does not support with_connection()"
+            raise TypeError(msg)
+        rebound = self._inner.with_connection(connection)
         return InstrumentedEngine(rebound, *self._sinks)
+
+    def command_line(self, request: TmuxRequest) -> tuple[str, ...]:
+        """Forward argv rendering when the inner engine supports it."""
+        if isinstance(self._inner, SupportsCommandLine):
+            return self._inner.command_line(request)
+        return (
+            "tmux",
+            *request.client_args,
+            *(tok for cmd in request.commands for tok in cmd),
+        )
+
+    def tmux_version(self) -> str | None:
+        """Forward tmux version query when the inner engine supports it."""
+        if isinstance(self._inner, SupportsTmuxVersion):
+            return self._inner.tmux_version()
+        return None
+
+    def spawn_client(self, request: TmuxRequest) -> ClientProcess:
+        """Forward non-blocking client spawn when the inner engine supports it."""
+        if not isinstance(self._inner, SupportsSpawnClient):
+            msg = f"{type(self._inner).__name__} does not support spawn_client()"
+            raise TypeError(msg)
+        return self._inner.spawn_client(request)
 
     def execute(self, request: TmuxRequest) -> TmuxResult:
         """Execute one *request*, notifying every sink around it."""
@@ -169,7 +215,7 @@ class InstrumentedEngine:
             sink.after_command(request, result, state)
         return result
 
-    def execute_batch(self, requests: t.Sequence[TmuxRequest]) -> list[TmuxResult]:
+    def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* via ``inner.execute_batch`` while notifying sinks."""
         if not requests:
             return []
@@ -192,6 +238,9 @@ class InstrumentedEngine:
         return results
 
 
-def instrument(engine: TmuxEngine, *sinks: Sink) -> InstrumentedEngine:
+def instrument(
+    engine: TmuxEngine,
+    *sinks: Sink[_StateT],
+) -> InstrumentedEngine[_StateT]:
     """Wrap *engine* so *sinks* observe every command and batch."""
     return InstrumentedEngine(engine, *sinks)

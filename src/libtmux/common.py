@@ -7,16 +7,16 @@ libtmux.common
 
 from __future__ import annotations
 
-import errno
 import functools
 import logging
-import math
 import pathlib
 import subprocess
 import sys
 import typing as t
 import warnings
+from collections.abc import Mapping, Sequence
 
+from libtmux._internal.invocation import validate_timeout as _validate_timeout
 from libtmux._internal.protocols import (
     SupportsCommandLine,
     dispatch_command_line,
@@ -26,7 +26,7 @@ from libtmux._internal.support.capabilities import (
     extract_version_token,
     normalize_version_for_loose,
 )
-from libtmux.engine import SubprocessEngine, TmuxRequest
+from libtmux.engine import DaemonGuard, SubprocessEngine, TmuxEngine, TmuxRequest
 
 from . import exc
 from ._compat import _UNSET, LooseVersion, _UnsetType
@@ -38,19 +38,9 @@ from ._internal.log_context import (
 from ._internal.types import StrPath
 from .formats import Format, _escape_format
 
-if t.TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
-
-    from libtmux.engine import DaemonGuard, TmuxEngine
-
 CmdArg: t.TypeAlias = StrPath | int
 
 logger = logging.getLogger(__name__)
-
-_UNUSABLE_TMUX_ERRNOS = frozenset({errno.EACCES, errno.ENOENT, errno.ENOEXEC})
-
-# Older selectors cannot represent a single wait longer than about 24 days.
-_COMMUNICATE_SLICE_SECONDS = 86_400
 
 #: Minimum version of tmux required to run libtmux
 TMUX_MIN_VERSION = "3.3a"
@@ -62,12 +52,6 @@ SessionDict = dict[str, t.Any]
 WindowDict = dict[str, t.Any]
 WindowOptionDict = dict[str, t.Any]
 PaneDict = dict[str, t.Any]
-
-
-def _raise_if_unusable_tmux(error: OSError) -> None:
-    """Translate an unavailable executable while preserving its OS diagnostic."""
-    if error.errno in _UNUSABLE_TMUX_ERRNOS:
-        raise exc.TmuxCommandNotFound(str(error)) from error
 
 
 class CmdProtocol(t.Protocol):
@@ -387,24 +371,6 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 
 
-def _validate_timeout(timeout: float | None) -> float | None:
-    """Validate an optional positive finite timeout in seconds."""
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        msg = "timeout must be a float, int, or None"
-        raise TypeError(msg)
-    try:
-        validated = float(timeout)
-    except OverflowError:
-        msg = "timeout must be a positive finite number of seconds"
-        raise ValueError(msg) from None
-    if not math.isfinite(validated) or validated <= 0:
-        msg = "timeout must be a positive finite number of seconds"
-        raise ValueError(msg)
-    return validated
-
-
 def _resolve_timeout(
     timeout: float | _UnsetType | None,
     default: float | None,
@@ -570,7 +536,7 @@ class tmux_cmd:
         )
 
         rendered_cmd: tuple[str, ...] = ()
-        log_extra: dict[str, object] | None = None
+        log_extra: dict[str, str] | None = None
         if logger.isEnabledFor(logging.DEBUG):
             rendered_cmd = (
                 dispatch_command_line(runner, request)
@@ -586,39 +552,19 @@ class tmux_cmd:
 
         result = dispatch_execute(runner, request)
 
-        argv_attr: t.Iterable[object] = (
-            getattr(result, "argv", None) or getattr(result, "cmd", None) or ()
-        )
-        self.cmd = [str(part) for part in argv_attr]
-        self.returncode = int(result.returncode)
-        raw_proc = getattr(result, "_process", None) or getattr(result, "process", None)
-        self._process = (
-            raw_proc if isinstance(raw_proc, subprocess.Popen) else None
-        )
-
-        raw_out = getattr(result, "stdout", b"")
-        if isinstance(raw_out, bytes):
-            self.raw_stdout = raw_out
-            stdout_text = raw_out.decode("utf-8", errors="backslashreplace")
-            stdout_split = stdout_text.split("\n")
-            while stdout_split and stdout_split[-1] == "":
-                stdout_split.pop()
-        else:
-            stdout_split = [str(line) for line in raw_out]
-            self.raw_stdout = (
-                "\n".join(stdout_split).encode("utf-8") + b"\n" if stdout_split else b""
-            )
-
-        raw_err = getattr(result, "stderr", b"")
-        if isinstance(raw_err, bytes):
-            self.raw_stderr = raw_err
-            stderr_text = raw_err.decode("utf-8", errors="backslashreplace")
-            self.stderr = [line for line in stderr_text.split("\n") if line]
-        else:
-            self.stderr = [str(line) for line in raw_err if line]
-            self.raw_stderr = (
-                "\n".join(self.stderr).encode("utf-8") + b"\n" if self.stderr else b""
-            )
+        self.cmd = list(result.argv)
+        self.returncode = result.returncode
+        self._process = result._process
+        self.raw_stdout = result.stdout
+        stdout_split = result.stdout.decode(
+            "utf-8",
+            errors="backslashreplace",
+        ).split("\n")
+        while stdout_split and stdout_split[-1] == "":
+            stdout_split.pop()
+        self.raw_stderr = result.stderr
+        stderr_text = result.stderr.decode("utf-8", errors="backslashreplace")
+        self.stderr = [line for line in stderr_text.split("\n") if line]
 
         if "has-session" in self.cmd and self.stderr and not stdout_split:
             self.stdout = [self.stderr[0]]
