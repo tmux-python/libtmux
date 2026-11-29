@@ -56,6 +56,10 @@ Type-check:
 $ uv run ty check
 ```
 
+The check targets the minimum supported Python and includes the package,
+tests, root fixtures, Sphinx configuration and extensions, and CI scripts.
+CI also checks the matrix Python version with `--python-version`.
+
 Test:
 
 ```console
