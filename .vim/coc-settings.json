@@ -3,11 +3,18 @@
     "coc.preferences.formatOnSave": true
   },
   "python.analysis.autoSearchPaths": true,
-  "python.analysis.typeCheckingMode": "basic",
+  "python.analysis.typeCheckingMode": "off",
   "python.analysis.useLibraryCodeForTypes": true,
   "python.formatting.provider": "ruff",
   "python.linting.ruffEnabled": true,
-  "python.linting.mypyEnabled": false,
+  "languageserver": {
+    "ty": {
+      "command": "uv",
+      "args": ["run", "--locked", "ty", "server"],
+      "filetypes": ["python"],
+      "rootPatterns": ["pyproject.toml"]
+    }
+  },
   "python.linting.flake8Enabled": false,
   "python.linting.pyflakesEnabled": false,
   "python.linting.pycodestyleEnabled": false,

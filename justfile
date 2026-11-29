@@ -107,17 +107,10 @@ watch-ruff:
 ty:
     uv run ty check
 
-# Watch files and run ty on change
+# Recheck types when files change
 [group: 'lint']
 watch-ty:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if command -v entr > /dev/null; then
-        {{ py_files }} | entr -c just ty
-    else
-        just ty
-        just _entr-warn
-    fi
+    uv run ty check --watch
 
 # Format markdown files with prettier
 [group: 'format']
