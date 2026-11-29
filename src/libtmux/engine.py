@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import logging
 import os
 import pathlib
 import selectors
@@ -20,6 +19,8 @@ from libtmux._internal.control_mode import (
     ControlFrame,
     ControlModeParser,
     ControlNotification,
+    PaneOutput,
+    SubscriptionChanged,
     render_control_command,
 )
 from libtmux._internal.daemon_guard import (
@@ -28,11 +29,21 @@ from libtmux._internal.daemon_guard import (
     wrap_daemon_guard,
 )
 from libtmux._internal.invocation import (
+    COMMUNICATE_SLICE_SECONDS,
     flatten_commands,
+    raise_if_unusable_tmux,
     split_command_chain,
     split_direct_argv,
+    validate_timeout,
 )
 from libtmux._internal.protocols import ClientProcess
+
+if t.TYPE_CHECKING:
+    import types
+    from collections.abc import Mapping, Sequence
+
+    from libtmux._internal.connection import ServerConnectionTarget
+    from libtmux._internal.types import StrPath
 
 __all__ = (
     "AsyncTmuxEngine",
@@ -44,8 +55,6 @@ __all__ = (
     "TmuxRequest",
     "TmuxResult",
 )
-
-logger = logging.getLogger(__name__)
 
 # Subcommands that wait asynchronously, stream files, detach/kill the server,
 # or require a non-control client TTY. ControlModeEngine routes these through
@@ -127,7 +136,7 @@ class TmuxRequest:
     client_args: tuple[str, ...] = ()
     stdin: bytes | None = None
     timeout: float | None = None
-    env: t.Mapping[str, str] | None = None
+    env: Mapping[str, str] | None = None
     inherit_env: bool = True
     cwd: pathlib.Path | None = None
     daemon_guard: DaemonGuard | None = None
@@ -135,6 +144,7 @@ class TmuxRequest:
 
     def __post_init__(self) -> None:
         """Normalize and validate command and client tokens."""
+        validated_timeout = validate_timeout(self.timeout)
         norm_client = tuple(str(arg) for arg in self.client_args)
         norm_cmds = tuple(tuple(str(token) for token in cmd) for cmd in self.commands)
         if any("\x00" in arg for arg in norm_client) or any(
@@ -150,21 +160,22 @@ class TmuxRequest:
             raise ValueError(msg)
         if self.cwd is not None and not isinstance(self.cwd, pathlib.Path):
             object.__setattr__(self, "cwd", pathlib.Path(self.cwd))
+        object.__setattr__(self, "timeout", validated_timeout)
         object.__setattr__(self, "client_args", norm_client)
         object.__setattr__(self, "commands", norm_cmds)
 
     @classmethod
     def from_args(
         cls,
-        *args: object,
-        client_args: t.Sequence[str] = (),
+        *args: StrPath | int,
+        client_args: Sequence[str] = (),
         stdin: bytes | None = None,
         timeout: float | None = None,
-        env: t.Mapping[str, str] | None = None,
+        env: Mapping[str, str] | None = None,
         inherit_env: bool = True,
-        cwd: pathlib.Path | str | None = None,
+        cwd: StrPath | None = None,
         daemon_guard: DaemonGuard | None = None,
-        tmux_bin: str | pathlib.Path | None = None,
+        tmux_bin: StrPath | None = None,
     ) -> TmuxRequest:
         """Build a request from positional CLI tokens.
 
@@ -230,7 +241,7 @@ class TmuxResult:
     stdout: bytes = b""
     stderr: bytes = b""
     returncode: int = 0
-    _process: subprocess.Popen[bytes] | None = field(
+    _process: subprocess.Popen[bytes] | subprocess.Popen[str] | None = field(
         default=None,
         repr=False,
         compare=False,
@@ -302,43 +313,85 @@ def _prepare_argv_and_guard(
     return argv, guard_marker
 
 
+def _to_bytes(data: bytes | str | None) -> bytes:
+    if data is None:
+        return b""
+    if isinstance(data, bytes):
+        return data
+    return data.encode("utf-8", errors="surrogateescape")
+
+
 def _run_popen_request(
     argv: tuple[str, ...],
     request: TmuxRequest,
     guard_marker: str | None,
 ) -> TmuxResult:
     proc_env = _build_process_env(request)
-    stdin_mode = subprocess.PIPE if request.stdin is not None else subprocess.DEVNULL
+    cmd_list = list(argv)
     try:
-        process = subprocess.Popen(
-            argv,
-            stdin=stdin_mode,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=proc_env,
-            cwd=request.cwd,
-        )
-    except FileNotFoundError:
-        raise exc.TmuxCommandNotFound from None
-    except Exception:
-        logger.error(  # noqa: TRY400
-            "tmux subprocess failed",
-            extra={"tmux_cmd": shlex.join(argv)},
-        )
+        if request.stdin is None and proc_env is None and request.cwd is None:
+            process: subprocess.Popen[bytes] | subprocess.Popen[str] = subprocess.Popen(
+                cmd_list,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+        else:
+            process = subprocess.Popen(
+                cmd_list,
+                stdin=subprocess.PIPE if request.stdin is not None else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=proc_env,
+                cwd=request.cwd,
+            )
+    except OSError as error:
+        raise_if_unusable_tmux(error)
         raise
 
+    deadline = None if request.timeout is None else time.monotonic() + request.timeout
+    pending_stdin = request.stdin
     try:
-        stdout_bytes, stderr_bytes = process.communicate(
-            input=request.stdin,
-            timeout=request.timeout,
-        )
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
-        assert request.timeout is not None
-        raise exc.TmuxCommandTimeout(argv, request.timeout) from None
+        while True:
+            if deadline is None:
+                interval = None
+            else:
+                remaining = deadline - time.monotonic()
+                interval = min(max(remaining, 0.0), COMMUNICATE_SLICE_SECONDS)
+            try:
+                if pending_stdin is not None:
+                    raw_out, raw_err = process.communicate(
+                        input=pending_stdin,
+                        timeout=interval,
+                    )
+                    pending_stdin = None
+                else:
+                    raw_out, raw_err = process.communicate(timeout=interval)
+                break
+            except subprocess.TimeoutExpired:
+                pending_stdin = None
+                if deadline is not None and time.monotonic() < deadline:
+                    continue
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+                assert request.timeout is not None
+                raise exc.TmuxCommandTimeout(argv, request.timeout) from None
+        returncode = process.returncode
+    except BaseException as error:
+        try:
+            if not isinstance(error, exc.TmuxCommandTimeout):
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+        finally:
+            # Draining pipes after SIGKILL can hang on an inherited fd.
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+        raise
 
-    returncode = process.returncode
+    stdout_bytes = _to_bytes(raw_out)
+    stderr_bytes = _to_bytes(raw_err)
     if (
         guard_marker is not None
         and request.daemon_guard is not None
@@ -349,25 +402,13 @@ def _run_popen_request(
             request.daemon_guard.start_time,
         )
 
-    result = TmuxResult(
+    return TmuxResult(
         argv=argv,
         stdout=stdout_bytes,
         stderr=stderr_bytes,
         returncode=returncode,
         _process=process,
     )
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug(
-            "tmux subprocess completed",
-            extra={
-                "tmux_cmd": shlex.join(argv),
-                "tmux_subcommand": request.subcommand,
-                "tmux_exit_code": returncode,
-                "tmux_stdout_len": len(stdout_bytes),
-                "tmux_stderr_len": len(stderr_bytes),
-            },
-        )
-    return result
 
 
 class SubprocessEngine:
@@ -397,14 +438,14 @@ class SubprocessEngine:
     @classmethod
     def of(
         cls,
-        tmux_bin: str | pathlib.Path | None = None,
-        server_args: t.Sequence[str] = (),
+        tmux_bin: StrPath | None = None,
+        server_args: Sequence[str] = (),
     ) -> SubprocessEngine:
         """Build an engine from an explicit binary path and server flags."""
         return cls(ServerConnection.of(tmux_bin, server_args))
 
     @classmethod
-    def for_server(cls, server: t.Any) -> SubprocessEngine:
+    def for_server(cls, server: ServerConnectionTarget) -> SubprocessEngine:
         """Build an engine targeting *server*'s configured socket and flags."""
         return cls(ServerConnection.from_server(server))
 
@@ -441,7 +482,7 @@ class SubprocessEngine:
         argv, guard_marker = _prepare_argv_and_guard(self._conn, request)
         return _run_popen_request(argv, request, guard_marker)
 
-    def execute_batch(self, requests: t.Sequence[TmuxRequest]) -> list[TmuxResult]:
+    def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* sequentially, one process per request."""
         return [self.execute(req) for req in requests]
 
@@ -458,8 +499,9 @@ class SubprocessEngine:
                 env=proc_env,
                 cwd=request.cwd,
             )
-        except FileNotFoundError:
-            raise exc.TmuxCommandNotFound from None
+        except OSError as error:
+            raise_if_unusable_tmux(error)
+            raise
         if request.stdin is not None and process.stdin is not None:
             process.stdin.write(request.stdin)
             process.stdin.close()
@@ -547,7 +589,7 @@ class ExecEngine:
         full_argv = (*self._prefix, *tmux_argv)
         return _run_popen_request(full_argv, request, guard_marker)
 
-    def execute_batch(self, requests: t.Sequence[TmuxRequest]) -> list[TmuxResult]:
+    def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* sequentially through the wrapper prefix."""
         return [self.execute(req) for req in requests]
 
@@ -564,8 +606,9 @@ class ExecEngine:
                 env=proc_env,
                 cwd=request.cwd,
             )
-        except FileNotFoundError:
-            raise exc.TmuxCommandNotFound from None
+        except OSError as error:
+            raise_if_unusable_tmux(error)
+            raise
         if request.stdin is not None and process.stdin is not None:
             process.stdin.write(request.stdin)
             process.stdin.close()
@@ -597,16 +640,22 @@ class ControlModeEngine:
         *,
         default_timeout: float = 10.0,
     ) -> None:
+        validated_default = validate_timeout(default_timeout)
+        if validated_default is None:
+            msg = "default_timeout must be a positive finite number of seconds"
+            raise ValueError(msg)
         self._conn = connection if connection is not None else ServerConnection()
         self._fallback = SubprocessEngine(self._conn)
-        self._default_timeout = default_timeout
+        self._default_timeout: float = validated_default
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
         self._selector: selectors.BaseSelector | None = None
         self._parser = ControlModeParser()
         self._version_checked = False
         self.unsolicited_frames: list[ControlFrame] = []
-        self.notifications: list[object] = []
+        self.notifications: list[
+            SubscriptionChanged | PaneOutput | ControlNotification
+        ] = []
 
     @property
     def endpoint(self) -> None:
@@ -616,7 +665,7 @@ class ControlModeEngine:
     @classmethod
     def for_server(
         cls,
-        server: t.Any,
+        server: ServerConnectionTarget,
         *,
         default_timeout: float = 10.0,
     ) -> ControlModeEngine:
@@ -717,8 +766,9 @@ class ControlModeEngine:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
-        except FileNotFoundError:
-            raise exc.TmuxCommandNotFound from None
+        except OSError as error:
+            raise_if_unusable_tmux(error)
+            raise
 
         sel = selectors.DefaultSelector()
         assert proc.stdout is not None
@@ -731,6 +781,7 @@ class ControlModeEngine:
         frames = self._send_and_collect_locked(
             [render_control_command((("display-message", "-p", ""),))],
             timeout=timeout,
+            timeout_argv=argv,
         )
         if len(frames) != 1:
             self._close_locked()
@@ -743,6 +794,7 @@ class ControlModeEngine:
         wire_lines: list[bytes],
         *,
         timeout: float,
+        timeout_argv: Sequence[str],
     ) -> list[ControlFrame]:
         assert self._proc is not None
         assert self._proc.stdin is not None
@@ -765,7 +817,7 @@ class ControlModeEngine:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._close_locked()
-                raise exc.TmuxCommandTimeout(self._conn.argv("-u", "-C"), timeout)
+                raise exc.TmuxCommandTimeout(timeout_argv, timeout)
             events = self._selector.select(remaining)
             if not events:
                 continue
@@ -817,12 +869,18 @@ class ControlModeEngine:
         with self._lock:
             try:
                 self._ensure_connected_locked(timeout=timeout)
-                frames = self._send_and_collect_locked([wire], timeout=timeout)
+                frames = self._send_and_collect_locked(
+                    [wire],
+                    timeout=timeout,
+                    timeout_argv=argv,
+                )
+            except exc.TmuxCommandTimeout:
+                raise
             except exc.TmuxTransportError:
                 return self._fallback.execute(request)
         return self._frame_to_result(argv, frames[0])
 
-    def execute_batch(self, requests: t.Sequence[TmuxRequest]) -> list[TmuxResult]:
+    def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* in order, pipelining contiguous control-eligible runs."""
         if not requests:
             return []
@@ -848,7 +906,7 @@ class ControlModeEngine:
 
     def _execute_control_batch(
         self,
-        requests: t.Sequence[TmuxRequest],
+        requests: Sequence[TmuxRequest],
     ) -> list[TmuxResult]:
         wire_lines = [render_control_command(req.commands) for req in requests]
         argvs = [self._fallback.command_line(req) for req in requests]
@@ -858,7 +916,13 @@ class ControlModeEngine:
         with self._lock:
             try:
                 self._ensure_connected_locked(timeout=timeout)
-                frames = self._send_and_collect_locked(wire_lines, timeout=timeout)
+                frames = self._send_and_collect_locked(
+                    wire_lines,
+                    timeout=timeout,
+                    timeout_argv=argvs[0],
+                )
+            except exc.TmuxCommandTimeout:
+                raise
             except exc.TmuxTransportError:
                 return [self._fallback.execute(req) for req in requests]
         return [
@@ -905,6 +969,11 @@ class ControlModeEngine:
         """Enter context manager."""
         return self
 
-    def __exit__(self, *_: object) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> None:
         """Close the persistent control client on context exit."""
         self.close()

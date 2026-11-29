@@ -58,6 +58,56 @@ if t.TYPE_CHECKING:
     from libtmux.server import Server
 
 
+class EnumerationReport(t.TypedDict):
+    """Row counts and per-level latency summaries for classic enumeration."""
+
+    rows: dict[str, int]
+    timings: dict[str, dict[str, float]]
+
+
+class ObservedTrafficReport(t.TypedDict):
+    """Observed request and tmux command counts from CountingSink."""
+
+    requests: int
+    tmux_commands: int
+    inlined: int
+    elapsed_ms: float
+
+
+class DispatchReport(t.TypedDict):
+    """Plain versus grouped dispatch timings and observed traffic."""
+
+    plain: dict[str, float]
+    grouped: dict[str, float]
+    observed: ObservedTrafficReport
+
+
+class ShapeSpec(t.TypedDict):
+    """Requested benchmark shape parameters."""
+
+    sessions: int
+    shape: str
+    rounds: int
+
+
+class TopologySummary(t.TypedDict):
+    """Constructed topology counts and duration."""
+
+    built: int
+    sessions: int
+    windows: int
+    construction_ms: float
+
+
+class BenchmarkRunReport(t.TypedDict):
+    """Complete JSON-serializable benchmark report."""
+
+    shape: ShapeSpec
+    topology: TopologySummary
+    enumeration: EnumerationReport
+    dispatch: DispatchReport
+
+
 def _ms(samples_ns: list[int]) -> dict[str, float]:
     """Summarise nanosecond samples as milliseconds, using the shared ruler."""
     return {
@@ -89,7 +139,7 @@ def build_topology(server: Server, *, sessions: int, shape: str) -> dict[str, in
     }
 
 
-def enumerate_classic(server: Server, *, rounds: int) -> dict[str, t.Any]:
+def enumerate_classic(server: Server, *, rounds: int) -> EnumerationReport:
     """Time the classic hierarchy read, the API that ships today."""
     per_level: dict[str, list[int]] = {"sessions": [], "windows": [], "panes": []}
     counts: dict[str, int] = {}
@@ -105,7 +155,7 @@ def enumerate_classic(server: Server, *, rounds: int) -> dict[str, t.Any]:
     }
 
 
-def dispatch_through_seam(server: Server, *, rounds: int) -> dict[str, t.Any]:
+def dispatch_through_seam(server: Server, *, rounds: int) -> DispatchReport:
     """Time requests through the seam, counting requests against tmux commands.
 
     The grouped request is the one that matters: it carries two tmux commands
@@ -146,7 +196,7 @@ def dispatch_through_seam(server: Server, *, rounds: int) -> dict[str, t.Any]:
     }
 
 
-def run(*, sessions: int, shape: str, rounds: int) -> dict[str, t.Any]:
+def run(*, sessions: int, shape: str, rounds: int) -> BenchmarkRunReport:
     """Measure one shape end to end and return the machine-readable result."""
     server = new_server()
     try:

@@ -10,7 +10,28 @@ from libtmux import exc
 from libtmux._internal.invocation import parse_client_options
 
 if t.TYPE_CHECKING:
-    import pathlib
+    from collections.abc import Sequence
+
+    from libtmux._internal.types import StrPath
+
+
+class ServerConnectionTarget(t.Protocol):
+    """Structural shape of a server whose socket and client flags can be read."""
+
+    @property
+    def socket_name(self) -> str | None: ...
+
+    @property
+    def socket_path(self) -> StrPath | None: ...
+
+    @property
+    def config_file(self) -> str | None: ...
+
+    @property
+    def colors(self) -> int | None: ...
+
+    @property
+    def tmux_bin(self) -> str | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +199,8 @@ class _BinaryResolver:
         if self._resolved is None:
             resolved = shutil.which("tmux")
             if resolved is None:
-                raise exc.TmuxCommandNotFound
+                msg = "tmux executable not found on PATH"
+                raise exc.TmuxCommandNotFound(msg)
             self._resolved = resolved
         return self._resolved
 
@@ -231,8 +253,8 @@ class ServerConnection:
     @classmethod
     def of(
         cls,
-        tmux_bin: str | pathlib.Path | None = None,
-        args: t.Sequence[str] = (),
+        tmux_bin: StrPath | None = None,
+        args: Sequence[str] = (),
     ) -> ServerConnection:
         """Construct a connection from a binary path and flag sequence."""
         return cls(
@@ -241,11 +263,11 @@ class ServerConnection:
         )
 
     @classmethod
-    def from_server(cls, server: t.Any) -> ServerConnection:
+    def from_server(cls, server: ServerConnectionTarget) -> ServerConnection:
         """Derive connection flags from a :class:`~libtmux.Server`-like object."""
         args: list[str] = []
 
-        colors = getattr(server, "colors", None)
+        colors = server.colors
         if colors:
             if colors == 256:
                 args.append("-2")
@@ -254,20 +276,22 @@ class ServerConnection:
             else:
                 raise exc.UnknownColorOption
 
-        if getattr(server, "config_file", None):
+        if server.config_file:
             args.append(f"-f{server.config_file}")
         socket_args = getattr(server, "_socket_args", None)
         if callable(socket_args):
             # Server._socket_args() renders -S/-L and raises SocketPathTooLong
             # for a socket tmux could not bind.
-            args.extend(socket_args())
+            rendered = socket_args()
+            if isinstance(rendered, list):
+                args.extend(str(flag) for flag in rendered)
         else:
-            if getattr(server, "socket_path", None):
+            if server.socket_path:
                 args.append(f"-S{server.socket_path}")
-            if getattr(server, "socket_name", None):
+            if server.socket_name:
                 args.append(f"-L{server.socket_name}")
 
-        return cls.of(tmux_bin=getattr(server, "tmux_bin", None), args=args)
+        return cls.of(tmux_bin=server.tmux_bin, args=args)
 
     @property
     def is_unconfigured(self) -> bool:

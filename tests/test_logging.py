@@ -587,7 +587,7 @@ def test_tmux_cmd_unrelated_launch_failure_stays_os_error() -> None:
     from libtmux.common import tmux_cmd
 
     with pytest.raises(OSError) as exc_info:
-        tmux_cmd("set-buffer", "x" * os.sysconf("SC_ARG_MAX"))
+        tmux_cmd("-f", "x" * os.sysconf("SC_ARG_MAX"), "list-sessions")
 
     assert not isinstance(exc_info.value, exc.TmuxCommandNotFound)
     assert exc_info.value.errno == errno.E2BIG

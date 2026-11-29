@@ -920,9 +920,13 @@ class OptionsMixin(CmdMixin):
     def _check_removed_option(self, option: str) -> None:
         if option not in REMOVED_39_POPUP_OPTIONS:
             return
+        from libtmux.capabilities import ServerCapabilities
+
         server = getattr(self, "server", self)
         cached = getattr(server, "_cached_capabilities", None)
-        version: str | None = cached.version if cached is not None else None
+        version: str | None = (
+            cached.version if isinstance(cached, ServerCapabilities) else None
+        )
         if version is None:
             engine = getattr(server, "engine", None)
             tmux_ver_fn = getattr(engine, "tmux_version", None)
