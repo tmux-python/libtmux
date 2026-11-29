@@ -13,7 +13,8 @@ import typing as t
 import pytest
 
 from libtmux import Pane, PaneObservation, Server, exc
-from libtmux.common import tmux_cmd
+from libtmux._compat import _UNSET, _UnsetType
+from libtmux.common import CmdArg, tmux_cmd
 
 
 def test_observation_owns_text_and_actual_command(
@@ -27,9 +28,9 @@ def test_observation_owns_text_and_actual_command(
     result.cmd = ["backend", "capture-pane", "-p", "-S", "0", "-E", "-", "-J"]
     pane = object.__new__(Pane)
     pane.pane_id = "%23"
-    calls = []
+    calls: list[tuple[str, tuple[CmdArg, ...], str | int | None]] = []
 
-    def capture(cmd: str, *args: object, target: str | int | None = None) -> tmux_cmd:
+    def capture(cmd: str, *args: CmdArg, target: str | int | None = None) -> tmux_cmd:
         calls.append((cmd, args, target))
         return result
 
@@ -49,6 +50,9 @@ def test_observation_owns_text_and_actual_command(
         setattr(value, "pane_id", "%24")  # noqa: B010 - test runtime freezing
     assert not isinstance(value, Pane)
     assert not hasattr(value, "server") and not hasattr(value, "cmd")
+    with pytest.raises(NotImplementedError, match="explicit timeout"):
+        PaneObservation.capture(pane, timeout=0.5)
+    assert len(calls) == 1
 
 
 def test_observation_bounds_and_backend_failures(
@@ -57,23 +61,44 @@ def test_observation_bounds_and_backend_failures(
     """A controlled backend distinguishes empty text, refusal, and native errors."""
     pane = object.__new__(Pane)
     pane.pane_id = "%23"
-    calls = []
+    calls: list[
+        tuple[str, tuple[CmdArg, ...], str | int | None, float | _UnsetType | None]
+    ] = []
     result = object.__new__(tmux_cmd)
     result.stdout, result.stderr, result.cmd, result.returncode = [], [], [], 0
     failure = RuntimeError("remote backend failed")
 
-    def capture(*args: object, **kwargs: object) -> tmux_cmd:
-        calls.append(args)
+    def capture(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        calls.append((cmd, args, target, timeout))
         return result
 
     monkeypatch.setattr(pane, "cmd", capture)
-    for limit in (0, -1, True, 1.5):
+    limits: tuple[int | float, ...] = (0, -1, True, 1.5)
+    for limit in limits:
         with pytest.raises(ValueError, match="positive integer"):
             PaneObservation.capture(pane, max_text_codepoints=t.cast("int", limit))
-    with pytest.raises(ValueError, match="start"):
-        PaneObservation.capture(pane, start=t.cast("int", "invalid"))
+    bounds: tuple[str | int, ...] = ("invalid", True)
+    for bound in bounds:
+        with pytest.raises(ValueError, match="start"):
+            PaneObservation.capture(pane, start=t.cast("t.Literal['-'] | int", bound))
+        with pytest.raises(ValueError, match="end"):
+            PaneObservation.capture(pane, end=t.cast("t.Literal['-'] | int", bound))
+    bad_timeouts: tuple[float | str, ...] = ("1", True)
+    for bad_timeout in bad_timeouts:
+        with pytest.raises(TypeError, match="float, int, or None"):
+            PaneObservation.capture(pane, timeout=t.cast("float", bad_timeout))
+    for invalid_deadline in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="positive finite"):
+            PaneObservation.capture(pane, timeout=invalid_deadline)
     assert not calls
     assert PaneObservation.capture(pane).lines == ()
+    assert PaneObservation.capture(pane, timeout=0.25).lines == ()
+    assert calls[-1][3] == 0.25
 
     class MutableLines(list[str]):
         """Simulate a backend replacing its buffer after a reader traverses it."""
@@ -97,7 +122,27 @@ def test_observation_bounds_and_backend_failures(
         with pytest.raises(exc.LibTmuxException, match=f"status {status}"):
             PaneObservation.capture(pane)
 
-    def failed(*args: object, **kwargs: object) -> tmux_cmd:
+    timeout_error = exc.TmuxCommandTimeout(["tmux", "capture-pane", "-p"], 0.25)
+
+    def timed_out(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        raise timeout_error
+
+    monkeypatch.setattr(pane, "cmd", timed_out)
+    with pytest.raises(exc.TmuxCommandTimeout) as raised_timeout:
+        PaneObservation.capture(pane, timeout=0.25)
+    assert raised_timeout.value is timeout_error
+
+    def failed(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         raise failure
 
     monkeypatch.setattr(pane, "cmd", failed)
@@ -151,7 +196,7 @@ def test_observation_retains_cooperative_producer_after_removal(
     )
     monkeypatch.setattr(facade, "cmd", pane.cmd)
     assert not facade.server.is_alive()
-    value = PaneObservation.capture(facade, start=-20)
+    value = PaneObservation.capture(facade, start=-20, timeout=1.0)
     assert "界 e\u0301 😀" in value.lines
     assert "retained" in value.lines
     with pytest.raises(ValueError, match="exceeds"):

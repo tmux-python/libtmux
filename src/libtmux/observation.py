@@ -2,18 +2,33 @@
 
 from __future__ import annotations
 
+import dataclasses
+import inspect
 import time
 import typing as t
-from dataclasses import dataclass, field
 
 from libtmux import exc
-from libtmux.common import raise_if_stderr
+from libtmux._compat import _UNSET, _UnsetType
+from libtmux.common import _validate_timeout, raise_if_stderr
 
 if t.TYPE_CHECKING:
     from libtmux.pane import Pane
 
 
-@dataclass(frozen=True, slots=True)
+def _pane_cmd_accepts_explicit_timeout(pane: Pane) -> bool:
+    """Return True if ``pane.cmd`` declares an explicit ``timeout`` parameter."""
+    try:
+        sig = inspect.signature(pane.cmd)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get("timeout")
+    return param is not None and param.kind in {
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    }
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
 class PaneObservation:
     """Retain decoded capture text without a live pane or server reference.
 
@@ -41,14 +56,14 @@ class PaneObservation:
     """
 
     pane_id: str
-    lines: tuple[str, ...] = field(repr=False)
-    command: tuple[str, ...] = field(repr=False)
+    lines: tuple[str, ...] = dataclasses.field(repr=False)
+    command: tuple[str, ...] = dataclasses.field(repr=False)
     start: t.Literal["-"] | int | None
     end: t.Literal["-"] | int | None
     join_wrapped: bool
     started_ns: int
     finished_ns: int
-    target_lifetime_verified: bool | None = field(default=None, init=False)
+    target_lifetime_verified: bool | None = dataclasses.field(default=None, init=False)
 
     @property
     def text(self) -> str:
@@ -64,13 +79,14 @@ class PaneObservation:
         end: t.Literal["-"] | int | None = None,
         join_wrapped: bool = False,
         max_text_codepoints: int = 1_048_576,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> PaneObservation:
         """Capture once through the supplied pane's command route.
 
         The call retains plain decoded text using the existing command's
         trailing-empty-line policy. The text limit includes LF between lines
         and counts Python Unicode code points. It applies after transport
-        decoding; it is not a transport memory cap or command deadline.
+        decoding; it is not a transport memory cap.
 
         Parameters
         ----------
@@ -82,22 +98,34 @@ class PaneObservation:
             Join wrapped physical lines using tmux's capture policy.
         max_text_codepoints : int
             Positive admission limit for retained decoded text, including LF.
+        timeout : float or None, optional
+            Positive finite seconds for the capture command, or ``None`` to wait
+            indefinitely. When omitted, inherits :attr:`~libtmux.Server.timeout`
+            through :meth:`~libtmux.Pane.cmd`.
 
         Raises
         ------
         ValueError
-            Invalid selection, absent pane ID, or text exceeding the limit.
+            Invalid selection, *timeout*, absent pane ID, or text exceeding the limit.
         TypeError
-            ``join_wrapped`` is not a bool.
-        libtmux.exc.LibTmuxException
+            ``join_wrapped`` is not a bool, or *timeout* is neither ``int``,
+            ``float``, nor ``None``.
+        NotImplementedError
+            *timeout* is explicitly provided and a custom ``pane.cmd`` or
+            :meth:`~libtmux.Server.cmd` lacks an explicit ``timeout`` parameter.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            The capture command exceeds its effective timeout.
+        :exc:`~libtmux.exc.LibTmuxException`
             The capture command reports stderr or a nonzero/unknown exit status.
 
         Notes
         -----
-        Backend exceptions propagate unchanged. Blocking defaults remain those
-        of ``pane.cmd``; this method adds no cancellation operation. A retained
-        value survives pane removal while referenced, but supplies no continuity,
-        durable storage, hidden terminal state, or application-completion proof.
+        Backend exceptions, including :exc:`~libtmux.exc.TmuxCommandTimeout`,
+        propagate unchanged. Omitting *timeout* preserves the selected backend's
+        blocking defaults; this method adds no cancellation operation beyond
+        *timeout*. A retained value survives pane removal while referenced, but
+        supplies no continuity, durable storage, hidden terminal state, or
+        application-completion proof.
         """
         if (
             isinstance(max_text_codepoints, bool)
@@ -115,6 +143,11 @@ class PaneObservation:
         if not isinstance(join_wrapped, bool):
             msg = "join_wrapped must be a bool"
             raise TypeError(msg)
+        validated_timeout: float | _UnsetType | None
+        if isinstance(timeout, _UnsetType):
+            validated_timeout = _UNSET
+        else:
+            validated_timeout = _validate_timeout(timeout)
         pane_id = pane.pane_id
         if not pane_id:
             msg = "Pane must have a pane_id to capture"
@@ -126,9 +159,26 @@ class PaneObservation:
             args.extend(("-E", str(end)))
         if join_wrapped:
             args.append("-J")
-        started_ns = time.monotonic_ns()
-        result = pane.cmd("capture-pane", *args, target=pane_id)
-        finished_ns = time.monotonic_ns()
+        if isinstance(validated_timeout, _UnsetType):
+            started_ns = time.monotonic_ns()
+            result = pane.cmd("capture-pane", *args, target=pane_id)
+            finished_ns = time.monotonic_ns()
+        else:
+            from libtmux.pane import Pane as _Pane
+
+            if (
+                type(pane).cmd is not _Pane.cmd or "cmd" in vars(pane)
+            ) and not _pane_cmd_accepts_explicit_timeout(pane):
+                msg = "Custom Pane.cmd must accept an explicit timeout keyword argument"
+                raise NotImplementedError(msg)
+            started_ns = time.monotonic_ns()
+            result = pane.cmd(
+                "capture-pane",
+                *args,
+                target=pane_id,
+                timeout=validated_timeout,
+            )
+            finished_ns = time.monotonic_ns()
         raise_if_stderr(result, "capture-pane")
         if result.returncode != 0:
             msg = f"command exited with status {result.returncode}"
