@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import pathlib
 import subprocess
 import sys
+import typing as t
 import uuid
 import warnings
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -32,7 +33,7 @@ from libtmux.neo import get_output_format
 from libtmux.server import Server
 from libtmux.test import FakeEngine, RecordingEngine
 
-if TYPE_CHECKING:
+if t.TYPE_CHECKING:
     from collections.abc import Sequence
 
     from libtmux.session import Session
@@ -241,10 +242,10 @@ def test_spawn_client_supports_concurrent_wait_for_signaling(
 
 
 def test_daemon_guard_fences_stale_server_generation(
-    tmp_path: pytest.TempPathFactory,
+    tmp_path: pathlib.Path,
 ) -> None:
     """DaemonGuard executes on matching generation and aborts on a restarted daemon."""
-    sock = tmp_path / "guard.sock"  # type: ignore[operator]
+    sock = tmp_path / "guard.sock"
     srv = Server(socket_path=str(sock), config_file=os.devnull)
     try:
         srv.new_session(session_name="gen1")
@@ -328,7 +329,11 @@ def test_async_engine_mismatch_closes_coroutine_without_warning() -> None:
         async def execute(self, request: TmuxRequest) -> TmuxResult:
             return TmuxResult(argv=request.commands[0])
 
-    srv = Server(socket_name="async_guard", engine=AsyncDouble())  # type: ignore[arg-type]
+    mismatched: list[object] = [AsyncDouble()]
+    srv = Server(
+        socket_name="async_guard",
+        engine=t.cast("TmuxEngine", mismatched[0]),
+    )
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         with pytest.raises(exc.AsyncEngineMismatch):
@@ -381,14 +386,45 @@ def test_control_mode_engine_ignores_hook_blocks_and_literal_guards(
         srv.cmd("set-hook", "-gu", "after-set-option")
 
 
+def test_control_mode_engine_timeout_does_not_replay_on_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ControlModeEngine propagates TmuxCommandTimeout instead of replaying."""
+    ctl_engine = ControlModeEngine()
+    fallback_calls: list[TmuxRequest] = []
+
+    def fail_if_replayed(req: TmuxRequest) -> TmuxResult:
+        fallback_calls.append(req)
+        return TmuxResult(argv=("tmux", "set-option"))
+
+    def raise_timeout(**_kwargs: object) -> None:
+        raise exc.TmuxCommandTimeout(("tmux", "set-option", "-g", "@x", "1"), 0.05)
+
+    monkeypatch.setattr(ctl_engine._fallback, "execute", fail_if_replayed)
+    monkeypatch.setattr(ctl_engine, "_ensure_connected_locked", raise_timeout)
+
+    with pytest.raises(exc.TmuxCommandTimeout) as exc_info:
+        ctl_engine.execute(
+            TmuxRequest.from_args("set-option", "-g", "@x", "1", timeout=0.05),
+        )
+    assert exc_info.value.timeout == 0.05
+    assert fallback_calls == []
+
+    with pytest.raises(exc.TmuxCommandTimeout):
+        ctl_engine.execute_batch(
+            [TmuxRequest.from_args("set-option", "-g", "@x", "1", timeout=0.05)],
+        )
+    assert fallback_calls == []
+
+
 def test_fetch_objs_and_new_session_survive_c_locale(
-    tmp_path: pytest.TempPathFactory,
+    tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """FORMAT_SEPARATOR survives LC_ALL=C on the tmux daemon and client."""
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.setenv("LANG", "C")
-    sock = tmp_path / "clocale.sock"  # type: ignore[operator]
+    sock = tmp_path / "clocale.sock"
     srv = Server(socket_path=str(sock), config_file=os.devnull)
     try:
         created = srv.new_session(session_name="c_locale_sess")
@@ -401,10 +437,10 @@ def test_fetch_objs_and_new_session_survive_c_locale(
 
 
 def test_server_kill_wait_polls_until_daemon_exits(
-    tmp_path: pytest.TempPathFactory,
+    tmp_path: pathlib.Path,
 ) -> None:
     """Server.kill(wait=True) waits until the tmux server PID is gone."""
-    sock = tmp_path / "killwait.sock"  # type: ignore[operator]
+    sock = tmp_path / "killwait.sock"
     srv = Server(socket_path=str(sock), config_file=os.devnull)
     srv.new_session(session_name="doomed")
     pid = srv.capabilities().pid

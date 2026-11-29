@@ -364,6 +364,8 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
         legacy_target.cmd("display-message", "-p", "ok", timeout=0.5)
     assert len(legacy_calls) == 1
 
+    from libtmux.engine import DaemonGuard
+
     forwarded_timeouts: list[float | _UnsetType | None] = []
 
     class DelegatingServer(libtmux.Server):
@@ -373,9 +375,26 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
             *args: CmdArg,
             target: str | int | None = None,
             timeout: float | _UnsetType | None = _UNSET,
+            client_args: t.Sequence[str] = (),
+            stdin: bytes | None = None,
+            env: t.Mapping[str, str] | None = None,
+            inherit_env: bool = True,
+            cwd: str | os.PathLike[str] | None = None,
+            daemon_guard: DaemonGuard | None = None,
         ) -> tmux_cmd:
             forwarded_timeouts.append(timeout)
-            return super().cmd(cmd, *args, target=target, timeout=timeout)
+            return super().cmd(
+                cmd,
+                *args,
+                target=target,
+                timeout=timeout,
+                client_args=client_args,
+                stdin=stdin,
+                env=env,
+                inherit_env=inherit_env,
+                cwd=cwd,
+                daemon_guard=daemon_guard,
+            )
 
     modern = DelegatingServer(socket_name=session.server.socket_name)
     window = session.active_window
@@ -397,8 +416,15 @@ def test_server_cmd_allows_engine_attribute_with_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An _engine attribute does not block stock Server.cmd or super().cmd timeouts."""
+    from libtmux.engine import SubprocessEngine
+
     server = session.server
-    monkeypatch.setattr(server, "_engine", object(), raising=False)
+    monkeypatch.setattr(
+        server,
+        "_engine",
+        SubprocessEngine.for_server(server),
+        raising=False,
+    )
     res = server.cmd("display-message", "-p", "engine-ok", timeout=0.5)
     assert res.stdout == ["engine-ok"]
 

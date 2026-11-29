@@ -2,9 +2,43 @@
 
 from __future__ import annotations
 
+import errno
+import math
 import typing as t
 
 from libtmux import exc
+
+UNUSABLE_TMUX_ERRNOS: t.Final[frozenset[int]] = frozenset(
+    {errno.EACCES, errno.ENOENT, errno.ENOEXEC},
+)
+
+# Older selectors cannot represent a single wait longer than about 24 days.
+COMMUNICATE_SLICE_SECONDS: t.Final[int] = 86_400
+
+
+def raise_if_unusable_tmux(error: OSError) -> None:
+    """Translate an unavailable executable while preserving its OS diagnostic."""
+    if error.errno in UNUSABLE_TMUX_ERRNOS:
+        raise exc.TmuxCommandNotFound(str(error)) from error
+
+
+def validate_timeout(timeout: float | None) -> float | None:
+    """Validate an optional positive finite timeout in seconds."""
+    if timeout is None:
+        return None
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        msg = "timeout must be a float, int, or None"
+        raise TypeError(msg)
+    try:
+        validated = float(timeout)
+    except OverflowError:
+        msg = "timeout must be a positive finite number of seconds"
+        raise ValueError(msg) from None
+    if not math.isfinite(validated) or validated <= 0:
+        msg = "timeout must be a positive finite number of seconds"
+        raise ValueError(msg)
+    return validated
+
 
 # MAX_IMSGSIZE (16384) - IMSG_HEADER_SIZE (16) - sizeof(struct msg_command) (4).
 MAX_PACKED_ARGV_BYTES: t.Final[int] = 16_364
