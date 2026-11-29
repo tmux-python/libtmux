@@ -30,13 +30,15 @@ def test_malformed_layout_is_refused_before_any_batch_effect(
     """Refuse the 3.3a layout error path before the batch prefix runs."""
     server = session.server
     marker = tmp_path / "layout-prefix-effect"
+    window_id = session.active_window.window_id
+    assert window_id is not None
     command = (
         "run-shell",
         f": > {shlex.quote(str(marker))}",
         ";",
         verb,
         "-t",
-        session.active_window.window_id,
+        window_id,
         "not-a-layout",
     )
     if server._get_version() == "3.3a":
@@ -62,6 +64,7 @@ def test_33a_layout_validation_retains_native_safe_forms(session: Session) -> No
     if server._get_version() != "3.3a":
         pytest.skip("the narrow layout error guard applies to tmux 3.3a")
     target = session.active_window.window_id
+    assert target is not None
     for flag in ("-n", "-p", "-E"):
         assert server.cmd("selectl", flag, "-t", target, "not-a-layout").returncode == 0
     assert server.cmd("select-layout", "-t", target, "even-h").returncode == 0
@@ -88,12 +91,14 @@ def test_single_pane_break_returns_the_actual_window(
     window.rename_window("sole-before-break")
     pane = window.active_pane
     assert pane is not None
+    assert pane.pane_id is not None
     before = window.window_id
     expected_name = "sole-before-break"
     if stale_window:
         peer = session.new_window(window_name="actual-before-break")
         peer_pane = peer.active_pane
         assert peer_pane is not None
+        assert peer_pane.pane_id is not None
         swapped = session.server.cmd(
             "swap-pane", "-d", "-s", pane.pane_id, "-t", peer_pane.pane_id
         )
@@ -147,7 +152,15 @@ def test_refused_native_feature_has_no_dispatch(
         lambda argv: _reply(argv, version),
     )
 
-    def unexpected(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def unexpected(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> t.NoReturn:
         pytest.fail("requested feature process started before refusal")
 
     monkeypatch.setattr(subprocess, "Popen", unexpected)
@@ -208,7 +221,15 @@ def test_capture_refusal_uses_actual_daemon(monkeypatch: pytest.MonkeyPatch) -> 
         ),
     )
 
-    def unexpected(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def unexpected(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> t.NoReturn:
         pytest.fail("captured job started on an ineligible daemon")
 
     monkeypatch.setattr(subprocess, "Popen", unexpected)
@@ -256,6 +277,7 @@ def test_exact_37_break_names(session: Session, multiple_panes: bool) -> None:
     assert pane is not None
     if multiple_panes:
         pane = pane.split(shell="exec sleep 123")
+    assert pane.pane_id is not None
     before = [(item.window_id, item.window_name) for item in session.windows]
     with pytest.raises(exc.VersionTooLow, match="provide window_name"):
         pane.break_pane()

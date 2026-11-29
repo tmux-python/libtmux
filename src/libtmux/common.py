@@ -562,9 +562,6 @@ class tmux_cmd:
         tmux_bin: str | None = None,
         timeout: float | None = None,
         _version_cache: versions.VersionCache | None = None,
-        _minimum_version: str = versions.MINIMUM,
-        _expected_version: str | None = None,
-        _repaired_break: bool = False,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
         resolved = tmux_bin or shutil.which("tmux")
@@ -575,15 +572,6 @@ class tmux_cmd:
         if not resolved:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
-
-        def prepare_dispatch() -> tuple[list[str], str | None]:
-            return versions.prepare(
-                cmd,
-                cache=_version_cache,
-                minimum=_minimum_version,
-                expected_version=_expected_version,
-                repaired_break=_repaired_break,
-            )
 
         active = versions.active_deadline()
         inherited_deadline = (
@@ -599,7 +587,7 @@ class tmux_cmd:
             deadline=inherited_deadline,
         ) as deadline:
             cached = _version_cache is not None and bool(_version_cache)
-            dispatched, marker = prepare_dispatch()
+            dispatched, marker = versions.prepare(cmd, cache=_version_cache)
 
             log_extra = (
                 command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
@@ -616,7 +604,7 @@ class tmux_cmd:
                 # The cached daemon vanished; nothing ran, so check its version again.
                 assert _version_cache is not None
                 _version_cache.clear()
-                dispatched, marker = prepare_dispatch()
+                dispatched, marker = versions.prepare(cmd, cache=_version_cache)
                 stdout, stderr, returncode = self._dispatch(
                     dispatched,
                     deadline=deadline,

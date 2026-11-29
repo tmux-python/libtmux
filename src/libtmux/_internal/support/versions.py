@@ -33,6 +33,34 @@ _REPORT = re.compile(
 )
 
 
+class _CommandPolicy(t.NamedTuple):
+    minimum: str
+    expected_version: str | None
+    repaired_break: bool
+
+
+_ACTIVE_POLICY: contextvars.ContextVar[_CommandPolicy | None] = contextvars.ContextVar(
+    "libtmux_active_policy", default=None
+)
+
+
+@contextlib.contextmanager
+def policy_scope(
+    *,
+    minimum: str = MINIMUM,
+    expected_version: str | None = None,
+    repaired_break: bool = False,
+) -> Generator[None]:
+    """Bind optional command-level version policy across a Server.cmd call."""
+    token = _ACTIVE_POLICY.set(
+        _CommandPolicy(minimum, expected_version, repaired_break)
+    )
+    try:
+        yield
+    finally:
+        _ACTIVE_POLICY.reset(token)
+
+
 class _ActiveDeadline(t.NamedTuple):
     cmd: tuple[str, ...]
     timeout: float
@@ -387,6 +415,14 @@ def prepare(
     repaired_break: bool = False,
 ) -> tuple[list[str], str | None]:
     """Check the daemon's version, then fence dispatch against it."""
+    policy = _ACTIVE_POLICY.get()
+    if policy is not None:
+        if minimum == MINIMUM:
+            minimum = policy.minimum
+        if expected_version is None:
+            expected_version = policy.expected_version
+        if not repaired_break:
+            repaired_break = policy.repaired_break
     try:
         options, commands = getopt.getopt(argv[1:], "28c:CDdf:hlL:NqS:T:uUvV")
     except getopt.GetoptError as error:

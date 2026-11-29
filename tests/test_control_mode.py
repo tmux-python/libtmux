@@ -23,6 +23,7 @@ from libtmux.formats import FORMAT_SEPARATOR
 if t.TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from libtmux._internal.types import StrPath
     from libtmux.server import Server
     from libtmux.session import Session
 
@@ -38,11 +39,26 @@ def test_ineligible_control_refuses_before_startup(
     starts: list[list[str]] = []
 
     def tracked(
-        argv: list[str], *args: t.Any, **kwargs: t.Any
+        argv: list[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "strict",
     ) -> subprocess.Popen[str]:
         if "-C" in argv and "run-shell" not in argv:
             starts.append(argv)
-        return original(argv, *args, **kwargs)
+        return original(
+            argv,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
 
     monkeypatch.setattr(subprocess, "Popen", tracked)
     with (
@@ -69,13 +85,35 @@ def test_unavailable_socket_link_refuses_before_control(
     starts: list[list[str]] = []
 
     def tracked(
-        argv: list[str], *args: t.Any, **kwargs: t.Any
+        argv: list[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "strict",
     ) -> subprocess.Popen[str]:
         if "-C" in argv and "run-shell" not in argv:
             starts.append(argv)
-        return original(argv, *args, **kwargs)
+        return original(
+            argv,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
 
-    def unavailable(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def unavailable(
+        source: StrPath,
+        target: StrPath,
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> t.NoReturn:
         msg = "socket hard links are unavailable"
         raise OSError(msg)
 
@@ -352,7 +390,9 @@ def test_control_uses_a_short_private_socket_alias(
             with context:
                 argv = context._proc.args
                 assert isinstance(argv, list)
-                alias = pathlib.Path(argv[argv.index("-S") + 1])
+                raw_alias = argv[argv.index("-S") + 1]
+                assert isinstance(raw_alias, str)
+                alias = pathlib.Path(raw_alias)
                 assert len(os.fsencode(alias)) < len(os.fsencode(socket))
                 assert alias.stat().st_ino == socket.stat().st_ino
                 assert alias.stat().st_dev == socket.stat().st_dev
@@ -375,11 +415,24 @@ def test_control_carrier_retries_a_cross_device_link(
     original_link = os.link
     attempted: list[pathlib.Path] = []
 
-    def link(source: t.Any, target: t.Any, **kwargs: t.Any) -> None:
+    def link(
+        source: StrPath,
+        target: StrPath,
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> None:
         attempted.append(pathlib.Path(target))
         if len(attempted) == 1:
             raise OSError(errno.EXDEV, "cross-device link")
-        original_link(source, target, **kwargs)
+        original_link(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
 
     monkeypatch.setattr(os, "link", link)
     with context:
