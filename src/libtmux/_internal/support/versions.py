@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import errno
 import getopt
 import os
 import pathlib
 import re
 import subprocess
 import threading
+import time
 import typing as t
 import uuid
 
 from libtmux import exc
 
+if t.TYPE_CHECKING:
+    from collections.abc import Generator, Mapping, Sequence
+
 MINIMUM = "3.3a"
+
+_UNUSABLE_TMUX_ERRNOS = frozenset({errno.EACCES, errno.ENOENT, errno.ENOEXEC})
+_COMMUNICATE_SLICE_SECONDS = 86_400
 
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _REPORT = re.compile(
@@ -21,6 +31,51 @@ _REPORT = re.compile(
     r"(?:(?P<letter>[a-z])|-rc(?P<candidate>[0-9]*))?",
     re.ASCII,
 )
+
+
+class _ActiveDeadline(t.NamedTuple):
+    cmd: tuple[str, ...]
+    timeout: float
+    deadline: float
+
+
+_ACTIVE_DEADLINE: contextvars.ContextVar[_ActiveDeadline | None] = (
+    contextvars.ContextVar("libtmux_active_deadline", default=None)
+)
+
+
+def active_deadline() -> _ActiveDeadline | None:
+    """Return the active command deadline in the current context, if any."""
+    return _ACTIVE_DEADLINE.get()
+
+
+@contextlib.contextmanager
+def deadline_scope(
+    cmd: Sequence[str],
+    timeout: float | None,
+    *,
+    deadline: float | None = None,
+) -> Generator[float | None]:
+    """Bind an optional command deadline across version probes and dispatch."""
+    if timeout is None:
+        token = _ACTIVE_DEADLINE.set(None)
+        try:
+            yield None
+        finally:
+            _ACTIVE_DEADLINE.reset(token)
+        return
+    resolved = time.monotonic() + timeout if deadline is None else deadline
+    token = _ACTIVE_DEADLINE.set(_ActiveDeadline(tuple(cmd), timeout, resolved))
+    try:
+        yield resolved
+    finally:
+        _ACTIVE_DEADLINE.reset(token)
+
+
+def raise_if_unusable_tmux(error: OSError) -> None:
+    """Translate an unavailable executable while preserving its OS diagnostic."""
+    if error.errno in _UNUSABLE_TMUX_ERRNOS:
+        raise exc.TmuxCommandNotFound(str(error)) from error
 
 
 def _rank(report: str) -> tuple[int, int, int, int, str] | None:
@@ -32,18 +87,22 @@ def _rank(report: str) -> tuple[int, int, int, int, str] | None:
     parsed = _REPORT.fullmatch(report)
     if parsed is None:
         return None
-    dev = parsed["dev"] is not None
-    letter = parsed["letter"]
-    candidate = parsed["candidate"]
+    dev = parsed.group("dev") is not None
+    major = parsed.group("major")
+    minor = parsed.group("minor")
+    letter = parsed.group("letter")
+    candidate = parsed.group("candidate")
+    assert isinstance(major, str)
+    assert isinstance(minor, str)
     if dev and (letter or candidate is not None):
         return None
     stage = 0 if dev else 1 if candidate is not None else 2
     return (
-        int(parsed["major"]),
-        int(parsed["minor"]),
+        int(major),
+        int(minor),
         stage,
         int(candidate or 1) if stage == 1 else 0,
-        letter or "",
+        letter if isinstance(letter, str) else "",
     )
 
 
@@ -67,21 +126,56 @@ def is_at_least(version: str, minimum: str) -> bool:
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    active = _ACTIVE_DEADLINE.get()
+    probe_deadline = time.monotonic() + 5.0
+    deadline = (
+        probe_deadline if active is None else min(probe_deadline, active.deadline)
+    )
     try:
-        return subprocess.run(
+        process = subprocess.Popen(
             argv,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
             errors="backslashreplace",
-            timeout=5,
-            check=False,
         )
-    except FileNotFoundError:
-        raise exc.TmuxCommandNotFound from None
-    except subprocess.TimeoutExpired as error:
-        msg = "tmux version check timed out before command dispatch"
-        raise exc.LibTmuxException(msg) from error
+    except OSError as error:
+        raise_if_unusable_tmux(error)
+        raise
+
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
+            try:
+                stdout, stderr = process.communicate(timeout=interval)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() < deadline:
+                    continue
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+                if active is not None and active.deadline <= probe_deadline:
+                    raise exc.TmuxCommandTimeout(active.cmd, active.timeout) from None
+                msg = "tmux version check timed out before command dispatch"
+                raise exc.LibTmuxException(msg) from None
+    except BaseException as error:
+        try:
+            if not isinstance(error, (exc.TmuxCommandTimeout, exc.LibTmuxException)):
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+        finally:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+        raise
+    else:
+        returncode = process.returncode
+        assert isinstance(returncode, int)
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 
 class VersionCache:
@@ -130,12 +224,12 @@ class VersionCache:
     def __bool__(self) -> bool:
         return self._entry is not None
 
-    def __getstate__(self) -> dict[str, t.Any]:
+    def __getstate__(self) -> dict[str, str]:
         # A pickled or copied Server must check its daemon again: the lock
         # cannot be copied, and a release checked elsewhere proves nothing.
         return {}
 
-    def __setstate__(self, state: dict[str, t.Any]) -> None:
+    def __setstate__(self, state: Mapping[str, str]) -> None:
         self._lock = threading.Lock()
         self._entry = None
 

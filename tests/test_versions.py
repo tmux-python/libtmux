@@ -143,7 +143,15 @@ def test_older_daemon_refused_before_dispatch(
         probes.append(argv)
         return _reply(argv, "3.3")
 
-    def dispatch(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def dispatch(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> t.NoReturn:
         pytest.fail("requested process started below the minimum")
 
     monkeypatch.setattr(versions, "_run", probe)
@@ -443,7 +451,15 @@ def test_absent_cleanup_never_dispatches(monkeypatch: pytest.MonkeyPatch) -> Non
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 1, "", "no server running")
 
-    def dispatch(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def dispatch(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> t.NoReturn:
         pytest.fail("absent cleanup dispatched a process")
 
     monkeypatch.setattr(versions, "_run", absent)

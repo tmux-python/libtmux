@@ -62,7 +62,8 @@ def test_command_deadline_reaps_only_its_client(
             encoding=encoding,
             errors=errors,
         )
-        processes.append(process)
+        if command[-3:-1] != ["run-shell", "-C"]:
+            processes.append(process)
         return process
 
     server.new_session(session_name="survives-deadline")
@@ -540,6 +541,8 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
             encoding=encoding,
             errors=errors,
         )
+        if command[-3:-1] == ["run-shell", "-C"]:
+            return process
         clients.append(process)
         communicate = process.communicate
 
