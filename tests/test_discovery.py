@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pathlib
 import socket
@@ -11,7 +12,37 @@ import typing as t
 
 import pytest
 
-from libtmux import Server
+from libtmux import Server, exc
+from libtmux._compat import _UNSET, _UnsetType
+
+if t.TYPE_CHECKING:
+    from libtmux.common import CmdArg
+
+
+class DiscoveryBudgetOptions(t.TypedDict, total=False):
+    """Keyword arguments forwarded to ``Server.discover`` in budget tests."""
+
+    max_entries: int
+    max_probes: int
+    timeout: float
+    probe_timeout: float
+
+
+@pytest.fixture
+def isolated_tmpdir(
+    tmp_path_factory: pytest.TempPathFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> pathlib.Path:
+    """Give discovery tests a private socket root away from ambient host sockets."""
+    root = tmp_path_factory.mktemp("tmux_root")
+    monkeypatch.setenv("TMUX_TMPDIR", str(root))
+    return root
+
+
+@pytest.fixture
+def server(isolated_tmpdir: pathlib.Path, server: Server) -> Server:
+    """Create the test server inside the isolated discovery socket root."""
+    return server
 
 
 def test_explicit_roots_find_servers_and_report_skipped_paths(
@@ -57,7 +88,9 @@ def test_captured_configured_roots_ignore_later_host_environment(
     scan = os.scandir
     default_root = f"/tmp/tmux-{os.getuid()}"
 
-    def private_scan(path: str) -> t.Any:
+    def private_scan(
+        path: str,
+    ) -> contextlib.AbstractContextManager[t.Iterator[os.DirEntry[str]]]:
         if path == default_root:
             raise FileNotFoundError(path)
         return scan(path)
@@ -92,8 +125,25 @@ def test_non_tmux_socket_probe_times_out_and_reaps_client(
     launch = subprocess.Popen
     clients: list[subprocess.Popen[str]] = []
 
-    def observe(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
-        process = launch(*args, **kwargs)
+    def observe(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
+    ) -> subprocess.Popen[str]:
+        process = launch(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+            env=env,
+        )
         clients.append(process)
         return process
 
@@ -108,7 +158,7 @@ def test_non_tmux_socket_probe_times_out_and_reaps_client(
         elapsed = time.monotonic() - started
     assert result.probes == 1 and not result.servers
     failure = next(item for item in result.diagnostics if item.reason == "probe-error")
-    assert isinstance(failure.error, subprocess.TimeoutExpired)
+    assert isinstance(failure.error, exc.TmuxCommandTimeout)
     assert elapsed < 1.0
     assert result.truncated
     assert any(item.reason == "deadline" for item in result.diagnostics)
@@ -175,7 +225,7 @@ def test_duplicate_socket_aliases_probe_once(server: Server) -> None:
     ],
 )
 def test_invalid_budgets_fail_before_probing(
-    server: Server, options: dict[str, t.Any]
+    server: Server, options: DiscoveryBudgetOptions
 ) -> None:
     """Invalid work limits cannot start an unbounded scan."""
     with pytest.raises(ValueError):
@@ -203,7 +253,13 @@ def test_discovery_propagates_interruption(
     """Synchronous cancellation is not converted into a skipped-path diagnostic."""
     server.new_session("keeper")
 
-    def interrupt(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def interrupt(
+        _self: Server,
+        _cmd: str,
+        *_args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> t.NoReturn:
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:

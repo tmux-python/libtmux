@@ -146,6 +146,7 @@ include = [
   "src",
   "tests",
   "docs",
+  "examples",
   ".github/scripts",
   "conftest.py",
 ]

@@ -38,7 +38,7 @@ from .formats import Format, _escape_format
 CmdArg: t.TypeAlias = StrPath | int
 
 if t.TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable
     from typing import Self
 
     from libtmux.lifecycle import Owned, _CreationReceipt
@@ -606,8 +606,49 @@ class tmux_cmd:
             raise
 
         if _on_completion is None:
-            stdout, stderr, interrupted = self._communicate(validated_timeout)
+            deadline = (
+                None
+                if validated_timeout is None
+                else time.monotonic() + validated_timeout
+            )
+            try:
+                while True:
+                    if deadline is None:
+                        interval = None
+                    else:
+                        remaining = deadline - time.monotonic()
+                        interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
+                    try:
+                        stdout, stderr = self.process.communicate(timeout=interval)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if deadline is not None and time.monotonic() < deadline:
+                            continue
+                        if self.process.poll() is None:
+                            self.process.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            self.process.wait(timeout=0.1)
+                        assert validated_timeout is not None
+                        raise exc.TmuxCommandTimeout(cmd, validated_timeout) from None
+            except BaseException as error:
+                try:
+                    if not isinstance(error, exc.TmuxCommandTimeout):
+                        if self.process.poll() is None:
+                            self.process.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            self.process.wait(timeout=0.1)
+                finally:
+                    # Draining pipes after SIGKILL can hang on an inherited fd.
+                    for stream in (
+                        self.process.stdin,
+                        self.process.stdout,
+                        self.process.stderr,
+                    ):
+                        if stream is not None:
+                            stream.close()
+                raise
             self._record_output(stdout, stderr)
+            interrupted = None
         else:
             # SIGINT must not consume receipt bytes between read and append.
             # A worker keeps draining while the main thread handles interruption.
@@ -695,11 +736,13 @@ class tmux_cmd:
                     break
                 remaining = None if deadline is None else deadline - time.monotonic()
                 if timeout is not None and remaining is not None and remaining <= 0:
-                    failures.append(subprocess.TimeoutExpired(self.cmd, timeout))
+                    failures.append(exc.TmuxCommandTimeout(self.cmd, timeout))
                     break
-                interval = remaining
-                if cancelled is not None:
-                    interval = 0.05 if remaining is None else min(0.05, remaining)
+                if remaining is None:
+                    interval = 0.05 if cancelled is not None else None
+                else:
+                    capped = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
+                    interval = min(0.05, capped) if cancelled is not None else capped
                 if selector.get_map():
                     read_ready(selector, interval)
                 else:
@@ -736,10 +779,6 @@ class tmux_cmd:
             self.process.wait(timeout=0.1)
         except BaseException as failure:  # noqa: BLE001 - preserve initial failure
             failures.append(failure)
-        for command_error in failures:
-            if isinstance(command_error, subprocess.TimeoutExpired):
-                command_error.output = bytes(output[0]) or None
-                command_error.stderr = bytes(output[1]) or None
         stdout, stderr = (
             raw.decode("utf-8", "backslashreplace")
             .replace("\r\n", "\n")

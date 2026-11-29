@@ -7,7 +7,6 @@ import dataclasses
 import gc
 import math
 import pathlib
-import subprocess
 import sys
 import typing as t
 
@@ -15,10 +14,24 @@ import pytest
 
 import libtmux.lifecycle as lifecycle_module
 from libtmux import AmbiguousMatch, FoundOrCreated, Pane, Server, Session, Window, exc
-from libtmux.lifecycle import CreationCleanupError, UnknownCreation
+from libtmux._compat import _UNSET, _UnsetType
+from libtmux.lifecycle import (
+    CreationCleanupError,
+    ObjectKind,
+    OwnedIdentity,
+    UnknownCreation,
+)
 
 if t.TYPE_CHECKING:
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg, CmdMixin, tmux_cmd
+    from libtmux.lifecycle import Owned, ParentResource
+
+    AnyScope: t.TypeAlias = (
+        FoundOrCreated[Server]
+        | FoundOrCreated[Session]
+        | FoundOrCreated[Window]
+        | FoundOrCreated[Pane]
+    )
 
 
 def test_ensure_running_stays_usable_without_an_owned_scope(server: Server) -> None:
@@ -111,7 +124,7 @@ def test_ensure_running_rejects_invalid_timeouts_before_startup(
     assert not server.is_alive()
 
 
-def _scope(server: Server, kind: str, key: str = "worker") -> FoundOrCreated[t.Any]:
+def _scope(server: Server, kind: str, key: str = "worker") -> AnyScope:
     if kind == "server":
         return server.find_or_create()
     if kind == "session":
@@ -182,8 +195,10 @@ def test_names_and_keys_use_exact_literal_matching(
         assert server.cmd("list-sessions", "-F", "#{session_id}").stdout == before
         return
     with _scope(server, kind, key) as created:
+        assert not isinstance(created, Server)
         reused = _scope(server, kind, key)
         assert not reused.created
+        assert not isinstance(reused.value, Server)
         assert reused.value.id == created.id
         distinct = _scope(server, kind, key + " suffix")
         assert distinct.created
@@ -205,6 +220,7 @@ def test_ambiguous_matches_raise_without_destroying_resources(
         first = session.active_window.split(shell="/bin/sh")
         second = session.active_window.split(shell="/bin/sh")
         for pane in (first, second):
+            assert pane.id is not None
             server.cmd(
                 "set-option", "-p", "-t", pane.id, "@libtmux_pane_key", "duplicate"
             )
@@ -242,7 +258,11 @@ def test_lookup_failure_does_not_fall_through_to_creation(
     created: list[str] = []
 
     def fail_lookup(
-        client: Server, command: str, *args: t.Any, **kwargs: t.Any
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         if any(f"list-{kind}s " in str(arg) for arg in args):
             msg = "lookup denied"
@@ -251,7 +271,7 @@ def test_lookup_failure_does_not_fall_through_to_creation(
             f"new-{kind} " in str(arg) or "split-window " in str(arg) for arg in args
         ):
             created.append(command)
-        return original(client, command, *args, **kwargs)
+        return original(client, command, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(Server, "cmd", fail_lookup)
@@ -273,7 +293,12 @@ def test_created_body_and_cleanup_failures_retain_owner_for_retry(
     assert result.owner is not None
     error = PermissionError("cleanup denied")
 
-    def deny(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def deny(
+        _cmd: str,
+        *_args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> t.NoReturn:
         raise error
 
     with monkeypatch.context() as patch:
@@ -346,7 +371,11 @@ def test_failure_after_creation_rolls_back_known_receipt(
     original = Server.cmd
 
     def fail_after_create(
-        client: Server, command: str, *args: t.Any, **kwargs: t.Any
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         if kind == "server" and command == "set-option":
             msg = "acceptance failed"
@@ -354,7 +383,7 @@ def test_failure_after_creation_rolls_back_known_receipt(
         if kind == "pane" and any("set-option -p " in str(arg) for arg in args):
             msg = "pane key failed"
             raise RuntimeError(msg)
-        return original(client, command, *args, **kwargs)
+        return original(client, command, *args, target=target, timeout=timeout)
 
     before = (
         server.cmd("list-panes", "-a", "-F", "#{pane_id}").stdout
@@ -380,14 +409,20 @@ def test_server_rollback_failure_retains_retryable_owner(
     """Failed server acceptance and rollback retain both errors and identity."""
     original = Server.cmd
 
-    def fail(client: Server, command: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def fail(
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if command == "set-option":
             msg = "acceptance failed"
             raise ValueError(msg)
         if "kill-server" in args:
             msg = "rollback denied"
             raise PermissionError(msg)
-        return original(client, command, *args, **kwargs)
+        return original(client, command, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(Server, "cmd", fail)
@@ -429,7 +464,7 @@ def test_server_startup_recovers_receipt_after_client_timeout_or_interrupt(
         socket_path=server.socket_path, tmux_bin=wrapper, config_file="/dev/null"
     )
     server._prepare_socket_directory()
-    with pytest.raises(KeyboardInterrupt if interrupt else subprocess.TimeoutExpired):
+    with pytest.raises(KeyboardInterrupt if interrupt else exc.TmuxCommandTimeout):
         getattr(client, operation)(timeout=0.5)
     assert not server.is_alive()
 
@@ -461,7 +496,13 @@ def test_nonzero_list_result_is_not_an_empty_match(
     original = Server.cmd
     attempted: list[str] = []
 
-    def fail(client: Server, command: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def fail(
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if any(f"list-{kind}s " in str(arg) for arg in args):
             return original(client, "libtmux-nonexistent-command", timeout=1.0)
         if any(
@@ -471,7 +512,7 @@ def test_nonzero_list_result_is_not_an_empty_match(
             for arg in args
         ):
             attempted.append(command)
-        return original(client, command, *args, **kwargs)
+        return original(client, command, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(Server, "cmd", fail)
@@ -491,8 +532,14 @@ def test_concurrent_child_creation_never_owns_the_other_callers_object(
     original = lifecycle_module._matching_ids
     external: list[Session | Window | Pane] = []
 
-    def race(*args: t.Any, **kwargs: t.Any) -> list[str]:
-        matches = original(*args, **kwargs)
+    def race(
+        client: Server,
+        parent: ParentResource,
+        match_kind: ObjectKind,
+        key: str,
+        identity: OwnedIdentity,
+    ) -> list[str]:
+        matches = original(client, parent, match_kind, key, identity)
         assert not matches
         if kind == "session":
             value: Session | Window | Pane = server.new_session("worker")
@@ -500,6 +547,7 @@ def test_concurrent_child_creation_never_owns_the_other_callers_object(
             value = keeper.new_window(window_name="worker")
         else:
             value = keeper.active_window.split(shell="/bin/sh")
+            assert value.id is not None
             server.cmd(
                 "set-option", "-p", "-t", value.id, "@libtmux_pane_key", "worker"
             )
@@ -513,6 +561,7 @@ def test_concurrent_child_creation_never_owns_the_other_callers_object(
                 _scope(server, kind)
         else:
             result = _scope(server, kind)
+            assert not isinstance(result.value, Server)
             assert result.created and result.value.id != external[0].id
             result.close()
     assert (
@@ -546,8 +595,14 @@ def test_failed_borrowed_server_command_never_rolls_back_the_daemon(
     server.new_session("keeper")
     original = Server.cmd
 
-    def fail(client: Server, command: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        result = original(client, command, *args, **kwargs)
+    def fail(
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = original(client, command, *args, target=target, timeout=timeout)
         if command == "start-server":
             result.returncode = 1
             result.stderr = ["client failed after existing-server reply"]
@@ -569,8 +624,14 @@ def test_missing_startup_receipt_reports_uncertainty_and_leaves_daemon_for_inspe
     """Missing output cannot justify destroying a daemon at the selected endpoint."""
     original = Server.cmd
 
-    def lose(client: Server, command: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        result = original(client, command, *args, **kwargs)
+    def lose(
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = original(client, command, *args, target=target, timeout=timeout)
         if command == "start-server":
             result.stdout = []
         return result
@@ -597,7 +658,13 @@ def test_startup_failure_before_a_receipt_preserves_cause_or_interruption(
     """An injected client-start failure preserves the error and accepts no owner."""
     failure = KeyboardInterrupt() if interrupt else PermissionError("client refused")
 
-    def fail(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def fail(
+        _client: Server,
+        _command: str,
+        *_args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> t.NoReturn:
         raise failure
 
     with monkeypatch.context() as patch:
@@ -624,10 +691,12 @@ def test_server_acquisition_failure_keeps_the_requested_rollback_timeout(
     cleanup_timeouts: list[float] = []
     failure = RuntimeError("acceptance failed")
 
-    def reject(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def reject(
+        _client: Server, _identity: OwnedIdentity, _timeout: float
+    ) -> t.NoReturn:
         raise failure
 
-    def observe(owner: lifecycle_module.Owned[t.Any], deadline: float) -> None:
+    def observe(owner: Owned[CmdMixin | None], deadline: float) -> None:
         cleanup_timeouts.append(owner._timeout)
         original(owner, deadline)
 

@@ -7,6 +7,7 @@ libtmux.server
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import logging
@@ -47,7 +48,6 @@ from libtmux.common import (
     _resolve_timeout,
     _TmuxVersionUnavailable,
     _validate_timeout,
-    get_version,
     has_gte_version,
     raise_if_stderr,
     tmux_cmd,
@@ -78,6 +78,7 @@ from .common import (
 from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
+    from collections.abc import Generator
     from typing import Self, TypeAlias
 
     from libtmux.discovery import DiscoveryResult
@@ -673,6 +674,7 @@ class Server(
     process started it — scoping one is not grounds to destroy it.
     """
     _timeout: float | None = None
+    _completion_hooks: list[t.Callable[[tmux_cmd], None]]
 
     def __init__(
         self,
@@ -687,9 +689,10 @@ class Server(
         child_environment: t.Mapping[str, str] | None = None,
         *,
         timeout: float | None = None,
-        **kwargs: t.Any,
+        **kwargs: StrPath | int | bool | None,
     ) -> None:
         EnvironmentMixin.__init__(self, "-g")
+        self._completion_hooks = []
         self._timeout = _validate_timeout(timeout)
         if self._timeout is not None:
             _ensure_server_cmd_supports_timeout(self)
@@ -1276,13 +1279,23 @@ class Server(
             msg = f"unsafe permissions or owner for tmux socket directory: {directory}"
             raise PermissionError(msg)
 
+    @contextlib.contextmanager
+    def _with_completion(
+        self, callback: t.Callable[[tmux_cmd], None]
+    ) -> Generator[None, None, None]:
+        """Attach a one-shot completion callback for the next stock :meth:`cmd`."""
+        self._completion_hooks.append(callback)
+        try:
+            yield
+        finally:
+            self._completion_hooks.clear()
+
     def cmd(
         self,
         cmd: str,
         *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
-        _on_completion: t.Callable[[tmux_cmd], None] | None = None,
     ) -> tmux_cmd:
         """Execute tmux command respective of socket name and file, return output.
 
@@ -1377,6 +1390,7 @@ class Server(
             Renamed from ``.tmux`` to ``.cmd``.
         """
         effective_timeout = _resolve_timeout(timeout, self._timeout)
+        on_completion = self._completion_hooks.pop() if self._completion_hooks else None
         self._prepare_socket_directory()
         svr_args: list[str | int] = [*self._socket_args(), cmd]
         if self.config_file:
@@ -1399,7 +1413,7 @@ class Server(
             tmux_bin=self._require_tmux_bin(),
             env=self.child_environment,
             timeout=effective_timeout,
-            _on_completion=_on_completion,
+            _on_completion=on_completion,
         )
 
     @property
@@ -3540,9 +3554,18 @@ class Server(
         tmux_version = str(self._version)
         _fields, format_string = get_output_format("list-sessions", tmux_version)
 
+        use_direct_cmd = attach or (
+            type(self) is not Server
+            and getattr(type(self), "cmd", None) is not _SERVER_CMD
+        )
+        output_format = (
+            format_string
+            if use_direct_cmd
+            else _creation_format("session", format_string)
+        )
         tmux_args: tuple[str | int, ...] = (
             "-P",
-            f"-F{_creation_format('session', format_string)}",
+            f"-F{output_format}",
         )
         if detach_others:
             tmux_args += ("-D",)
@@ -3570,6 +3593,30 @@ class Server(
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
         if window_command:
             tmux_args += (escape_trailing_separator(window_command),)
+
+        if use_direct_cmd:
+            if not attach:
+                if self._timeout is not None:
+                    _ensure_server_cmd_supports_timeout(self)
+                proc = self.cmd("new-session", *tmux_args)
+            elif _should_omit_unbounded_timeout(self):
+                proc = self.cmd("new-session", *tmux_args)
+            else:
+                proc = self.cmd("new-session", *tmux_args, timeout=None)
+            raise_if_stderr(proc, "new-session")
+            session_stdout = proc.stdout[0]
+            session_data = parse_output(session_stdout, "list-sessions", tmux_version)
+            session = Session(server=self, **session_data)
+            logger.info(
+                "session created",
+                extra=object_extra(
+                    "new-session",
+                    socket=self.socket_path or self.socket_name,
+                    session=session.session_name,
+                    target=session.session_id,
+                ),
+            )
+            return session
 
         with _creation(self, "session", "new-session", tmux_args) as (proc, receipt):
             session_stdout = proc.stdout[0]
@@ -3930,7 +3977,7 @@ class Server(
                 f"(socket_name={getattr(self, 'socket_name', 'default')})"
             )
         path = self.socket_path
-        if self.socket_name is not None and path is not None:
+        if self.socket_name is not None:
             # tmux resolves TMUX_TMPDIR before binding, so show the socket
             # tmux actually uses when that directory is a symlink.
             located = pathlib.Path(path)
