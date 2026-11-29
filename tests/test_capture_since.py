@@ -15,10 +15,12 @@ import uuid
 import pytest
 
 from libtmux import capture, exc
+from libtmux._compat import _UNSET, _UnsetType
 from libtmux.capture import CaptureCursor
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
+    from libtmux.common import CmdArg, tmux_cmd
     from libtmux.pane import Pane
     from libtmux.session import Session
 
@@ -287,9 +289,15 @@ def test_a_failed_capture_raises_instead_of_reading_as_empty(
     assert pane is not None
     real_cmd = type(pane).cmd
 
-    def failing_capture(self: Pane, *args: str) -> t.Any:
-        proc = real_cmd(self, *args)
-        if args and args[0] == "capture-pane":
+    def failing_capture(
+        self: Pane,
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        proc = real_cmd(self, cmd, *args, target=target, timeout=timeout)
+        if cmd == "capture-pane":
             proc.stderr = ["no such pane"]
             proc.stdout = []
         return proc
