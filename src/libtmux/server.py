@@ -1075,9 +1075,6 @@ class Server(
         *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
-        _minimum_version: str = versions.MINIMUM,
-        _expected_version: str | None = None,
-        _repaired_break: bool = False,
     ) -> tmux_cmd:
         """Execute tmux command respective of socket name and file, return output.
 
@@ -1190,9 +1187,6 @@ class Server(
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
             _version_cache=self._version_cache,
-            _minimum_version=_minimum_version,
-            _expected_version=_expected_version,
-            _repaired_break=_repaired_break,
         )
 
     def _get_daemon(self) -> Daemon:
@@ -1568,12 +1562,8 @@ class Server(
                     stacklevel=2,
                 )
 
-        proc = self.cmd(
-            "run-shell",
-            *tmux_args,
-            _minimum_version=minimum,
-            _expected_version=version,
-        )
+        with versions.policy_scope(minimum=minimum, expected_version=version):
+            proc = self.cmd("run-shell", *tmux_args)
 
         raise_if_stderr(proc, "run-shell")
 
