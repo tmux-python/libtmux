@@ -43,6 +43,7 @@ from .common import (
 if t.TYPE_CHECKING:
     import threading
     import types
+    from collections.abc import Mapping, Sequence
     from typing import Never, Self
 
     from libtmux.program import Program, ProgramResult
@@ -941,10 +942,10 @@ class Session(
 
     def start_program(
         self,
-        argv: t.Sequence[str],
+        argv: Sequence[str],
         *,
         start_directory: StrPath | None = None,
-        environment: t.Mapping[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         width: int | None = None,
         height: int | None = None,
         timeout: float = 5,
@@ -1013,10 +1014,10 @@ class Session(
 
     def run_program(
         self,
-        argv: t.Sequence[str],
+        argv: Sequence[str],
         *,
         start_directory: StrPath | None = None,
-        environment: t.Mapping[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         width: int | None = None,
         height: int | None = None,
         timeout: float = 5,

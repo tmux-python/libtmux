@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections.abc
 import concurrent.futures
 import contextlib
 import dataclasses
@@ -224,6 +225,27 @@ class _Command(tuple[str, ...]):
         return "<program client command>"
 
 
+def _read_cleanup_errors(error: BaseException) -> tuple[BaseException, ...]:
+    raw = error.__dict__.get("cleanup_errors")
+    if isinstance(raw, tuple):
+        return tuple(item for item in raw if isinstance(item, BaseException))
+    return ()
+
+
+def _append_cleanup_errors(error: BaseException, *failures: BaseException) -> None:
+    error.__dict__["cleanup_errors"] = (*_read_cleanup_errors(error), *failures)
+
+
+def _set_client_cleanup(
+    error: BaseException,
+    cleanup_error: BaseException,
+    client: _Client | None = None,
+) -> None:
+    error.__dict__["cleanup_error"] = cleanup_error
+    if client is not None:
+        error.__dict__["cleanup_client"] = client
+
+
 def _budget(
     timeout: float, cancel: threading.Event | None
 ) -> tuple[float, threading.Event]:
@@ -297,8 +319,7 @@ class _Client:
             try:
                 self.close()
             except BaseException as cleanup_error:  # noqa: BLE001
-                error.cleanup_error = cleanup_error  # type: ignore[attr-defined]
-                error.cleanup_client = self  # type: ignore[attr-defined]
+                _set_client_cleanup(error, cleanup_error, self)
             raise
 
     def pump(self, seconds: float = 0) -> None:
@@ -328,7 +349,7 @@ class _Client:
 
     def frames(self) -> list[list[bytes]]:
         frames: list[list[bytes]] = []
-        key: tuple[bytes, ...] | None = None
+        key: tuple[bytes, bytes, bytes] | None = None
         body: list[bytes] = []
         for line in self.output.splitlines():
             match = re.fullmatch(rb"%(begin|end|error) (\d+) (\d+) (\d+)", line)
@@ -336,10 +357,16 @@ class _Client:
                 if key is not None:
                     body.append(bytes(line))
                 continue
-            kind, *parts = match.groups()
+            kind = bytes(match.group(1))
+            frame_key = (
+                bytes(match.group(2)),
+                bytes(match.group(3)),
+                bytes(match.group(4)),
+            )
             if kind == b"begin":
-                key, body = tuple(parts), []
-            elif tuple(parts) == key:
+                key = frame_key
+                body = []
+            elif frame_key == key:
                 if kind == b"error":
                     raise subprocess.CalledProcessError(
                         1, self.command, output=bytes(self.output)
@@ -349,7 +376,10 @@ class _Client:
         return frames
 
     def until(
-        self, predicate: t.Callable[[], bool], deadline: float, cancel: threading.Event
+        self,
+        predicate: collections.abc.Callable[[], bool],
+        deadline: float,
+        cancel: threading.Event,
     ) -> None:
         while not predicate():
             left = _check(deadline, cancel)
@@ -479,7 +509,7 @@ class Program:
             try:
                 client.close()
             except BaseException as cleanup_error:  # noqa: BLE001
-                error.cleanup_error = cleanup_error  # type: ignore[attr-defined]
+                _set_client_cleanup(error, cleanup_error)
             raise
         else:
             client.close()
@@ -587,9 +617,9 @@ class Program:
         self._retain_failed_client(error)
         if isinstance(error, (ProgramFailure, ProgramTimeout, ProgramCancelled)):
             raise error
-        cleanup_errors = (*cleanup_errors, *getattr(error, "cleanup_errors", ()))
-        transport_cleanup = getattr(error, "cleanup_error", None)
-        if transport_cleanup is not None:
+        cleanup_errors = (*cleanup_errors, *_read_cleanup_errors(error))
+        transport_cleanup = error.__dict__.get("cleanup_error")
+        if isinstance(transport_cleanup, BaseException):
             cleanup_errors = (*cleanup_errors, transport_cleanup)
         if isinstance(error, KeyboardInterrupt):
             failure: BaseException = error
@@ -599,20 +629,21 @@ class Program:
             failure = ProgramCancelled(str(error))
         else:
             failure = ProgramFailure(str(error))
-        for name, value in {
-            "last_observation": self._result,
-            "last_capture": self._capture,
-            "operation_error": error,
-            "cleanup_errors": cleanup_errors,
-            "owner": self,
-        }.items():
-            setattr(failure, name, value)
+        failure.__dict__.update(
+            {
+                "last_observation": self._result,
+                "last_capture": self._capture,
+                "operation_error": error,
+                "cleanup_errors": cleanup_errors,
+                "owner": self,
+            }
+        )
         if failure is error:
             raise failure
         raise failure from error
 
     @contextlib.contextmanager
-    def _errors(self) -> t.Iterator[None]:
+    def _errors(self) -> collections.abc.Generator[None, None, None]:
         try:
             yield
         except BaseException as error:  # noqa: BLE001
@@ -756,10 +787,7 @@ class Program:
                 try:
                     self._discard_capture()
                 except BaseException as cleanup_error:  # noqa: BLE001
-                    error.cleanup_errors = (  # type: ignore[attr-defined]
-                        *getattr(error, "cleanup_errors", ()),
-                        cleanup_error,
-                    )
+                    _append_cleanup_errors(error, cleanup_error)
                 raise
             else:
                 try:
@@ -830,7 +858,7 @@ class Program:
                 try:
                     successor.close()
                 except BaseException as cleanup_error:  # noqa: BLE001
-                    error.cleanup_errors = (cleanup_error,)  # type: ignore[attr-defined]
+                    _append_cleanup_errors(error, cleanup_error)
                 raise
             self._generation = successor
             self._retired.append(previous)
@@ -917,7 +945,7 @@ class Program:
         except BaseException as error:
             failures = self._close_resources()
             if failures:
-                error.cleanup_errors = failures  # type: ignore[attr-defined]
+                _append_cleanup_errors(error, *failures)
             raise
         self._removed = True
 
@@ -975,7 +1003,7 @@ class Program:
                 except BaseException as error:
                     failures = self._close_resources()
                     if failures:
-                        error.cleanup_errors = failures  # type: ignore[attr-defined]
+                        _append_cleanup_errors(error, *failures)
                     raise
                 if not self._removed:
                     if self._launched and fields[5] != "1":
@@ -1056,12 +1084,12 @@ def _inspect_capabilities(
 
 def _start_program(
     session: Session,
-    argv: t.Sequence[str],
+    argv: collections.abc.Sequence[str],
     timeout: float,
     cancel_event: threading.Event | None,
     *,
     start_directory: str | os.PathLike[str] | None = None,
-    environment: t.Mapping[str, str] | None = None,
+    environment: collections.abc.Mapping[str, str] | None = None,
     width: int | None = None,
     height: int | None = None,
 ) -> Program:
@@ -1069,13 +1097,14 @@ def _start_program(
     from libtmux import session as session_module
 
     deadline, cancel = _budget(timeout, cancel_event)
-    if isinstance(argv, (str, bytes)) or not isinstance(argv, t.Sequence):
+    if isinstance(argv, (str, bytes)) or not isinstance(argv, collections.abc.Sequence):
         msg = "argv must be a sequence of strings"
         raise TypeError(msg)
     arguments = tuple(argv)
     if (
         len(arguments) < 2
-        or any(not isinstance(arg, str) or "\0" in arg for arg in arguments)
+        or not all(map(str.__instancecheck__, arguments))
+        or any("\0" in arg for arg in arguments)
         or not arguments[0]
     ):
         msg = "argv requires a program and at least one string argument without NUL"
@@ -1088,7 +1117,7 @@ def _start_program(
             raise ValueError(msg)
         launch_options.extend(("-c", directory))
     if environment is not None:
-        if not isinstance(environment, t.Mapping):
+        if not isinstance(environment, collections.abc.Mapping):
             msg = "environment must map names to string values"
             raise TypeError(msg)
         for name, value in environment.items():
@@ -1272,12 +1301,12 @@ def _start_program(
 
 def _run_program(
     session: Session,
-    argv: t.Sequence[str],
+    argv: collections.abc.Sequence[str],
     timeout: float,
     cancel_event: threading.Event | None,
     *,
     start_directory: str | os.PathLike[str] | None = None,
-    environment: t.Mapping[str, str] | None = None,
+    environment: collections.abc.Mapping[str, str] | None = None,
     width: int | None = None,
     height: int | None = None,
 ) -> ProgramResult:
@@ -1298,17 +1327,14 @@ def _run_program(
         screen = job.collect(timeout=_check(deadline, cancel))
         _check(deadline, cancel)
     except BaseException as error:  # noqa: BLE001
-        cleanup_errors = []
+        cleanup_errors: list[BaseException] = []
         for close in (job.terminate, job.cleanup):
             try:
                 close(timeout=0.5)
             except BaseException as cleanup_error:  # noqa: BLE001
                 cleanup_errors.append(cleanup_error)
         if cleanup_errors:
-            error.cleanup_errors = (  # type: ignore[attr-defined]
-                *getattr(error, "cleanup_errors", ()),
-                *cleanup_errors,
-            )
+            _append_cleanup_errors(error, *cleanup_errors)
         job._raise(error)
     job.cleanup(timeout=0.5)
     return ProgramResult(exit_result, screen)
