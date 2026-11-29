@@ -22,7 +22,13 @@ from libtmux.resurrect.archives import (
 from libtmux.resurrect.processes import ProcessRestorePolicy
 
 if t.TYPE_CHECKING:
+    from typing import TypeAlias
+
+    from libtmux.common import CmdArg
     from libtmux.server import Server
+
+    CallKwarg: TypeAlias = CmdArg | bool | None
+    RecordedCall: TypeAlias = tuple[str, tuple[CmdArg, ...], dict[str, CallKwarg]]
 
 
 class _Cmd:
@@ -37,7 +43,7 @@ class _Cmd:
 class _FakePane:
     """Pane double used by restore tests."""
 
-    def __init__(self, calls: list[tuple[str, tuple[object, ...], dict[str, object]]]):
+    def __init__(self, calls: list[RecordedCall]) -> None:
         self._calls = calls
 
     def split(
@@ -67,7 +73,7 @@ class _FakeWindow:
 
     def __init__(
         self,
-        calls: list[tuple[str, tuple[object, ...], dict[str, object]]],
+        calls: list[RecordedCall],
         *,
         window_index: str = "0",
     ) -> None:
@@ -107,7 +113,7 @@ class _FakeSession:
 
     def __init__(
         self,
-        calls: list[tuple[str, tuple[object, ...], dict[str, object]]],
+        calls: list[RecordedCall],
     ) -> None:
         self._calls = calls
         self.active_window = _FakeWindow(calls)
@@ -153,10 +159,10 @@ class _FakeServer:
     ) -> None:
         self.stdout = stdout or []
         self.stdout_by_cmd = stdout_by_cmd or {}
-        self.calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        self.calls: list[RecordedCall] = []
         self.existing_sessions: set[str] = set()
 
-    def cmd(self, cmd: str, *args: object, **kwargs: object) -> _Cmd:
+    def cmd(self, cmd: str, *args: CmdArg, **kwargs: CallKwarg) -> _Cmd:
         """Record tmux commands."""
         self.calls.append((cmd, args, kwargs))
         if cmd == "new-session":
@@ -312,7 +318,7 @@ RESTORE_PANE_TARGET_MAP_CASES = (
 )
 
 
-def _arg_after(args: tuple[object, ...], flag: str) -> str | None:
+def _arg_after(args: tuple[CmdArg, ...], flag: str) -> str | None:
     try:
         value = args[args.index(flag) + 1]
     except (ValueError, IndexError):
@@ -322,7 +328,7 @@ def _arg_after(args: tuple[object, ...], flag: str) -> str | None:
 
 def test_capture_archive_groups_tmux_pane_rows() -> None:
     """capture_archive() groups list-panes rows by session and window."""
-    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     server = _FakeServer(
         [
             FORMAT_SEPARATOR.join(
@@ -420,7 +426,7 @@ def test_capture_archive_uses_configured_libtmux_separator() -> None:
 
 def test_capture_archive_accepts_trailing_format_separator() -> None:
     """capture_archive() accepts the output shape used by neo format strings."""
-    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     server = _FakeServer(
         [
             FORMAT_SEPARATOR.join(
@@ -454,7 +460,7 @@ def test_capture_archive_accepts_trailing_format_separator() -> None:
 
 def test_capture_archive_records_focus_and_window_metadata() -> None:
     """capture_archive() records focus, grouping, pane, and window metadata."""
-    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     server = _FakeServer(
         stdout_by_cmd={
             "list-clients": [
@@ -504,7 +510,7 @@ def test_capture_archive_records_focus_and_window_metadata() -> None:
 
 def test_capture_archive_uses_process_command_provider() -> None:
     """capture_archive() records provider-supplied full process commands."""
-    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    saved_at = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     provider = _ProcessProvider({123: "vim pyproject.toml"})
     server = _FakeServer(
         stdout_by_cmd={
@@ -545,7 +551,7 @@ def test_capture_archive_uses_process_command_provider() -> None:
 def test_write_read_archive_round_trips_json(tmp_path: pathlib.Path) -> None:
     """write_archive() persists JSON that read_archive() loads back."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -632,7 +638,7 @@ def test_write_read_archive_preserves_extended_metadata(
 ) -> None:
     """write_archive() persists the richer parity metadata."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         active_session_name="alpha",
         alternate_session_name="beta",
         sessions=(
@@ -675,7 +681,7 @@ def test_write_read_archive_preserves_extended_metadata(
 def test_restore_archive_recreates_windows_panes_and_layout() -> None:
     """restore_archive() recreates sessions, windows, panes, and selections."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -762,7 +768,7 @@ def test_restore_archive_recreates_windows_panes_and_layout() -> None:
 def test_restore_archive_reuses_existing_topology() -> None:
     """restore_archive(on_exists='reuse') creates only missing topology."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -840,7 +846,7 @@ def test_restore_archive_reuses_existing_window_name(
 ) -> None:
     """restore_archive(on_exists='reuse') renames existing reused windows."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -884,7 +890,7 @@ def test_restore_archive_preserves_automatic_rename_after_name_restore(
 ) -> None:
     """restore_archive() restores automatic rename after manual rename."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -911,12 +917,12 @@ def test_restore_archive_preserves_automatic_rename_after_name_restore(
     server = _FakeServer()
 
     restore_archive(archive, t.cast("Server", server))
-    rename_call: tuple[str, tuple[object, ...], dict[str, object]] = (
+    rename_call: RecordedCall = (
         "rename-window",
         ("-t", "alpha:0", "logs"),
         {},
     )
-    option_call: tuple[str, tuple[object, ...], dict[str, object]] = (
+    option_call: RecordedCall = (
         "set-window-option",
         ("-t", "alpha:0", "automatic-rename", case.expected_option),
         {},
@@ -936,7 +942,7 @@ def test_restore_archive_maps_pane_metadata_to_restored_targets(
 ) -> None:
     """restore_archive() maps archived pane indexes to restored pane targets."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -990,7 +996,7 @@ def test_restore_archive_reuses_missing_window_state(
 ) -> None:
     """restore_archive(on_exists='reuse') restores newly created window state."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -1049,7 +1055,7 @@ def test_restore_archive_reuses_missing_window_state(
 def test_restore_archive_uses_process_restore_policy() -> None:
     """restore_archive() only replays pane commands allowed by policy."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",
@@ -1108,7 +1114,7 @@ def test_restore_archive_uses_process_restore_policy() -> None:
 def test_restore_archive_replays_focus_and_window_metadata() -> None:
     """restore_archive() replays focus, title, zoom, and window option metadata."""
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         active_session_name="alpha",
         alternate_session_name="beta",
         sessions=(
@@ -1197,7 +1203,7 @@ def test_restore_archive_recreates_grouped_sessions_once() -> None:
         ),
     )
     archive = WorkspaceArchive(
-        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc),
+        saved_at=datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC),
         sessions=(
             SessionArchive(
                 name="alpha",

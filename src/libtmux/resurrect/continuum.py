@@ -12,6 +12,8 @@ from dataclasses import dataclass
 
 from libtmux._internal.types import StrPath
 from libtmux.resurrect.archives import (
+    JsonObject,
+    JsonValue,
     RestorePolicy,
     capture_archive,
     restore_archive,
@@ -29,6 +31,15 @@ DEFAULT_AUTOSAVE_INTERVAL = datetime.timedelta(minutes=15)
 
 DEFAULT_STARTUP_RESTORE_GRACE = datetime.timedelta(seconds=10)
 """Default window in which startup restore is considered fresh."""
+
+
+class AutosaveStateDict(t.TypedDict):
+    """Serialized JSON dictionary for :class:`AutosaveState`."""
+
+    format_version: str
+    last_archive_path: str | None
+    last_saved_at: str | None
+    save_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,10 +357,10 @@ def startup_restore_once(
 
 def _coerce_datetime(value: datetime.datetime | None) -> datetime.datetime:
     if value is None:
-        return datetime.datetime.now(datetime.timezone.utc)
+        return datetime.datetime.now(datetime.UTC)
     if value.tzinfo is None:
-        return value.replace(tzinfo=datetime.timezone.utc)
-    return value.astimezone(datetime.timezone.utc)
+        return value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC)
 
 
 def _autosave_stem(server: Server, *, prefix: str) -> str:
@@ -377,7 +388,7 @@ def _safe_path_component(value: str) -> str:
     ).strip("-")
 
 
-def _state_to_dict(state: AutosaveState) -> dict[str, object]:
+def _state_to_dict(state: AutosaveState) -> AutosaveStateDict:
     return {
         "format_version": state.format_version,
         "last_archive_path": (
@@ -392,7 +403,7 @@ def _state_to_dict(state: AutosaveState) -> dict[str, object]:
     }
 
 
-def _state_from_dict(data: object) -> AutosaveState:
+def _state_from_dict(data: JsonValue) -> AutosaveState:
     state_data = _expect_mapping(data, "state")
     format_version = _expect_str(state_data, "format_version")
     if format_version != STATE_FORMAT_VERSION:
@@ -407,7 +418,7 @@ def _state_from_dict(data: object) -> AutosaveState:
     )
 
 
-def _optional_path(data: t.Mapping[str, object], key: str) -> pathlib.Path | None:
+def _optional_path(data: JsonObject, key: str) -> pathlib.Path | None:
     value = data[key]
     if value is None:
         return None
@@ -418,7 +429,7 @@ def _optional_path(data: t.Mapping[str, object], key: str) -> pathlib.Path | Non
 
 
 def _optional_datetime(
-    data: t.Mapping[str, object],
+    data: JsonObject,
     key: str,
 ) -> datetime.datetime | None:
     value = data[key]
@@ -430,14 +441,14 @@ def _optional_datetime(
     return _coerce_datetime(datetime.datetime.fromisoformat(value))
 
 
-def _expect_mapping(data: object, name: str) -> t.Mapping[str, object]:
+def _expect_mapping(data: JsonValue, name: str) -> dict[str, JsonValue]:
     if not isinstance(data, dict):
         msg = f"{name} must be an object"
         raise TypeError(msg)
-    return t.cast("t.Mapping[str, object]", data)
+    return data
 
 
-def _expect_str(data: t.Mapping[str, object], key: str) -> str:
+def _expect_str(data: JsonObject, key: str) -> str:
     value = data[key]
     if not isinstance(value, str):
         msg = f"{key} must be a string"
@@ -445,7 +456,7 @@ def _expect_str(data: t.Mapping[str, object], key: str) -> str:
     return value
 
 
-def _expect_int(data: t.Mapping[str, object], key: str) -> int:
+def _expect_int(data: JsonObject, key: str) -> int:
     value = data[key]
     if not isinstance(value, int):
         msg = f"{key} must be an integer"
