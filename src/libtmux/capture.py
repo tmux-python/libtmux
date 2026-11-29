@@ -32,10 +32,27 @@ import logging
 import typing as t
 
 from libtmux import exc
+from libtmux._internal.log_context import object_extra
 from libtmux.common import raise_if_stderr
 
 if t.TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from libtmux.pane import Pane
+
+    _JsonScalar: t.TypeAlias = str | int | float | bool | None
+    _JsonValue: t.TypeAlias = _JsonScalar | list["_JsonValue"] | dict[str, "_JsonValue"]
+
+    class _CursorPayload(t.TypedDict):
+        version: int
+        pane_id: str
+        pane_pid: str
+        history_size: int
+        pane_height: int
+        anchor_abs: int
+        anchor_hash: str | None
+        below_hashes: list[str]
+
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +149,7 @@ class CaptureCursor:
         >>> str(pane.capture_since().cursor).startswith('capture-since-v1:')
         True
         """
-        payload: dict[str, t.Any] = {
+        payload: _CursorPayload = {
             "version": _CURSOR_VERSION,
             "pane_id": self.pane_id,
             "pane_pid": self.pane_pid,
@@ -181,7 +198,7 @@ unsupported cursor format
         padding = "=" * (-len(encoded) % 4)
         try:
             raw = base64.urlsafe_b64decode(f"{encoded}{padding}")
-            payload: t.Any = json.loads(raw)
+            payload = t.cast("_JsonValue", json.loads(raw))
         except (binascii.Error, json.JSONDecodeError, UnicodeDecodeError) as err:
             msg = "invalid capture_since cursor: could not decode payload"
             raise exc.InvalidCaptureCursor(msg) from err
@@ -194,11 +211,14 @@ unsupported cursor format
         anchor_hash = payload.get("anchor_hash")
         if anchor_hash is not None and not isinstance(anchor_hash, str):
             _raise_invalid_cursor("missing or invalid anchor_hash")
-        below_hashes = payload.get("below_hashes")
-        if not isinstance(below_hashes, list) or not all(
-            isinstance(item, str) for item in below_hashes
-        ):
+        raw_below = payload.get("below_hashes")
+        if not isinstance(raw_below, list):
             _raise_invalid_cursor("missing or invalid below_hashes")
+        below_hashes: list[str] = []
+        for item in raw_below:
+            if not isinstance(item, str):
+                _raise_invalid_cursor("missing or invalid below_hashes")
+            below_hashes.append(item)
 
         return cls(
             pane_id=_cursor_str(payload, "pane_id"),
@@ -275,7 +295,7 @@ unsupported cursor version
     raise exc.InvalidCaptureCursor(msg)
 
 
-def _cursor_str(payload: t.Mapping[str, t.Any], key: str) -> str:
+def _cursor_str(payload: Mapping[str, _JsonValue], key: str) -> str:
     """Read a required non-empty string from a cursor payload.
 
     Examples
@@ -294,7 +314,7 @@ missing or invalid pane_id
     return value
 
 
-def _cursor_int(payload: t.Mapping[str, t.Any], key: str) -> int:
+def _cursor_int(payload: Mapping[str, _JsonValue], key: str) -> int:
     """Read a required non-negative integer from a cursor payload.
 
     Rejects :class:`bool`, which is an :class:`int` subclass and would
@@ -889,11 +909,15 @@ def _read_stable_visible(
                 lines_missed=False,
             )
 
-    logger.debug(
-        "pane never settled across %s reads; reporting a missed capture",
-        _STABLE_READ_ATTEMPTS,
-        extra={"tmux_pane": pane.pane_id, "tmux_stdout_len": len(lines)},
-    )
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            "pane never settled across %s reads; reporting a missed capture",
+            _STABLE_READ_ATTEMPTS,
+            extra={
+                **object_extra("capture-pane", pane=pane.pane_id),
+                "tmux_stdout_len": len(lines),
+            },
+        )
     return _PaneRead(
         state=before,
         cursor_rows=cursor_rows,
