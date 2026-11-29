@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import typing as t
-
 import pytest
 
 import libtmux.common
 
-HELPERS: list[tuple[str, tuple[t.Any, ...]]] = [
+HELPERS: list[tuple[str, tuple[str, ...]]] = [
     ("get_version", ()),
     ("get_version_str", ()),
     ("has_version", ("3.3a",)),
@@ -25,7 +23,7 @@ HELPERS: list[tuple[str, tuple[t.Any, ...]]] = [
     HELPERS,
     ids=[name for name, _ in HELPERS],
 )
-def test_helper_warns_and_names_replacement(name: str, args: tuple[t.Any, ...]) -> None:
+def test_helper_warns_and_names_replacement(name: str, args: tuple[str, ...]) -> None:
     """Each helper warns about the client executable and names the support API."""
     helper = getattr(libtmux.common, name)
     with pytest.warns(DeprecationWarning, match="client executable") as record:

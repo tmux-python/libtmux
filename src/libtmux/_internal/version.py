@@ -22,6 +22,8 @@ from libtmux._internal.support import versions
 if t.TYPE_CHECKING:
     from collections.abc import Callable
 
+    from libtmux.common import tmux_cmd
+
 #: Minimum version of tmux required to run libtmux
 TMUX_MIN_VERSION = versions.MINIMUM
 
@@ -31,7 +33,7 @@ TMUX_MAX_VERSION = "3.7"
 _COMPARE_HINT = 'is_at_least(server_version(server), "3.4")'
 
 
-def _tmux_cmd(*args: str, tmux_bin: str | None = None) -> t.Any:
+def _tmux_cmd(*args: str, tmux_bin: str | None = None) -> tmux_cmd:
     """Run ``tmux`` through ``libtmux.common.tmux_cmd``, looked up at call time."""
     from libtmux import common
 
@@ -124,6 +126,10 @@ _R = t.TypeVar("_R")
 _R_co = t.TypeVar("_R_co", covariant=True)
 
 
+class _CacheClearable(t.Protocol):
+    def cache_clear(self) -> None: ...
+
+
 class _CachedHelper(t.Protocol[_R_co]):
     """A public helper that still offers the old ``cache_clear()`` hook."""
 
@@ -133,12 +139,12 @@ class _CachedHelper(t.Protocol[_R_co]):
 
 
 def _clears(
-    cached: t.Any,
+    cached: _CacheClearable,
 ) -> Callable[[Callable[[str | None], _R]], _CachedHelper[_R]]:
     """Expose *cached*'s ``cache_clear`` on the public helper it backs."""
 
     def decorate(func: Callable[[str | None], _R]) -> _CachedHelper[_R]:
-        func.cache_clear = cached.cache_clear  # type: ignore[attr-defined]
+        func.__dict__["cache_clear"] = cached.cache_clear
         return t.cast("_CachedHelper[_R]", func)
 
     return decorate
@@ -148,7 +154,7 @@ def _clears(
 def get_version_str(tmux_bin: str | None = None) -> str:
     """Return the tmux executable's version string, preserving letter suffixes.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable. Use
         ``libtmux._internal.support.server_version(server)``.
 
@@ -180,7 +186,7 @@ def get_version_str(tmux_bin: str | None = None) -> str:
 def get_version(tmux_bin: str | None = None) -> LooseVersion:
     """Return the tmux executable's version.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable. Use
         ``libtmux._internal.support.server_version(server)``.
 
@@ -219,7 +225,7 @@ def get_version(tmux_bin: str | None = None) -> LooseVersion:
 def has_version(version: str, tmux_bin: str | None = None) -> bool:
     """Return True if the tmux executable is exactly *version*.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable, not the daemon.
 
     Parameters
@@ -245,7 +251,7 @@ def has_version(version: str, tmux_bin: str | None = None) -> bool:
 def has_gt_version(min_version: str, tmux_bin: str | None = None) -> bool:
     """Return True if the tmux executable is newer than *min_version*.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable, not the daemon.
 
     Parameters
@@ -271,7 +277,7 @@ def has_gt_version(min_version: str, tmux_bin: str | None = None) -> bool:
 def has_gte_version(min_version: str, tmux_bin: str | None = None) -> bool:
     """Return True if the tmux executable is at least *min_version*.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable. Use
         ``is_at_least(server_version(server), min_version)`` from
         ``libtmux._internal.support``.
@@ -299,7 +305,7 @@ def has_gte_version(min_version: str, tmux_bin: str | None = None) -> bool:
 def has_lte_version(max_version: str, tmux_bin: str | None = None) -> bool:
     """Return True if the tmux executable is at most *max_version*.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable, not the daemon.
 
     Parameters
@@ -325,7 +331,7 @@ def has_lte_version(max_version: str, tmux_bin: str | None = None) -> bool:
 def has_lt_version(max_version: str, tmux_bin: str | None = None) -> bool:
     """Return True if the tmux executable is older than *max_version*.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable, not the daemon. Use
         ``not is_at_least(server_version(server), max_version)`` from
         ``libtmux._internal.support``.
@@ -353,7 +359,7 @@ def has_lt_version(max_version: str, tmux_bin: str | None = None) -> bool:
 def has_minimum_version(raises: bool = True, tmux_bin: str | None = None) -> bool:
     """Return True if the executable meets the complete release minimum.
 
-    .. deprecated:: 0.63.0
+    .. deprecated:: 0.71.0
         Reads the client executable. Commands check their connected daemon's
         version on their own; use
         ``require_version(server_version(server))`` from

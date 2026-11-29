@@ -569,31 +569,43 @@ class tmux_cmd:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
 
-        deadline = (
-            None if validated_timeout is None else time.monotonic() + validated_timeout
+        active = versions.active_deadline()
+        inherited_deadline = (
+            active.deadline
+            if active is not None
+            and validated_timeout is not None
+            and active.timeout == validated_timeout
+            else None
         )
-        cached = _version_cache is not None and bool(_version_cache)
-        dispatched, marker = versions.prepare(cmd, cache=_version_cache)
-
-        log_extra = command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
-        if log_extra is not None:
-            logger.debug("tmux command dispatched", extra=log_extra)
-
-        stdout, stderr, returncode = self._dispatch(
-            dispatched,
-            deadline=deadline,
-            validated_timeout=validated_timeout,
-        )
-        if cached and versions.daemon_gone(stderr):
-            # The cached daemon vanished; nothing ran, so check its version again.
-            assert _version_cache is not None
-            _version_cache.clear()
+        with versions.deadline_scope(
+            cmd,
+            validated_timeout,
+            deadline=inherited_deadline,
+        ) as deadline:
+            cached = _version_cache is not None and bool(_version_cache)
             dispatched, marker = versions.prepare(cmd, cache=_version_cache)
+
+            log_extra = (
+                command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
+            )
+            if log_extra is not None:
+                logger.debug("tmux command dispatched", extra=log_extra)
+
             stdout, stderr, returncode = self._dispatch(
                 dispatched,
                 deadline=deadline,
                 validated_timeout=validated_timeout,
             )
+            if cached and versions.daemon_gone(stderr):
+                # The cached daemon vanished; nothing ran, so check its version again.
+                assert _version_cache is not None
+                _version_cache.clear()
+                dispatched, marker = versions.prepare(cmd, cache=_version_cache)
+                stdout, stderr, returncode = self._dispatch(
+                    dispatched,
+                    deadline=deadline,
+                    validated_timeout=validated_timeout,
+                )
 
         versions.check_result(stderr, marker, cache=_version_cache)
         self.returncode = returncode
@@ -665,7 +677,6 @@ class tmux_cmd:
                     self.process.wait()
                     assert validated_timeout is not None
                     raise exc.TmuxCommandTimeout(self.cmd, validated_timeout) from None
-            return stdout, stderr, self.process.returncode
         except BaseException as error:
             try:
                 if not isinstance(error, exc.TmuxCommandTimeout):
@@ -682,6 +693,10 @@ class tmux_cmd:
                     if stream is not None:
                         stream.close()
             raise
+        else:
+            returncode = self.process.returncode
+            assert returncode is None or isinstance(returncode, int)
+            return stdout, stderr, returncode
 
 
 def session_check_name(session_name: str | None) -> None:

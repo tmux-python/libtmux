@@ -13,6 +13,7 @@ import typing as t
 import pytest
 
 import libtmux
+import libtmux.common
 from libtmux import exc
 from libtmux._compat import LooseVersion
 from libtmux._internal import version as legacy_version
@@ -27,6 +28,9 @@ from libtmux.common import (
     has_minimum_version,
     has_version,
 )
+
+if t.TYPE_CHECKING:
+    from libtmux.common import CmdArg
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -50,7 +54,7 @@ def test_get_version_is_memoized_for_same_tmux_bin(
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -76,9 +80,13 @@ def test_get_version_cache_keyed_by_tmux_bin(
             self.stdout = [line]
             self.stderr: list[str] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(
+        *args: CmdArg,
+        tmux_bin: str | None = None,
+    ) -> _MockProc:
         call_count["n"] += 1
-        return _MockProc(versions[kwargs["tmux_bin"]])
+        assert tmux_bin is not None
+        return _MockProc(versions[tmux_bin])
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", _mock_tmux_cmd)
     get_version.cache_clear()
@@ -102,7 +110,7 @@ def test_get_version_cache_clear_invalidates(
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -137,7 +145,7 @@ def test_get_version_binary_swap_requires_explicit_cache_clear(
             self.stdout = [line]
             self.stderr: list[str] = []
 
-    def _mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> _MockProc:
+    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
         proc = _MockProc(versions[call_count["n"]])
         call_count["n"] += 1
         return proc
@@ -379,7 +387,7 @@ def test_version_parsing(
         stdout = mock_stdout
         stderr = mock_stderr
 
-    def mock_tmux_cmd(*args: t.Any, **kwargs: t.Any) -> MockTmuxOutput:
+    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> MockTmuxOutput:
         return MockTmuxOutput()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)

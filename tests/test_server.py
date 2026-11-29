@@ -2546,7 +2546,8 @@ def test_wait_for_deadline_reaps_only_its_client(
             encoding=encoding,
             errors=errors,
         )
-        processes.append(process)
+        if command[-3:-1] != ["run-shell", "-C"]:
+            processes.append(process)
         return process
 
     monkeypatch.setattr(subprocess, "Popen", record)

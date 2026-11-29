@@ -45,16 +45,20 @@ the releases each feature needs.
 executable, which can be a different release from the server a
 {class}`~libtmux.Server` talks to. They keep working.
 
+Before:
+
 ```python
-# Before
 from libtmux.common import has_gte_version
 
 has_gte_version("3.4")
+```
 
-# After
-from libtmux._internal.support import is_at_least, server_version
+After:
 
-is_at_least(server_version(server), "3.4")
+```python
+>>> from libtmux._internal.support import MINIMUM, is_at_least, server_version
+>>> is_at_least(server_version(server), MINIMUM)
+True
 ```
 
 The replacement lives in the private `libtmux._internal.support` module for
@@ -68,18 +72,11 @@ Commands now pick their optional flags from the tmux server's release, not
 the `tmux` executable's, so a newer executable talking to an older server no
 longer sends flags that server rejects.
 
-#### Hooks from tmux 3.8 are read (#779)
+#### Unknown hooks from newer tmux releases are skipped (#779)
 
-{meth}`~libtmux.hooks.HooksMixin.show_hook` knows the hooks tmux 3.8 adds, and
-a hook a newer tmux adds no longer stops the hook table from being read.
-
-### Documentation
-
-#### Completion example waits for real output (#779)
-
-The command-completion example in {doc}`topics/automation_patterns` runs a
-real command and waits for its exact output line, so it no longer matches the
-echoed input or misses output that arrives late.
+{meth}`~libtmux.hooks.HooksMixin.show_hook` and
+{meth}`~libtmux._internal.constants.Hooks.from_stdout` skip hook names from
+newer tmux releases instead of failing to parse the hook table.
 
 ## libtmux 0.70.0 (2026-11-28)
 
