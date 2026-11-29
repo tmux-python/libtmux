@@ -23,7 +23,7 @@ def _archive(minute: int) -> WorkspaceArchive:
             4,
             12,
             minute,
-            tzinfo=datetime.timezone.utc,
+            tzinfo=datetime.UTC,
         ),
         sessions=(),
     )

@@ -60,6 +60,62 @@ DEFAULT_SHELL_COMMANDS = frozenset({"bash", "dash", "fish", "ksh", "sh", "zsh"})
 RestorePolicy: t.TypeAlias = t.Literal["error", "replace", "reuse"]
 """How restore handles sessions that already exist."""
 
+JsonPrimitive: t.TypeAlias = str | int | float | bool | None
+"""Scalar JSON value."""
+
+JsonValue: t.TypeAlias = JsonPrimitive | list["JsonValue"] | dict[str, "JsonValue"]
+"""Recursive JSON value."""
+
+JsonObject: t.TypeAlias = t.Mapping[str, JsonValue]
+"""JSON object mapping."""
+
+
+class ArchivedPaneDict(t.TypedDict):
+    """Serialized JSON dictionary for :class:`PaneArchive`."""
+
+    active: bool
+    contents: list[str]
+    current_command: str
+    current_path: str
+    full_command: str
+    history_size: int
+    index: int
+    title: str
+
+
+class ArchivedWindowDict(t.TypedDict):
+    """Serialized JSON dictionary for :class:`WindowArchive`."""
+
+    active: bool
+    automatic_rename: bool | None
+    flags: str
+    index: int
+    layout: str
+    name: str
+    panes: list[ArchivedPaneDict]
+
+
+class ArchivedSessionDict(t.TypedDict):
+    """Serialized JSON dictionary for :class:`SessionArchive`."""
+
+    active_window_index: int | None
+    alternate_window_index: int | None
+    group_name: str | None
+    name: str
+    windows: list[ArchivedWindowDict]
+
+
+class WorkspaceArchiveDict(t.TypedDict):
+    """Serialized JSON dictionary for :class:`WorkspaceArchive`."""
+
+    active_session_name: str | None
+    alternate_session_name: str | None
+    capabilities: list[str]
+    format_version: str
+    saved_at: str
+    sessions: list[ArchivedSessionDict]
+
+
 _FIELD_SEPARATOR = FORMAT_SEPARATOR
 _PANE_FIELDS = (
     "#{session_name}",
@@ -1089,13 +1145,13 @@ def _split_tmux_row(row: str) -> list[str]:
 
 def _coerce_saved_at(value: datetime.datetime | None) -> datetime.datetime:
     if value is None:
-        return datetime.datetime.now(datetime.timezone.utc)
+        return datetime.datetime.now(datetime.UTC)
     if value.tzinfo is None:
-        return value.replace(tzinfo=datetime.timezone.utc)
-    return value.astimezone(datetime.timezone.utc)
+        return value.replace(tzinfo=datetime.UTC)
+    return value.astimezone(datetime.UTC)
 
 
-def _archive_to_dict(archive: WorkspaceArchive) -> dict[str, object]:
+def _archive_to_dict(archive: WorkspaceArchive) -> WorkspaceArchiveDict:
     return {
         "active_session_name": archive.active_session_name,
         "alternate_session_name": archive.alternate_session_name,
@@ -1138,7 +1194,7 @@ def _archive_to_dict(archive: WorkspaceArchive) -> dict[str, object]:
     }
 
 
-def _archive_from_dict(data: object) -> WorkspaceArchive:
+def _archive_from_dict(data: JsonValue) -> WorkspaceArchive:
     archive_data = _expect_mapping(data, "archive")
     format_version = _expect_str(archive_data, "format_version")
     if format_version != FORMAT_VERSION:
@@ -1162,7 +1218,7 @@ def _archive_from_dict(data: object) -> WorkspaceArchive:
     )
 
 
-def _session_from_dict(data: object) -> SessionArchive:
+def _session_from_dict(data: JsonValue) -> SessionArchive:
     session_data = _expect_mapping(data, "session")
     return SessionArchive(
         active_window_index=_optional_int(session_data, "active_window_index"),
@@ -1176,7 +1232,7 @@ def _session_from_dict(data: object) -> SessionArchive:
     )
 
 
-def _window_from_dict(data: object) -> WindowArchive:
+def _window_from_dict(data: JsonValue) -> WindowArchive:
     window_data = _expect_mapping(data, "window")
     return WindowArchive(
         active=_expect_bool(window_data, "active"),
@@ -1191,7 +1247,7 @@ def _window_from_dict(data: object) -> WindowArchive:
     )
 
 
-def _pane_from_dict(data: object) -> PaneArchive:
+def _pane_from_dict(data: JsonValue) -> PaneArchive:
     pane_data = _expect_mapping(data, "pane")
     return PaneArchive(
         active=_expect_bool(pane_data, "active"),
@@ -1205,14 +1261,14 @@ def _pane_from_dict(data: object) -> PaneArchive:
     )
 
 
-def _expect_mapping(data: object, name: str) -> t.Mapping[str, object]:
+def _expect_mapping(data: JsonValue, name: str) -> dict[str, JsonValue]:
     if not isinstance(data, dict):
         msg = f"{name} must be an object"
         raise TypeError(msg)
-    return t.cast("t.Mapping[str, object]", data)
+    return data
 
 
-def _expect_list(data: t.Mapping[str, object], key: str) -> list[object]:
+def _expect_list(data: JsonObject, key: str) -> list[JsonValue]:
     value = data[key]
     if not isinstance(value, list):
         msg = f"{key} must be a list"
@@ -1221,7 +1277,7 @@ def _expect_list(data: t.Mapping[str, object], key: str) -> list[object]:
 
 
 def _optional_str_tuple(
-    data: t.Mapping[str, object],
+    data: JsonObject,
     key: str,
     *,
     default: tuple[str, ...],
@@ -1229,13 +1285,19 @@ def _optional_str_tuple(
     value = data.get(key)
     if value is None:
         return default
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+    if not isinstance(value, list):
         msg = f"{key} must be a list of strings"
         raise TypeError(msg)
-    return tuple(value)
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            msg = f"{key} must be a list of strings"
+            raise TypeError(msg)
+        items.append(item)
+    return tuple(items)
 
 
-def _optional_str(data: t.Mapping[str, object], key: str) -> str | None:
+def _optional_str(data: JsonObject, key: str) -> str | None:
     value = data.get(key)
     if value is None:
         return None
@@ -1245,7 +1307,7 @@ def _optional_str(data: t.Mapping[str, object], key: str) -> str | None:
     return value
 
 
-def _optional_int(data: t.Mapping[str, object], key: str) -> int | None:
+def _optional_int(data: JsonObject, key: str) -> int | None:
     value = data.get(key)
     if value is None:
         return None
@@ -1255,7 +1317,7 @@ def _optional_int(data: t.Mapping[str, object], key: str) -> int | None:
     return value
 
 
-def _optional_bool(data: t.Mapping[str, object], key: str) -> bool | None:
+def _optional_bool(data: JsonObject, key: str) -> bool | None:
     value = data.get(key)
     if value is None:
         return None
@@ -1265,7 +1327,7 @@ def _optional_bool(data: t.Mapping[str, object], key: str) -> bool | None:
     return value
 
 
-def _expect_str(data: t.Mapping[str, object], key: str) -> str:
+def _expect_str(data: JsonObject, key: str) -> str:
     value = data[key]
     if not isinstance(value, str):
         msg = f"{key} must be a string"
@@ -1273,7 +1335,7 @@ def _expect_str(data: t.Mapping[str, object], key: str) -> str:
     return value
 
 
-def _expect_int(data: t.Mapping[str, object], key: str) -> int:
+def _expect_int(data: JsonObject, key: str) -> int:
     value = data[key]
     if not isinstance(value, int):
         msg = f"{key} must be an integer"
@@ -1281,7 +1343,7 @@ def _expect_int(data: t.Mapping[str, object], key: str) -> int:
     return value
 
 
-def _expect_bool(data: t.Mapping[str, object], key: str) -> bool:
+def _expect_bool(data: JsonObject, key: str) -> bool:
     value = data[key]
     if not isinstance(value, bool):
         msg = f"{key} must be a boolean"

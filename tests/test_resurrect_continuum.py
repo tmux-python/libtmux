@@ -24,7 +24,13 @@ from libtmux.resurrect.continuum import (
 )
 
 if t.TYPE_CHECKING:
+    from typing import TypeAlias
+
+    from libtmux.common import CmdArg
     from libtmux.server import Server
+
+    CallKwarg: TypeAlias = CmdArg | bool | None
+    RecordedCall: TypeAlias = tuple[str, tuple[CmdArg, ...], dict[str, CallKwarg]]
 
 
 class _Cmd:
@@ -42,7 +48,7 @@ class _FakeServer:
     def __init__(
         self,
         *,
-        sessions: list[object] | None = None,
+        sessions: list[str] | None = None,
         socket_name: str | None = None,
         socket_path: pathlib.Path | None = None,
     ) -> None:
@@ -64,9 +70,9 @@ class _FakeServer:
                 ],
             ),
         ]
-        self.calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+        self.calls: list[RecordedCall] = []
 
-    def cmd(self, cmd: str, *args: object, **kwargs: object) -> _Cmd:
+    def cmd(self, cmd: str, *args: CmdArg, **kwargs: CallKwarg) -> _Cmd:
         """Record tmux commands."""
         self.calls.append((cmd, args, kwargs))
         return _Cmd(self.stdout if cmd == "list-panes" else [])
@@ -84,7 +90,7 @@ def test_should_autosave_after_interval_elapsed() -> None:
         7,
         4,
         12,
-        tzinfo=datetime.timezone.utc,
+        tzinfo=datetime.UTC,
     )
     now = last_saved_at + DEFAULT_AUTOSAVE_INTERVAL
 
@@ -102,7 +108,7 @@ def test_next_autosave_at_adds_interval() -> None:
         7,
         4,
         12,
-        tzinfo=datetime.timezone.utc,
+        tzinfo=datetime.UTC,
     )
 
     assert next_autosave_at(last_saved_at) == (
@@ -120,7 +126,7 @@ def test_read_write_autosave_state_round_trips(tmp_path: pathlib.Path) -> None:
             7,
             4,
             12,
-            tzinfo=datetime.timezone.utc,
+            tzinfo=datetime.UTC,
         ),
         last_archive_path=tmp_path / "archive.json",
         save_count=2,
@@ -166,7 +172,7 @@ def test_default_autosave_paths_hash_socket_paths(tmp_path: pathlib.Path) -> Non
 
 def test_autosave_once_skips_until_interval_elapses(tmp_path: pathlib.Path) -> None:
     """autosave_once() skips before the configured interval has elapsed."""
-    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     state_path = tmp_path / "state.json"
     archive_path = tmp_path / "archive.json"
     write_autosave_state(
@@ -194,7 +200,7 @@ def test_autosave_once_skips_until_interval_elapses(tmp_path: pathlib.Path) -> N
 
 def test_autosave_once_writes_archive_and_state(tmp_path: pathlib.Path) -> None:
     """autosave_once() captures an archive and advances state when due."""
-    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     state_path = tmp_path / "state.json"
     archive_path = tmp_path / "archive.json"
     server = _FakeServer()
@@ -221,7 +227,7 @@ def test_should_restore_on_startup_allows_fresh_opt_in_restore(
     tmp_path: pathlib.Path,
 ) -> None:
     """should_restore_on_startup() allows fresh, explicit startup restore."""
-    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
 
     decision = should_restore_on_startup(
         enabled=True,
@@ -239,7 +245,7 @@ def test_should_restore_on_startup_reports_specific_vetoes(
     tmp_path: pathlib.Path,
 ) -> None:
     """should_restore_on_startup() reports why restore is skipped."""
-    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     halt_file = tmp_path / "halt"
     halt_file.write_text("", encoding="utf-8")
 
@@ -304,7 +310,7 @@ def test_startup_restore_once_restores_when_allowed(
     tmp_path: pathlib.Path,
 ) -> None:
     """startup_restore_once() restores only after startup guards pass."""
-    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.timezone.utc)
+    now = datetime.datetime(2026, 7, 4, 12, tzinfo=datetime.UTC)
     archive_path = tmp_path / "workspace.json"
     write_archive(WorkspaceArchive(saved_at=now, sessions=()), archive_path)
 
@@ -329,7 +335,7 @@ def test_startup_restore_once_skips_when_guard_vetoes(
 ) -> None:
     """startup_restore_once() returns the guard reason without reading archive."""
     result = startup_restore_once(
-        t.cast("Server", _FakeServer(sessions=[object()])),
+        t.cast("Server", _FakeServer(sessions=["existing"])),
         tmp_path / "missing.json",
         enabled=True,
     )
