@@ -13,13 +13,15 @@ import pytest
 
 import libtmux.lifecycle as lifecycle_module
 from libtmux import Server
-from libtmux.lifecycle import CreationCleanupError, UnknownCreation
+from libtmux._compat import _UNSET, _UnsetType
+from libtmux.lifecycle import CreationCleanupError, OwnedIdentity, UnknownCreation
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
     from collections.abc import Generator
 
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg, CmdMixin, tmux_cmd
+    from libtmux.lifecycle import Owned
 
 
 @pytest.fixture(
@@ -31,7 +33,7 @@ def locale_server(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
     clear_env: None,
-    record_property: t.Callable[[str, object], None],
+    record_property: t.Callable[[str, str | int | float | bool | None], None],
 ) -> Generator[Server, None, None]:
     """Set locale after clear_env and check each selected endpoint's client launch."""
     lang, lc_all = request.param
@@ -46,15 +48,43 @@ def locale_server(
     launches: list[dict[str, str]] = []
     launch = subprocess.Popen
 
-    def checked_launch(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
+    def checked_launch(
+        command: list[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        env: t.Mapping[str, str] | None = None,
+    ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
         if any(
             argument in (str(server.socket_path), f"-S{server.socket_path}")
-            for argument in args[0]
+            for argument in command
         ):
-            actual = {key: kwargs["env"].get(key) for key in expected}
+            assert env is not None
+            actual = {key: env.get(key, "") for key in expected}
             assert actual == expected
             launches.append(actual)
-        return launch(*args, **kwargs)
+        if text:
+            return launch(
+                command,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                text=True,
+                encoding=encoding,
+                errors=errors,
+                env=env,
+            )
+        return launch(
+            command,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+        )
 
     monkeypatch.setattr(subprocess, "Popen", checked_launch)
     try:
@@ -152,10 +182,12 @@ def test_server_receipt_retains_both_failures_in_effective_locale(
     primary = KeyboardInterrupt() if interrupt else ValueError("acceptance failed")
     cleanup = PermissionError("rollback failed")
 
-    def reject(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def reject(
+        _client: Server, _identity: OwnedIdentity, _timeout: float
+    ) -> t.NoReturn:
         raise primary
 
-    def refuse(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def refuse(_owner: Owned[CmdMixin | None], _deadline: float) -> t.NoReturn:
         raise cleanup
 
     with monkeypatch.context() as patch:
@@ -200,7 +232,7 @@ def test_child_receipt_retains_payload_and_rollback_in_effective_locale(
     cleanup = PermissionError("rollback failed")
     created_id = None
 
-    def refuse(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def refuse(_owner: Owned[CmdMixin | None], _deadline: float) -> t.NoReturn:
         raise cleanup
 
     with monkeypatch.context() as patch:
@@ -234,8 +266,14 @@ def test_missing_startup_receipt_stays_unknown_in_effective_locale(
     """An unreadable receipt cannot justify inventing ownership or destroying tmux."""
     original = Server.cmd
 
-    def lose(client: Server, command: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        result = original(client, command, *args, **kwargs)
+    def lose(
+        client: Server,
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = original(client, command, *args, target=target, timeout=timeout)
         if command == "start-server":
             result.stdout = []
         return result

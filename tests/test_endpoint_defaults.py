@@ -10,11 +10,12 @@ import typing as t
 import pytest
 
 from libtmux import Server, exc
+from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux.pytest_plugin import _reap_test_server
 
 if t.TYPE_CHECKING:
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg, tmux_cmd
 
 
 def endpoint_environment(**overrides: str) -> dict[str, str]:
@@ -163,7 +164,16 @@ def test_missing_named_root_never_falls_back(
     if remove_after_capture:
         root.rmdir()
 
-    def forbidden_launch(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def forbidden_launch(
+        _command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        env: t.Mapping[str, str] | None = None,
+    ) -> t.NoReturn:
         pytest.fail("missing root reached a subprocess launch")
 
     monkeypatch.setattr(subprocess, "Popen", forbidden_launch)
@@ -240,13 +250,41 @@ def test_commands_do_not_mutate_host_environment(
     actual_popen = subprocess.Popen
     launches: list[dict[str, str]] = []
 
-    def observed_popen(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
+    def observed_popen(
+        command: list[str],
+        *,
+        stdin: int | None = None,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        env: t.Mapping[str, str] | None = None,
+    ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
         assert dict(os.environ) == before
-        child = dict(kwargs["env"])
+        assert env is not None
+        child = dict(env)
         assert "TMUX" not in child
         assert "TMUX_PANE" not in child
         launches.append(child)
-        return actual_popen(*args, **kwargs)
+        if text:
+            return actual_popen(
+                command,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+                text=True,
+                encoding=encoding,
+                errors=errors,
+                env=env,
+            )
+        return actual_popen(
+            command,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            env=env,
+        )
 
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "Popen", observed_popen)
@@ -288,12 +326,17 @@ def test_scope_preserves_body_and_cleanup_failure(
 
     command = server.cmd
 
-    def failed_cleanup(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def failed_cleanup(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if cmd == "if-shell" and any(
             str(arg).startswith("kill-session ") for arg in args
         ):
             raise cleanup_error
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         assert session._creation_receipt is not None
@@ -350,7 +393,16 @@ def test_reaper_exposes_cleanup_failure(
     """Expose a failed cleanup instead of suppressing or unlinking its socket."""
     server = Server(socket_path=tmp_path / "libtmux_test_denied")
 
-    def fail(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def fail(
+        _command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool | None = None,
+        encoding: str | None = None,
+        errors: str | None = None,
+        env: t.Mapping[str, str] | None = None,
+    ) -> t.NoReturn:
         message = "cleanup denied"
         raise PermissionError(message)
 

@@ -84,9 +84,12 @@ class HooksMixin(CmdMixin):
     @property
     def _tmux_bin(self) -> str | None:
         """Resolve tmux_bin from self (Server) or self.server (Session/Window/Pane)."""
-        return getattr(self, "tmux_bin", None) or getattr(
-            getattr(self, "server", None), "tmux_bin", None
-        )
+        direct = getattr(self, "tmux_bin", None)
+        if isinstance(direct, str):
+            return direct
+        server = getattr(self, "server", None)
+        nested = getattr(server, "tmux_bin", None)
+        return nested if isinstance(nested, str) else None
 
     def run_hook(
         self,

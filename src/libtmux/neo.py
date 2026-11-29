@@ -1201,6 +1201,7 @@ def fetch_objs(
         for record in _split_records(proc.stdout, len(_fields))
     ]
 
+
 def _is_target_not_found_error(stderr_text: str) -> bool:
     """Return True if tmux failed because the ``-t`` target does not exist.
 

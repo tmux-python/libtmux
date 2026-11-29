@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import pathlib
-import subprocess
 import sys
 import time
 import typing as t
@@ -14,12 +13,18 @@ import pytest
 import libtmux.lifecycle as lifecycle_module
 import libtmux.server as server_module
 from libtmux import Pane, Server, Session, Window, exc
-from libtmux.lifecycle import CreationCleanupError, UnknownCreation
-from libtmux.neo import parse_output
+from libtmux._compat import _UNSET, _UnsetType
+from libtmux.lifecycle import (
+    CreationCleanupError,
+    ObjectKind,
+    UnknownCreation,
+    _CreationReceipt,
+)
+from libtmux.neo import OutputRaw, parse_output
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
-    from libtmux.common import tmux_cmd
+    from libtmux.common import CmdArg, tmux_cmd
 
 
 def _create(server: Server, kind: str) -> Session | Window | Pane:
@@ -57,16 +62,26 @@ def test_known_creation_rolls_back_failed_materialization(
     server.new_session(session_name="keeper")
     before = _ids(server, kind)
 
-    def fail_readback(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def fail_session(
+        _output: str,
+        _list_cmd: str = "list-panes",
+        _tmux_version: str = "3.3a",
+    ) -> t.NoReturn:
+        raise failure
+
+    def fail_window(server: Server, window_id: str) -> t.NoReturn:
+        raise failure
+
+    def fail_pane(server: Server, pane_id: str) -> t.NoReturn:
         raise failure
 
     with monkeypatch.context() as patch:
         if kind == "session":
-            patch.setattr(server_module, "parse_output", fail_readback)
+            patch.setattr(server_module, "parse_output", fail_session)
         elif kind == "window":
-            patch.setattr(Window, "from_window_id", fail_readback)
+            patch.setattr(Window, "from_window_id", staticmethod(fail_window))
         else:
-            patch.setattr(Pane, "from_pane_id", fail_readback)
+            patch.setattr(Pane, "from_pane_id", staticmethod(fail_pane))
         with pytest.raises(type(failure)) as caught:
             _create(server, kind)
     assert caught.value is failure
@@ -124,13 +139,17 @@ def test_interrupted_client_retains_completed_creation_receipt(
     client = Server(socket_path=server.socket_path, tmux_bin=wrapper)
     command = client.cmd
 
-    def short_deadline(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        if any(operation + " " in str(arg) for arg in args):
-            kwargs["timeout"] = 1.0
-        return command(cmd, *args, **kwargs)
+    def short_deadline(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        effective = 1.0 if any(operation + " " in str(arg) for arg in args) else timeout
+        return command(cmd, *args, target=target, timeout=effective)
 
     monkeypatch.setattr(client, "cmd", short_deadline)
-    failure = KeyboardInterrupt if interrupt else subprocess.TimeoutExpired
+    failure = KeyboardInterrupt if interrupt else exc.TmuxCommandTimeout
     started = time.monotonic()
     try:
         with pytest.raises(failure):
@@ -164,22 +183,37 @@ def test_failed_acquisition_rollback_exposes_retry_owner(
     failure = KeyboardInterrupt()
     cleanup_error = PermissionError("rollback denied")
 
-    def fail_readback(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def fail_session(
+        _output: str,
+        _list_cmd: str = "list-panes",
+        _tmux_version: str = "3.3a",
+    ) -> t.NoReturn:
         raise failure
 
-    def deny_cleanup(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def fail_window(server: Server, window_id: str) -> t.NoReturn:
+        raise failure
+
+    def fail_pane(server: Server, pane_id: str) -> t.NoReturn:
+        raise failure
+
+    def deny_cleanup(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if any(str(arg).startswith(f"kill-{kind} ") for arg in args):
             raise cleanup_error
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(server, "cmd", deny_cleanup)
         if kind == "session":
-            patch.setattr(server_module, "parse_output", fail_readback)
+            patch.setattr(server_module, "parse_output", fail_session)
         elif kind == "window":
-            patch.setattr(Window, "from_window_id", fail_readback)
+            patch.setattr(Window, "from_window_id", staticmethod(fail_window))
         else:
-            patch.setattr(Pane, "from_pane_id", fail_readback)
+            patch.setattr(Pane, "from_pane_id", staticmethod(fail_pane))
         with pytest.raises(BaseExceptionGroup) as caught:
             _create(server, kind)
     assert caught.value.exceptions[0] is failure
@@ -208,8 +242,13 @@ def test_empty_successful_reply_exposes_unknown_creation(
         "pane": "split-window",
     }[kind]
 
-    def empty_reply(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        result = command(cmd, *args, **kwargs)
+    def empty_reply(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = command(cmd, *args, target=target, timeout=timeout)
         if any(operation + " " in str(arg) for arg in args):
             assert result.returncode == 0 and result.stdout
             result.stdout = []
@@ -229,32 +268,45 @@ def test_materialization_cannot_accept_a_replacement_daemon(
     """The receipt must remain authoritative across the first snapshot query."""
     server.new_session(session_name="keeper")
     owner = server.own()
-    original: t.Callable[..., t.Any]
-    if kind == "session":
-        original = parse_output
-    elif kind == "window":
-        original = Window.from_window_id
-    else:
-        original = Pane.from_pane_id
     replace = True
     replacement: list[Session | Window | Pane] = []
 
-    def replace_before_readback(*args: t.Any, **kwargs: t.Any) -> t.Any:
+    def trigger_replacement() -> None:
         nonlocal replace
         if replace:
             replace = False
             owner.close()
             server.new_session(session_name="keeper")
             replacement.append(_create(server, kind))
-        return original(*args, **kwargs)
 
     with monkeypatch.context() as patch:
         if kind == "session":
-            patch.setattr(server_module, "parse_output", replace_before_readback)
+
+            def replace_session(
+                output: str,
+                list_cmd: str = "list-panes",
+                tmux_version: str = "3.3a",
+            ) -> OutputRaw:
+                trigger_replacement()
+                return parse_output(output, list_cmd, tmux_version)
+
+            patch.setattr(server_module, "parse_output", replace_session)
         elif kind == "window":
-            patch.setattr(Window, "from_window_id", replace_before_readback)
+            from_window_id = Window.from_window_id
+
+            def replace_window(server: Server, window_id: str) -> Window:
+                trigger_replacement()
+                return from_window_id(server=server, window_id=window_id)
+
+            patch.setattr(Window, "from_window_id", staticmethod(replace_window))
         else:
-            patch.setattr(Pane, "from_pane_id", staticmethod(replace_before_readback))
+            from_pane_id = Pane.from_pane_id
+
+            def replace_pane(server: Server, pane_id: str) -> Pane:
+                trigger_replacement()
+                return from_pane_id(server=server, pane_id=pane_id)
+
+            patch.setattr(Pane, "from_pane_id", staticmethod(replace_pane))
         with pytest.raises(exc.StaleTmuxOwner):
             _create(server, kind)
     assert getattr(replacement[0], f"{kind}_id") in _ids(server, kind)
@@ -270,17 +322,22 @@ def test_interrupted_rollback_preserves_interrupt_and_retry_owner(
     interrupted = KeyboardInterrupt()
     command = server.cmd
 
-    def fail_readback(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def fail_readback(server: Server, window_id: str) -> t.NoReturn:
         raise failure
 
-    def interrupt_cleanup(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def interrupt_cleanup(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if any(str(arg).startswith("kill-window ") for arg in args):
             raise interrupted
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(server, "cmd", interrupt_cleanup)
-        patch.setattr(Window, "from_window_id", fail_readback)
+        patch.setattr(Window, "from_window_id", staticmethod(fail_readback))
         with pytest.raises(BaseExceptionGroup) as caught:
             _create(server, "window")
     assert not isinstance(caught.value, Exception)
@@ -305,11 +362,11 @@ def test_select_existing_still_recovers_a_reported_new_window(
     before = _ids(server, "window")
     failure = RuntimeError("window readback failed")
 
-    def fail_readback(*args: t.Any, **kwargs: t.Any) -> t.NoReturn:
+    def fail_readback(server: Server, window_id: str) -> t.NoReturn:
         raise failure
 
     with monkeypatch.context() as patch:
-        patch.setattr(Window, "from_window_id", fail_readback)
+        patch.setattr(Window, "from_window_id", staticmethod(fail_readback))
         with pytest.raises(RuntimeError) as caught:
             session.new_window(window_name="created", select_existing=True)
     assert caught.value is failure
@@ -327,12 +384,17 @@ def test_interruption_before_receipt_decode_recovers_observed_output(
     interrupted = KeyboardInterrupt()
     first = True
 
-    def interrupt_once(*args: t.Any, **kwargs: t.Any) -> t.Any:
+    def interrupt_once(
+        client: Server,
+        receipt_kind: ObjectKind,
+        command: str,
+        result: tmux_cmd,
+    ) -> tuple[_CreationReceipt, str]:
         nonlocal first
         if first:
             first = False
             raise interrupted
-        return decode(*args, **kwargs)
+        return decode(client, receipt_kind, command, result)
 
     with monkeypatch.context() as patch:
         patch.setattr(lifecycle_module, "_creation_receipt", interrupt_once)
@@ -357,18 +419,20 @@ def test_creation_matches_native_names_and_preserves_environment(
         ) as window,
     ):
         window.set_option("automatic-rename", False)
+        assert session.session_id is not None
         native = server.cmd(
             "new-window",
             "-d",
             "-t",
             session.session_id,
             "-n",
-            name,
+            server_module._format_arg(name),
             "-P",
             "-F",
             "#{window_name}",
         )
         assert native.returncode == 0 and native.stdout
+        assert window.window_name == name
         assert window.window_name == native.stdout[0]
         pane = window.active_pane
         assert pane is not None
@@ -411,8 +475,13 @@ def test_completed_failure_with_receipt_recovers_created_resource(
         "pane": "split-window",
     }[kind]
 
-    def failed_result(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        result = command(cmd, *args, **kwargs)
+    def failed_result(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = command(cmd, *args, target=target, timeout=timeout)
         if any(operation + " " in str(arg) for arg in args):
             assert result.returncode == 0 and result.stdout
             result.returncode = 77
@@ -439,10 +508,15 @@ def test_context_acceptance_failure_recovers_known_creation(
     command = client.cmd
     failure = PermissionError("acceptance query failed")
 
-    def denied(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
+    def denied(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
         if "display-message" in args:
             raise failure
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(client, "cmd", denied)
@@ -462,10 +536,15 @@ def test_interruption_without_receipt_retains_error_and_note(
     server.new_session(session_name="keeper")
     command = server.cmd
 
-    def interrupted(cmd: str, *args: t.Any, **kwargs: t.Any) -> tmux_cmd:
-        if kwargs.get("_on_completion") is not None:
+    def interrupted(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        if cmd == "start-server":
             raise failure
-        return command(cmd, *args, **kwargs)
+        return command(cmd, *args, target=target, timeout=timeout)
 
     with monkeypatch.context() as patch:
         patch.setattr(server, "cmd", interrupted)

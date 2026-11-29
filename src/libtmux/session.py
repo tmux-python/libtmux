@@ -1333,10 +1333,7 @@ class Session(
         if window_shell:
             window_args += (escape_trailing_separator(window_shell),)
 
-        if target is None:
-            target = self.session_id
-        if target is not None:
-            window_args = ("-t", str(target), *window_args)
+        window_args = ("-t", target, *window_args)
         with _creation(
             self.server,
             "window",

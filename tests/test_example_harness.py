@@ -48,6 +48,7 @@ def test_ordinary_workspace_uses_external_defaults_and_leaves_its_objects(
     pid_fd = None
     pid = None
     anchor = None
+    initial_pid: str | None = None
     try:
         if server_state == "running":
             anchor = server.new_session("harness_anchor", window_command="sleep 60")

@@ -62,6 +62,7 @@ def test_command_deadline_reaps_only_its_client(
         text: bool = True,
         encoding: str = "utf-8",
         errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
     ) -> subprocess.Popen[str]:
         process = spawn(
             command,
@@ -70,6 +71,7 @@ def test_command_deadline_reaps_only_its_client(
             text=text,
             encoding=encoding,
             errors=errors,
+            env=env,
         )
         processes.append(process)
         return process
@@ -131,6 +133,7 @@ def test_tmux_cmd_keyboard_interrupt_kills_reaps_and_closes_pipes(
         text: bool = True,
         encoding: str = "utf-8",
         errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
     ) -> subprocess.Popen[str]:
         process = spawn(
             command,
@@ -139,6 +142,7 @@ def test_tmux_cmd_keyboard_interrupt_kills_reaps_and_closes_pipes(
             text=text,
             encoding=encoding,
             errors=errors,
+            env=env,
         )
         processes.append(process)
 
@@ -459,29 +463,30 @@ def test_invalid_deadline_refuses_before_effects(
         msg = "invalid timeout reached subprocess.Popen"
         raise AssertionError(msg)
 
-    monkeypatch.setattr(subprocess, "Popen", refuse_spawn)
-
-    with pytest.raises(ValueError, match="positive finite"):
-        tmux_cmd("list-sessions", timeout=timeout)
-
-    with pytest.raises(ValueError, match="positive finite"):
-        libtmux.Server(timeout=timeout)
-
-    server.timeout = 2.0
-    with pytest.raises(ValueError, match="positive finite"):
-        server.timeout = timeout
-    assert server.timeout == 2.0
-    server.timeout = None
-
-    with pytest.raises(ValueError, match="positive finite"):
-        server.cmd("new-session", "-d", "-s", "invalid-deadline", timeout=timeout)
-
     from libtmux.neo import fetch_obj, fetch_objs
 
-    with pytest.raises(ValueError, match="positive finite"):
-        fetch_objs(server, "list-sessions", timeout=timeout)
-    with pytest.raises(ValueError, match="positive finite"):
-        fetch_obj(server, "pane_id", "%0", timeout=timeout)
+    with monkeypatch.context() as mp:
+        mp.setattr(subprocess, "Popen", refuse_spawn)
+
+        with pytest.raises(ValueError, match="positive finite"):
+            tmux_cmd("list-sessions", timeout=timeout)
+
+        with pytest.raises(ValueError, match="positive finite"):
+            libtmux.Server(timeout=timeout)
+
+        server.timeout = 2.0
+        with pytest.raises(ValueError, match="positive finite"):
+            server.timeout = timeout
+        assert server.timeout == 2.0
+        server.timeout = None
+
+        with pytest.raises(ValueError, match="positive finite"):
+            server.cmd("new-session", "-d", "-s", "invalid-deadline", timeout=timeout)
+
+        with pytest.raises(ValueError, match="positive finite"):
+            fetch_objs(server, "list-sessions", timeout=timeout)
+        with pytest.raises(ValueError, match="positive finite"):
+            fetch_obj(server, "pane_id", "%0", timeout=timeout)
 
 
 def test_deadline_does_not_undo_an_accepted_mutation(server: Server) -> None:
@@ -537,7 +542,7 @@ def test_failed_client_does_not_wait_for_inherited_output_pipes(
     started = time.monotonic()
     try:
         with pytest.raises(
-            KeyboardInterrupt if interrupt else subprocess.TimeoutExpired
+            KeyboardInterrupt if interrupt else exc.TmuxCommandTimeout
         ) as caught:
             tmux_cmd(
                 tmux_bin=str(wrapper),
@@ -547,9 +552,9 @@ def test_failed_client_does_not_wait_for_inherited_output_pipes(
         elapsed = time.monotonic() - started
         assert elapsed < 1.2, f"command waited for a pipe owner: {elapsed:.3f}s"
         if not interrupt:
-            assert isinstance(caught.value, subprocess.TimeoutExpired)
+            assert isinstance(caught.value, exc.TmuxCommandTimeout)
             assert caught.value.timeout == 0.5
-            assert b"completed receipt" in caught.value.output
+            assert caught.value.cmd == [str(wrapper)]
         with pytest.raises(ChildProcessError):
             os.waitpid(int(client_pid.read_text()), os.WNOHANG)
         if retain_completion:
@@ -622,8 +627,25 @@ def test_reader_close_failure_retains_receipt_and_reaps_client(
     original_popen = subprocess.Popen
     close_error = OSError("reader close failed")
 
-    def launch(*args: t.Any, **kwargs: t.Any) -> subprocess.Popen[str]:
-        process = original_popen(*args, **kwargs)
+    def launch(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
+    ) -> subprocess.Popen[str]:
+        process = original_popen(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+            env=env,
+        )
         processes.append(process)
         stream = getattr(process, stream_name)
         original_close = stream.close
@@ -651,7 +673,7 @@ def test_reader_close_failure_retains_receipt_and_reaps_client(
         assert len(caught.value.exceptions) == 2
         assert isinstance(
             caught.value.exceptions[0],
-            KeyboardInterrupt if interrupt else subprocess.TimeoutExpired,
+            KeyboardInterrupt if interrupt else exc.TmuxCommandTimeout,
         )
         assert caught.value.exceptions[1] is close_error
         assert len(observed) == 1
@@ -725,6 +747,7 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
         text: bool = True,
         encoding: str = "utf-8",
         errors: str = "backslashreplace",
+        env: t.Mapping[str, str] | None = None,
     ) -> subprocess.Popen[str]:
         process = spawn(
             command,
@@ -733,6 +756,7 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
             text=text,
             encoding=encoding,
             errors=errors,
+            env=env,
         )
         clients.append(process)
         communicate = process.communicate
