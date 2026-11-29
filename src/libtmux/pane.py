@@ -16,6 +16,7 @@ from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
+from libtmux._internal.support import versions
 from libtmux._internal.support.capabilities import capability_since
 from libtmux._internal.types import StrPath
 from libtmux.common import (
@@ -2636,12 +2637,10 @@ class Pane(
         tmux_args += ("-s", str(self.pane_id))
 
         # Use server.cmd to avoid auto-adding -t from self.cmd
-        proc = self.server.cmd(
-            "break-pane",
-            *tmux_args,
-            _expected_version=version,
-            _repaired_break=breaks_without_name,
-        )
+        with versions.policy_scope(
+            expected_version=version, repaired_break=breaks_without_name
+        ):
+            proc = self.server.cmd("break-pane", *tmux_args)
 
         raise_if_stderr(proc, "break-pane")
         if proc.returncode != 0:
