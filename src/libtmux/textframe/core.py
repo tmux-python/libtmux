@@ -223,9 +223,11 @@ class TextFrame:
 
         Examples
         --------
+        >>> monkeypatch.setattr("sys.stdout.isatty", lambda: True)  # doctest: +HIDE
+        >>> monkeypatch.setattr("curses.wrapper", lambda fn: None)  # doctest: +HIDE
         >>> pane = session.active_window.active_pane
         >>> frame = pane.capture_frame()
-        >>> frame.display()  # Opens interactive viewer  # doctest: +SKIP
+        >>> frame.display()
         """
         if not sys.stdout.isatty():
             msg = "display() requires an interactive terminal"

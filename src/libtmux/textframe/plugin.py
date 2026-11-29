@@ -20,6 +20,36 @@ from syrupy.extensions.single_file import SingleFileSnapshotExtension, WriteMode
 
 from libtmux.textframe.core import ContentOverflowError, TextFrame
 
+if t.TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+    from typing import TypeAlias
+
+    from syrupy.types import (
+        PropertyName,
+        PropertyPath,
+        SerializableData,
+        SerializedData,
+    )
+
+    PropertyFilter: TypeAlias = Callable[[PropertyName, PropertyPath], bool]
+    PropertyMatcher: TypeAlias = Callable[
+        [SerializableData, PropertyPath],
+        SerializableData | None,
+    ]
+    AssertOperand: TypeAlias = (
+        TextFrame
+        | ContentOverflowError
+        | SnapshotAssertion
+        | str
+        | bytes
+        | int
+        | float
+        | bool
+        | Sequence["AssertOperand"]
+        | Mapping[str, "AssertOperand"]
+        | None
+    )
+
 
 class TextFrameExtension(SingleFileSnapshotExtension):
     """Single-file extension for TextFrame snapshots (.frame files).
@@ -40,28 +70,28 @@ class TextFrameExtension(SingleFileSnapshotExtension):
 
     def serialize(
         self,
-        data: t.Any,
+        data: SerializableData,
         *,
-        exclude: t.Any = None,
-        include: t.Any = None,
-        matcher: t.Any = None,
-    ) -> str:
+        exclude: PropertyFilter | None = None,
+        include: PropertyFilter | None = None,
+        matcher: PropertyMatcher | None = None,
+    ) -> SerializedData:
         """Serialize data to ASCII frame representation.
 
         Parameters
         ----------
-        data : Any
+        data : SerializableData
             The data to serialize.
-        exclude : Any
+        exclude : PropertyFilter | None, optional
             Properties to exclude (unused for TextFrame).
-        include : Any
+        include : PropertyFilter | None, optional
             Properties to include (unused for TextFrame).
-        matcher : Any
+        matcher : PropertyMatcher | None, optional
             Custom matcher (unused for TextFrame).
 
         Returns
         -------
-        str
+        SerializedData
             ASCII representation of the data.
         """
         if isinstance(data, TextFrame):
@@ -77,8 +107,8 @@ class TextFrameExtension(SingleFileSnapshotExtension):
 def pytest_assertrepr_compare(
     config: pytest.Config,
     op: str,
-    left: t.Any,
-    right: t.Any,
+    left: AssertOperand,
+    right: AssertOperand,
 ) -> list[str] | None:
     """Provide rich assertion output for TextFrame comparisons.
 
@@ -91,9 +121,9 @@ def pytest_assertrepr_compare(
         The pytest configuration object.
     op : str
         The comparison operator (e.g., "==", "!=").
-    left : Any
+    left : AssertOperand
         The left operand of the comparison.
-    right : Any
+    right : AssertOperand
         The right operand of the comparison.
 
     Returns

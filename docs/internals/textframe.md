@@ -19,6 +19,7 @@ After installation, the `textframe_snapshot` fixture and `pytest_assertrepr_comp
 ```python
 from libtmux.textframe import TextFrame
 
+
 def test_my_terminal_ui(textframe_snapshot):
     frame = TextFrame(content_width=20, content_height=5)
     frame.set_content(["Hello", "World"])
@@ -124,6 +125,7 @@ TextFrame uses syrupy's `SingleFileSnapshotExtension` to store each snapshot in 
 ```python
 # src/libtmux/textframe/plugin.py
 from syrupy.extensions.single_file import SingleFileSnapshotExtension, WriteMode
+
 
 class TextFrameExtension(SingleFileSnapshotExtension):
     _write_mode = WriteMode.TEXT
@@ -254,6 +256,7 @@ The `Pane.capture_frame()` method provides a high-level way to capture pane cont
 ```python
 from libtmux.test.retry import retry_until
 
+
 def test_cli_output(pane, textframe_snapshot):
     """Test CLI output with visual snapshot."""
     pane.send_keys("echo 'Hello, World!'", enter=True)
@@ -261,6 +264,7 @@ def test_cli_output(pane, textframe_snapshot):
     # Wait for output to appear
     def output_appeared():
         return "Hello" in "\n".join(pane.capture_pane())
+
     retry_until(output_appeared, 2, raises=True)
 
     # Capture as frame for snapshot comparison
@@ -300,6 +304,7 @@ For asynchronous terminal output, combine with `retry_until`:
 ```python
 from libtmux.test.retry import retry_until
 
+
 def test_async_output(session):
     """Wait for output using capture_frame in retry loop."""
     window = session.new_window()
@@ -319,8 +324,8 @@ def test_async_output(session):
 
 ```python
 from libtmux.textframe import (
-    TextFrame,           # Core dataclass
-    ContentOverflowError, # Exception with visual diagnostic
+    TextFrame,  # Core dataclass
+    ContentOverflowError,  # Exception with visual diagnostic
     TextFrameExtension,  # Syrupy extension for custom usage
 )
 ```
