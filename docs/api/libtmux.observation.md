@@ -28,7 +28,10 @@ byte or terminal-column positions.
 It counts Python Unicode code points. Oversized text raises `ValueError`;
 tmux failures raise instead of becoming successful empty observations. The
 limit applies after the existing transport returns, so it does not bound
-transport memory. The call keeps the selected backend's blocking behavior.
+transport memory. Pass `timeout` to bound the `capture-pane` command (or omit
+it to inherit {attr}`~libtmux.Server.timeout` through
+{meth}`~libtmux.Pane.cmd`); expiry raises
+{exc}`~libtmux.exc.TmuxCommandTimeout`.
 
 The legacy pane ID cannot prove which daemon or pane lifetime supplied a
 capture after replacement; `target_lifetime_verified` remains unknown. The
