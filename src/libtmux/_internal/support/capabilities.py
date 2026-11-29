@@ -531,16 +531,24 @@ def probe_daemon_identity(
     expands ``#{version}/#{pid}/#{start_time}`` inside ``cmd_run_shell_exec``
     and fails command lookup before any ``after-*`` hook can fire.
     """
-    from libtmux._internal.protocols import dispatch_execute
+    from libtmux._internal.protocols import HasConnection, dispatch_execute
     from libtmux.engine import TmuxRequest
 
+    needs_tmux_strip = "TMUX" in os.environ and not (
+        isinstance(engine, HasConnection) and engine.connection.names_server
+    )
+    clean_env = (
+        {k: v for k, v in os.environ.items() if k != "TMUX"}
+        if needs_tmux_strip
+        else None
+    )
     marker = f"__libtmux_cap_{secrets.token_hex(6)}_"
     req = TmuxRequest(
         commands=(
             ("run-shell", "-C", f"{marker}#{{version}}/#{{pid}}/#{{start_time}}"),
         ),
         client_args=("-u", "-N"),
-        env={k: v for k, v in os.environ.items() if k != "TMUX"},
+        env=clean_env,
         timeout=timeout,
     )
     res = dispatch_execute(engine, req)

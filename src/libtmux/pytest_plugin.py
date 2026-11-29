@@ -20,6 +20,7 @@ from libtmux.test.constants import TEST_SESSION_PREFIX
 from libtmux.test.random import get_test_session_name, namer
 
 if t.TYPE_CHECKING:
+    from libtmux.engine import TmuxEngine
     from libtmux.session import Session
 
 logger = logging.getLogger(__name__)
@@ -338,6 +339,7 @@ class ServerFactory(t.Protocol):
         socket_name_factory: t.Callable[[], str] | None = None,
         tmux_bin: str | pathlib.Path | None = None,
         kill_on_exit: bool = False,
+        engine: TmuxEngine | None = None,
         *,
         timeout: float | None = None,
         **kwargs: object,
@@ -393,6 +395,7 @@ def TestServer(
         socket_name_factory: t.Callable[[], str] | None = _default_socket_name_factory,
         tmux_bin: str | pathlib.Path | None = None,
         kill_on_exit: bool = False,
+        engine: TmuxEngine | None = None,
         *,
         timeout: float | None = None,
         **kwargs: object,
@@ -406,6 +409,7 @@ def TestServer(
             socket_name_factory=socket_name_factory,
             tmux_bin=tmux_bin,
             kill_on_exit=kill_on_exit,
+            engine=engine,
             timeout=timeout,
             **kwargs,
         )

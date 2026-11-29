@@ -2924,6 +2924,7 @@ def test_interactive_tty_wrappers_exempt_server_timeout(
             *args: object,
             target: str | int | None = None,
             timeout: float | _UnsetType | None = _UNSET,
+            **_kwargs: object,
         ) -> tmux_cmd:
             recorded.append((cmd, timeout))
             stdout = [fake_session_line] if cmd == "new-session" else []
