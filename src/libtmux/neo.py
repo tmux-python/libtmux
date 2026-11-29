@@ -10,6 +10,7 @@ from collections.abc import Iterable
 
 from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
+from libtmux._internal.support import versions
 from libtmux.common import (
     _resolve_timeout,
     raise_if_stderr,
@@ -1181,28 +1182,31 @@ def fetch_objs(
     True
     """
     effective_timeout = _resolve_timeout(timeout, server.timeout)
-    tmux_version = server._get_version()
-    _fields, format_string = get_output_format(list_cmd, tmux_version)
+    socket_args = server._socket_args()
+    probe_cmd = [server.tmux_bin or "tmux", *socket_args, list_cmd]
+    with versions.deadline_scope(probe_cmd, effective_timeout):
+        tmux_version = server._get_version()
+        _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    tmux_cmds: list[str | int] = [
-        *server._socket_args(),
-        list_cmd,
-    ]
+        tmux_cmds: list[str | int] = [
+            *socket_args,
+            list_cmd,
+        ]
 
-    if list_extra_args is not None and isinstance(list_extra_args, Iterable):
-        tmux_cmds.extend(list(list_extra_args))
+        if list_extra_args is not None and isinstance(list_extra_args, Iterable):
+            tmux_cmds.extend(list(list_extra_args))
 
-    if filter is not None:
-        tmux_cmds.extend(["-f", str(filter)])
+        if filter is not None:
+            tmux_cmds.extend(["-f", str(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+        tmux_cmds.append(f"-F{format_string}")
 
-    proc = tmux_cmd(
-        *tmux_cmds,
-        tmux_bin=server.tmux_bin,
-        timeout=effective_timeout,
-        _version_cache=server._version_cache,
-    )
+        proc = tmux_cmd(
+            *tmux_cmds,
+            tmux_bin=server.tmux_bin,
+            timeout=effective_timeout,
+            _version_cache=server._version_cache,
+        )
 
     raise_if_stderr(proc, list_cmd)
 

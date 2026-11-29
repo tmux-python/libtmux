@@ -932,9 +932,13 @@ class Server(
         return binary, selectors
 
     def _get_version(self) -> str:
-        return versions.endpoint_version(
-            *self._version_endpoint(), cache=self._version_cache
-        )
+        binary, selectors = self._version_endpoint()
+        if versions.active_deadline() is None and self._timeout is not None:
+            with versions.deadline_scope([binary, *selectors], self._timeout):
+                return versions.endpoint_version(
+                    binary, selectors, cache=self._version_cache
+                )
+        return versions.endpoint_version(binary, selectors, cache=self._version_cache)
 
     def _has_gte_version(self, minimum: str) -> bool:
         return versions.is_at_least(self._get_version(), minimum)
