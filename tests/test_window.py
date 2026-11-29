@@ -571,14 +571,13 @@ def test_split_with_environment(
     for k, v in environment.items():
         pane.send_keys(f"echo ${k}", literal=True)
 
-        def wait_for_output(value: str = v) -> bool:
+        def echoed(expected: str = v) -> bool:
             try:
-                pane_contents = pane.capture_pane()
-                return any(value in line for line in pane_contents)
+                return pane.capture_pane()[-2:] == [expected, "READY>"]
             except exc.LibTmuxException:
                 return False
 
-        retry_until(wait_for_output, 2, raises=True)
+        retry_until(echoed, 2, raises=True)
 
 
 def test_split_window_zoom(
