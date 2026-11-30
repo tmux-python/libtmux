@@ -41,10 +41,17 @@ from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
+    import contextlib
     import types
     from typing import Never, Self
 
+    from libvt.config import Limits, Policy, Profile
+    from libvt.contrib.tmux.capture import TmuxCaptureResult
+    from libvt.input import InputEvent
+    from libvt.terminal import Snapshot, Terminal
+
     from libtmux.formats import Format
+    from libtmux.vt import VtPaneHandle
 
     from .server import Server
     from .session import Session
@@ -2928,6 +2935,252 @@ class Pane(
         True
         """
         return self.pane_at_right == "1"
+
+    #
+    # VT integration (optional libtmux[vt] extra on Python 3.12+)
+    #
+    def capture_vt(
+        self,
+        *,
+        history_lines: int | None = None,
+        include_saved_primary: bool = True,
+        scrollback: int | None = None,
+        profile: Profile | None = None,
+        policy: Policy | None = None,
+        limits: Limits | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> TmuxCaptureResult:
+        r"""Capture pane cells, styles, cursor, and metadata into a ``libvt`` result.
+
+        Requires Python 3.12+ and ``libtmux[vt]`` (``pip install "libtmux[vt]"``).
+
+        Parameters
+        ----------
+        history_lines : int or None, optional
+            Maximum scrollback lines above the viewport (``None`` for full
+            history, ``0`` for viewport-only ``-S 0``, or ``N > 0`` for
+            ``-S -N``).
+        include_saved_primary : bool, default True
+            Include ``capture-pane -a -q`` sections to preserve primary
+            scrollback while ``?1049`` alternate screen is active.
+        scrollback : int or None, optional
+            Explicit scrollback line capacity for the reconstructed terminal.
+        profile : Profile or None, optional
+            Optional ``libvt`` terminal profile override.
+        policy : Policy or None, optional
+            Optional ``libvt`` security/reply policy override.
+        limits : Limits or None, optional
+            Optional ``libvt`` parser/buffer limits override.
+        timeout : float or None, optional
+            Subprocess timeout in seconds; inherits :attr:`Server.timeout` when
+            omitted.
+
+        Returns
+        -------
+        TmuxCaptureResult
+            Reconstructed ``libvt`` terminal, snapshot, metadata, line flags,
+            and capture completeness report.
+
+        Examples
+        --------
+        >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+        >>> import shlex, sys
+        >>> from libvt.testing import serialize_vt_snapshot
+        >>> from libtmux.test.retry import retry_until
+        >>> py = shlex.quote(sys.executable)
+        >>> cmd = (
+        ...     "import sys; "
+        ...     "sys.stdout.write("
+        ...     "'\\x1b[2J\\x1b[H\\x1b[1;32mVT_OK\\x1b[0m\\r\\ndone'); "
+        ...     "sys.stdout.flush(); sys.stdin.read(1)"
+        ... )
+        >>> s = server.new_session(
+        ...     session_name="pane-cap-vt",
+        ...     x=12,
+        ...     y=2,
+        ...     window_command=f"{py} -u -c {shlex.quote(cmd)}",
+        ... )
+        >>> p = s.active_pane
+        >>> assert p is not None
+        >>> retry_until(lambda: "done" in p.capture_vt(history_lines=0).snapshot.text)
+        True
+        >>> print(serialize_vt_snapshot(p.capture_vt(history_lines=0).snapshot))
+        size=12x2 cursor=(1,4,vis=True) alt=False modes=[]
+        ┌────────────┐
+        │VT_OK       │
+        │done        │
+        └────────────┘
+        styles:
+          r0[0..5]: bold fg=green
+        >>> _ = p.send_vt_input("enter")
+        """
+        from libtmux.vt import capture_pane_vt
+
+        return capture_pane_vt(
+            self,
+            history_lines=history_lines,
+            include_saved_primary=include_saved_primary,
+            scrollback=scrollback,
+            profile=profile,
+            policy=policy,
+            limits=limits,
+            timeout=timeout,
+        )
+
+    def observe_vt(
+        self,
+        *,
+        history_lines: int | None = None,
+        scrollback: int = 2_000,
+        ignore_size: bool = True,
+        attach_timeout: float = 5.0,
+        profile: Profile | None = None,
+        policy: Policy | None = None,
+        limits: Limits | None = None,
+    ) -> contextlib.AbstractAsyncContextManager[VtPaneHandle]:
+        r"""Open a live ``tmux -C`` VT observer context for this pane.
+
+        Requires Python 3.12+ and ``libtmux[vt]``.
+
+        Parameters
+        ----------
+        history_lines : int or None, optional
+            Maximum scrollback lines requested on attach and resync.
+        scrollback : int, default 2000
+            Scrollback line capacity on the live ``Terminal``.
+        ignore_size : bool, default True
+            Pass ``-f ignore-size`` on ``attach-session`` so passive observation
+            does not alter window geometry.
+        attach_timeout : float, default 5.0
+            Maximum seconds for the initial two-phase pause + capture + continue
+            handshake.
+        profile : Profile or None, optional
+            Optional ``libvt`` terminal profile override.
+        policy : Policy or None, optional
+            Optional ``libvt`` security/reply policy override.
+        limits : Limits or None, optional
+            Optional ``libvt`` parser/buffer limits override.
+
+        Returns
+        -------
+        AsyncContextManager[:class:`~libtmux.vt.VtPaneHandle`]
+            Async context manager yielding a live-synchronized handle.
+
+        Examples
+        --------
+        >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+        >>> import asyncio, shlex, sys
+        >>> from libvt.testing import format_screen_box
+        >>> py = shlex.quote(sys.executable)
+        >>> cmd = (
+        ...     "import sys; sys.stdout.write('\\x1b[2J\\x1b[Hlive_ready'); "
+        ...     "sys.stdout.flush(); sys.stdin.read(1)"
+        ... )
+        >>> s = server.new_session(
+        ...     session_name="pane-obs-vt",
+        ...     x=12,
+        ...     y=2,
+        ...     window_command=f"{py} -u -c {shlex.quote(cmd)}",
+        ... )
+        >>> p = s.active_pane
+        >>> assert p is not None
+        >>> async def check_live() -> str:
+        ...     async with p.observe_vt(history_lines=0) as handle:
+        ...         snap = await handle.wait_until("live_ready")
+        ...         await handle.send_input("enter")
+        ...         return format_screen_box(snap)
+        >>> print(asyncio.run(check_live()))
+        ┌────────────┐
+        │live_ready  │
+        │            │
+        └────────────┘
+        """
+        from libtmux.vt import observe_pane_vt
+
+        return observe_pane_vt(
+            self,
+            history_lines=history_lines,
+            scrollback=scrollback,
+            ignore_size=ignore_size,
+            attach_timeout=attach_timeout,
+            profile=profile,
+            policy=policy,
+            limits=limits,
+        )
+
+    def send_vt_input(
+        self,
+        event: InputEvent | str,
+        *,
+        terminal: (
+            Terminal | Snapshot | TmuxCaptureResult | VtPaneHandle | None
+        ) = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> bytes:
+        r"""Encode *event* for active pane VT modes and dispatch via ``send-keys -H``.
+
+        Requires Python 3.12+ and ``libtmux[vt]``.
+
+        Parameters
+        ----------
+        event : InputEvent or str
+            ``libvt`` ``KeyEvent``, ``MouseEvent``, ``FocusEvent``, or
+            ``PasteEvent``, or a key chord string parsed via
+            ``KeyEvent.parse()`` (such as ``"up"``, ``"ctrl+c"``).
+        terminal : Terminal, Snapshot, TmuxCaptureResult, VtPaneHandle, or None
+            Pre-captured or live terminal state: ``Terminal``,
+            ``TmuxCaptureResult``, and ``VtPaneHandle`` supply active DEC modes,
+            ``modifyOtherKeys``, Kitty keyboard flags, and ``?1016`` cell pixel
+            dimensions, while ``Snapshot`` supplies active DEC modes and
+            alternate-screen state; when ``None``, captures viewport metadata
+            first.
+        timeout : float or None, optional
+            Subprocess timeout in seconds; inherits :attr:`Server.timeout` when
+            omitted.
+
+        Returns
+        -------
+        bytes
+            Exact wire bytes sent to the pane (``b""`` if suppressed by active
+            modes).
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            When *terminal* is ``None`` and *event* is a ``PasteEvent`` on
+            ``tmux < 3.7`` or a ``FocusEvent`` on ``tmux < 3.8``.
+
+        Examples
+        --------
+        >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+        >>> import shlex, sys
+        >>> from libtmux.test.retry import retry_until
+        >>> py = shlex.quote(sys.executable)
+        >>> cmd = (
+        ...     "import sys; sys.stdout.write('\\x1b[?1hready'); "
+        ...     "sys.stdout.flush(); sys.stdin.buffer.read(3)"
+        ... )
+        >>> s = server.new_session(
+        ...     session_name="pane-inp-vt",
+        ...     x=10,
+        ...     y=2,
+        ...     window_command=f"{py} -u -c {shlex.quote(cmd)}",
+        ... )
+        >>> p = s.active_pane
+        >>> assert p is not None
+        >>> retry_until(lambda: "ready" in p.capture_vt(history_lines=0).snapshot.text)
+        True
+        >>> p.send_vt_input("up")
+        b'\x1bOA'
+        """
+        from libtmux.vt import send_pane_vt_input
+
+        return send_pane_vt_input(
+            self,
+            event,
+            terminal=terminal,
+            timeout=timeout,
+        )
 
     #
     # Legacy: Redundant stuff we want to remove
