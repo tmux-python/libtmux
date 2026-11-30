@@ -831,10 +831,13 @@ def test_capture_frame_flag_forwarding(
 
     # Send command and wait for completion marker
     marker = f"__DONE_{test_id}__"
-    pane.send_keys(f"{command}; echo {marker}", literal=True)
+    pane.send_keys(
+        f"{command}; printf '__DONE_%s__\\n' {test_id}",
+        literal=True,
+    )
 
     def marker_ready() -> bool:
-        return marker in "\n".join(pane.capture_pane())
+        return marker in "\n".join(pane.capture_pane(join_wrapped=True))
 
     retry_until(marker_ready, 3, raises=True)
 
