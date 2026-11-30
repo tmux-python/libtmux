@@ -16,6 +16,8 @@ jobs:
       matrix:
         python-version: ['3.15']
         tmux-version: ['3.3a', '3.4', '3.5', '3.6', '3.7a', '3.7c', '3.8', 'master']
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -81,8 +83,11 @@ jobs:
       - name: Format with ruff format
         run: uv run ruff format . .github/scripts --check
 
-      - name: Lint with ty
+      - name: Type-check the minimum supported Python
         run: uv run ty check
+
+      - name: Type-check the matrix Python
+        run: uv run ty check --python-version "$UV_PYTHON"
 
       - name: Print python versions
         run: |
