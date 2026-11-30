@@ -306,11 +306,10 @@ command or running tmux version did not request.
 Replace `is None` emptiness checks with truthiness checks:
 
 ```python
->>> _ = pane.set_title('')
->>> pane.refresh()
->>> pane.pane_title
+>>> session.refresh()
+>>> session.session_group
 ''
->>> not pane.pane_title
+>>> not session.session_group
 True
 ```
 
