@@ -41,6 +41,7 @@ True
 | {fixture}`session_params` | Session creation override |
 | {fixture}`TestServer` | Factory for extra isolated servers |
 | {fixture}`control_mode` | Attached client factory |
+| {fixture}`vt_observer` | Async `libtmux[vt]` control-mode observer factory |
 | {fixture}`clear_env` | Minimal test environment |
 
 ---
@@ -89,6 +90,8 @@ Override these in your project's `conftest.py` to customise the test environment
 .. autofixture:: libtmux.pytest_plugin.TestServer
 
 .. autofixture:: libtmux.pytest_plugin.control_mode
+
+.. autofixture:: libtmux.pytest_plugin.vt_observer
 
 ```
 
