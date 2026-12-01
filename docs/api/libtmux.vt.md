@@ -122,7 +122,7 @@ individual capture in `win_captured.panes`):
 >>> def _pane_cmd(title: str, body: str) -> str:
 ...     script = (
 ...         "import sys; "
-...         f"sys.stdout.write({title!r} + '\\x1b[2J\\x1b[H' + {body!r}); "
+...         f"sys.stdout.write({title!r} + {body!r}); "
 ...         "sys.stdout.flush(); sys.stdin.read(1)"
 ...     )
 ...     return f"{py} -u -c {shlex.quote(script)}"
