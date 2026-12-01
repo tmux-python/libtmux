@@ -1927,12 +1927,12 @@ class Window(
         >>> py = shlex.quote(sys.executable)
         >>> left_cmd = (
         ...     "import sys; "
-        ...     "sys.stdout.write('\\x1b[2J\\x1b[H\\x1b[1;36mapi\\x1b[0m\\r\\nok'); "
+        ...     "sys.stdout.write('\\x1b[1;36mapi\\x1b[0m\\r\\nok'); "
         ...     "sys.stdout.flush(); sys.stdin.read(1)"
         ... )
         >>> right_cmd = (
         ...     "import sys; "
-        ...     "sys.stdout.write('\\x1b[2J\\x1b[H\\x1b[32mworker\\x1b[0m\\r\\nidle'); "
+        ...     "sys.stdout.write('\\x1b[32mworker\\x1b[0m\\r\\nidle'); "
         ...     "sys.stdout.flush(); sys.stdin.read(1)"
         ... )
         >>> s = server.new_session(

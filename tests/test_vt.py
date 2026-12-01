@@ -904,7 +904,7 @@ def test_vt_observer_snapshot_window_live_parity(
 
     win = session.new_window(
         window_name="vt-obs-win",
-        window_shell=_hold_cmd(b"\x1b[2J\x1b[H\x1b[1;35mLEFT_OK\x1b[0m\r\nrow2"),
+        window_shell=_hold_cmd(b"\x1b[1;35mLEFT_OK\x1b[0m\r\nrow2"),
     )
     win.resize(height=3, width=19)
     win.set_option("pane-border-style", "default")
@@ -914,7 +914,7 @@ def test_vt_observer_snapshot_window_live_parity(
     p2 = win.split(
         direction=PaneDirection.Right,
         attach=True,
-        shell=_hold_cmd(b"\x1b[2J\x1b[H\x1b[33mRIGHT\x1b[0m\r\n" + "日本".encode()),
+        shell=_hold_cmd(b"\x1b[33mRIGHT\x1b[0m\r\n" + "日本".encode()),
         size=9,
     )
 
