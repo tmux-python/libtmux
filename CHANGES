@@ -15,15 +15,20 @@ Local watch mode, the editor and CI use ty 0.0.113. CI checks the minimum suppor
 
 ### What's new
 
-#### Reconstruct pane terminal state (#934)
+#### Reconstruct pane and window terminal state (#934)
 
-Install `libtmux[vt]` on Python 3.12 and later to inspect pane screens through
-{mod}`libtmux.vt` and [libvt](https://libvt.git-pull.com) while keeping core
-`libtmux` dependency-free on Python 3.11 and later.
+Install `libtmux[vt]` on Python 3.12 and later to inspect pane and multi-pane
+window screens through {mod}`libtmux.vt` and [libvt](https://libvt.git-pull.com)
+while keeping core `libtmux` dependency-free on Python 3.11 and later.
 {meth}`~libtmux.Pane.capture_vt` returns viewport and scrollback cells, styles,
-cursor state, and active terminal modes, paired with
-{func}`~libtmux.vt.assert_pane_screen` and
-{func}`~libtmux.vt.assert_pane_screen_box` for test assertions; the surface is
+cursor state, and active terminal modes; {meth}`~libtmux.Window.capture_vt` and
+{meth}`~libtmux.vt.VtSessionObserver.snapshot_window` composite split pane
+grids, box-drawing dividers and junctions, `pane-border-status` labels, and the
+active pane cursor into a single window `Snapshot`, paired with
+{func}`~libtmux.vt.assert_pane_screen`,
+{func}`~libtmux.vt.assert_pane_screen_box`,
+{func}`~libtmux.vt.assert_window_screen`, and
+{func}`~libtmux.vt.assert_window_screen_box` for test assertions; the surface is
 provisional while `libvt` is pre-`0.1`. See {ref}`vt` for details.
 
 #### Stream live pane updates over control mode (#934)
