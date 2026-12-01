@@ -534,7 +534,7 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
     p_bot_right = win.split(
         direction=PaneDirection.Below,
         attach=True,
-        shell=_hold_cmd(b"\x1b]2;jobs\x07\x1b[2J\x1b[Hq=0"),
+        shell=_hold_cmd(b"\x1b]2;job\x07\x1b[2J\x1b[Hq=0"),
         size=2,
     )
 
@@ -544,7 +544,7 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
         return (
             "0:api" in txt
             and "1:db" in txt
-            and "2:jobs" in txt
+            and "2:job" in txt
             and "日本" in txt
             and "pg:ready" in txt
             and "q=0" in txt
@@ -570,6 +570,18 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
     assert snap[1, 12].style.fg == AnsiColor.CYAN
     assert snap.cursor.visible is True
     assert (snap.cursor.row, snap.cursor.col) == (4, 15)
+    assert res.panes[p_left.pane_id].terminal.profile.identity.xtversion.startswith(
+        "tmux "
+    )
+
+    p_left.select()
+    switched_res = win.capture_vt()
+    assert switched_res.layout_stable is True
+    assert (switched_res.snapshot.cursor.row, switched_res.snapshot.cursor.col) == (
+        5,
+        4,
+    )
+    p_bot_right.select()
 
     assert_window_screen(win, "\n".join(snap.lines), cursor=(4, 15))
     assert_window_screen_box(
@@ -579,7 +591,7 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
         │── 0:api ──┬── 1:db ───│
         │H0         │pg:ready   │
         │H1         │           │
-        │H2         ├── 2:jobs ─│
+        │H2         ├── 2:job ──│
         │200 OK     │q=0        │
         │日本       │           │
         └───────────────────────┘
@@ -595,7 +607,7 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
             │── WRONG ──┬── 1:db ───│
             │H0         │pg:ready   │
             │H1         │           │
-            │H2         ├── 2:jobs ─│
+            │H2         ├── 2:job ──│
             │200 OK     │q=0        │
             │日本       │           │
             └───────────────────────┘
