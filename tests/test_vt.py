@@ -615,8 +615,6 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
     with pytest.raises(TypeError, match="history_lines must be int or None"):
         capture_window_vt(win, history_lines=True)
 
-    for p in (p_left, p_top_right, p_bot_right):
-        p.send_vt_input("enter")
     win.kill()
     with pytest.raises(exc.LibTmuxException):
         win.capture_vt()
