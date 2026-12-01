@@ -271,12 +271,12 @@ def capture_window_vt(
     >>> py = shlex.quote(sys.executable)
     >>> left_cmd = (
     ...     "import sys; "
-    ...     "sys.stdout.write('\\x1b[2J\\x1b[H\\x1b[1;36mapi\\x1b[0m\\r\\nok'); "
+    ...     "sys.stdout.write('\\x1b[1;36mapi\\x1b[0m\\r\\nok'); "
     ...     "sys.stdout.flush(); sys.stdin.read(1)"
     ... )
     >>> right_cmd = (
     ...     "import sys; "
-    ...     "sys.stdout.write('\\x1b[2J\\x1b[H\\x1b[32mworker\\x1b[0m\\r\\nidle'); "
+    ...     "sys.stdout.write('\\x1b[32mworker\\x1b[0m\\r\\nidle'); "
     ...     "sys.stdout.flush(); sys.stdin.read(1)"
     ... )
     >>> s = server.new_session(
@@ -1526,11 +1526,11 @@ def assert_window_screen(
     >>> from libtmux.vt import assert_window_screen
     >>> py = shlex.quote(sys.executable)
     >>> left_cmd = (
-    ...     "import sys; sys.stdout.write('\\x1b[2J\\x1b[Hleft'); "
+    ...     "import sys; sys.stdout.write('left'); "
     ...     "sys.stdout.flush(); sys.stdin.read(1)"
     ... )
     >>> right_cmd = (
-    ...     "import sys; sys.stdout.write('\\x1b[2J\\x1b[Hright'); "
+    ...     "import sys; sys.stdout.write('right'); "
     ...     "sys.stdout.flush(); sys.stdin.read(1)"
     ... )
     >>> s = server.new_session(
@@ -1578,11 +1578,11 @@ def assert_window_screen_box(
     >>> from libtmux.vt import assert_window_screen_box
     >>> py = shlex.quote(sys.executable)
     >>> left_cmd = (
-    ...     "import sys; sys.stdout.write('\\x1b[2J\\x1b[H日本\\r\\nok'); "
+    ...     "import sys; sys.stdout.write('日本\\r\\nok'); "
     ...     "sys.stdout.flush(); sys.stdin.read(1)"
     ... )
     >>> right_cmd = (
-    ...     "import sys; sys.stdout.write('\\x1b[2J\\x1b[Hgo\\r\\n42'); "
+    ...     "import sys; sys.stdout.write('go\\r\\n42'); "
     ...     "sys.stdout.flush(); sys.stdin.read(1)"
     ... )
     >>> s = server.new_session(
