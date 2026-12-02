@@ -4,7 +4,7 @@
 set shell := ["bash", "-uc"]
 
 # File patterns
-py_files := "find . -type f \\( -path './.github/scripts/*' -o -not -path '*/\\.*' \\) | grep -i '.*[.]py$' 2> /dev/null"
+py_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]py$' 2> /dev/null"
 doc_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]rst$\\|.*[.]md$\\|.*[.]css$\\|.*[.]py$\\|mkdocs\\.yml\\|CHANGES\\|TODO\\|.*conf\\.py' 2> /dev/null"
 all_files := "find . -type f -not -path '*/\\.*' | grep -i '.*[.]py$\\|.*[.]rst$\\|.*[.]md$\\|.*[.]css$\\|.*[.]py$\\|mkdocs\\.yml\\|CHANGES\\|TODO\\|.*conf\\.py' 2> /dev/null"
 
@@ -83,12 +83,12 @@ build-capabilities:
 # Format code with ruff
 [group: 'lint']
 ruff-format:
-    uv run ruff format . .github/scripts
+    uv run ruff format .
 
 # Run ruff linter
 [group: 'lint']
 ruff:
-    uv run ruff check . .github/scripts
+    uv run ruff check .
 
 # Watch files and run ruff on change
 [group: 'lint']
