@@ -197,26 +197,24 @@ def parse_client_options(args: t.Iterable[object]) -> tuple[ClientOption, ...]:
 
 
 def escape_command_token(token: str) -> str:
-    r"""Escape trailing ``;`` on one command token so tmux keeps it as data.
+    r"""Escape a structured argument's final ``;`` for the native CLI.
 
-    ``cmd_parse_from_arguments`` in tmux treats any argument ending in an
-    unescaped ``;`` as a command boundary and strips one leading ``\`` from
-    ``\;``. Already-escaped ``\;`` tokens are left intact so legacy workarounds
-    are not double-escaped.
+    tmux consumes one backslash before a final semicolon. Add that backslash
+    even when the argument already contains literal backslashes.
 
     Examples
     --------
     >>> from libtmux._internal.invocation import escape_command_token
     >>> escape_command_token("echo hi;")
     'echo hi\\;'
-    >>> escape_command_token("echo hi\\;")
-    'echo hi\\;'
+    >>> escape_command_token(r"echo hi\;").count("\\")
+    2
     >>> escape_command_token("a;b")
     'a;b'
     """
     _reject_nul(token)
-    if token.endswith(";") and not token.endswith(r"\;"):
-        return f"{token[:-1]}\\;"
+    if token.endswith(";"):
+        return type(token)(f"{token[:-1]}\\;")
     return token
 
 

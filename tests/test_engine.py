@@ -276,6 +276,19 @@ def test_trailing_semicolon_token_stays_data_against_live_tmux(
     assert res.stdout == b"beta;\n"
 
 
+@pytest.mark.parametrize("literal", [";", "copy;", r"copy\;", r"copy\\;"])
+def test_structured_request_keeps_literal_backslashes(
+    session: Session,
+    literal: str,
+) -> None:
+    """Pack one separator escape without consuming literal backslashes."""
+    request = TmuxRequest(commands=(("display-message", "-p", literal),))
+    engine = SubprocessEngine.for_server(session.server)
+    result = engine.execute(request)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == literal.encode("utf-8") + b"\n"
+
+
 @pytest.mark.skipif(
     not has_gte_version("3.7"),
     reason="ControlModeEngine requires tmux >= 3.7",
