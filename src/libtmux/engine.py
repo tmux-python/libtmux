@@ -621,8 +621,10 @@ class ControlModeEngine:
     Selected canonical commands pipeline over one persistent control client,
     matching only ``flags == 1`` ``%begin``/``%end``/``%error`` blocks so unsolicited
     ``flags == 0`` ``after-*`` hook output cannot corrupt replies. Requests
-    using aliases, abbreviations, CLI escapes, or process overrides go through
-    :class:`SubprocessEngine` on the same connection.
+    with other command names, CLI escapes, or process overrides go through
+    :class:`SubprocessEngine` on the same connection. tmux can resolve an
+    allowed name as a configured alias. Results still describe the frame tmux
+    emits, which can have an empty payload.
 
     Connection setup can also fall back before dispatch. Transport failures
     during dispatch or reply collection propagate. tmux may already have
