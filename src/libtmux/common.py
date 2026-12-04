@@ -551,7 +551,7 @@ class tmux_cmd:
                 else (
                     "tmux",
                     *request.client_args,
-                    *(tok for c in request.commands for tok in c),
+                    *request.command_args,
                 )
             )
             log_extra = command_extra(rendered_cmd)

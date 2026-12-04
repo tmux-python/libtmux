@@ -151,32 +151,30 @@ def split_direct_argv(args: t.Iterable[object]) -> DirectArgv:
 def split_command_chain(
     command_args: tuple[str, ...],
 ) -> tuple[tuple[str, ...], ...]:
-    r"""Split CLI command tokens on interior ``";"`` command separators.
+    r"""Describe the command groups in a native tmux argv tail.
 
-    Preserves multi-command ``Server.cmd(..., ";", ...)`` sequences while
-    keeping trailing ``";"`` arguments (such as ``send-keys -l ";"``) inside
-    their command so :func:`escape_command_token` protects them as literal data.
+    tmux uses a trailing unescaped ``;`` as a command boundary. Keep the
+    original argv for execution.
 
     Examples
     --------
     >>> from libtmux._internal.invocation import split_command_chain
-    >>> split_command_chain(("send-keys", "-R", ";", "clear-history"))
-    (('send-keys', '-R'), ('clear-history',))
-    >>> split_command_chain(("send-keys", "-l", ";"))
-    (('send-keys', '-l', ';'),)
+    >>> split_command_chain(("display-message", "-p", "first;", "list-sessions"))
+    (('display-message', '-p', 'first'), ('list-sessions',))
+    >>> split_command_chain(("display-message", "-p", r"first\;", ";"))
+    (('display-message', '-p', 'first;'),)
     """
-    if not command_args:
-        return ()
     commands: list[tuple[str, ...]] = []
     current: list[str] = []
-    total = len(command_args)
-    for index, token in enumerate(command_args):
-        has_following_cmd = any(
-            later != ";" for later in command_args[index + 1 : total]
-        )
-        if token == ";" and current and has_following_cmd:
-            commands.append(tuple(current))
-            current = []
+    for token in command_args:
+        if token.endswith(r"\;"):
+            current.append(type(token)(token[:-2] + ";"))
+        elif token.endswith(";"):
+            if token != ";":
+                current.append(type(token)(token[:-1]))
+            if current:
+                commands.append(tuple(current))
+                current = []
         else:
             current.append(token)
     if current:
