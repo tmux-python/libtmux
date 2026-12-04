@@ -119,7 +119,7 @@ class AsyncCommandResult:
     ) -> AsyncCommandResult:
         """Adapt a raw :class:`~libtmux.engine.TmuxResult` with ``tmux_cmd`` parity."""
         stdout_lines, stderr_lines = _command_output_lines(
-            result.stdout, result.stderr, has_session=subcommand == "has-session"
+            result, subcommand=subcommand
         )
         return cls(
             cmd=list(result.argv),
