@@ -627,6 +627,10 @@ class ControlModeEngine:
     groups automatically fall back to :class:`SubprocessEngine` on the same
     connection.
 
+    Connection setup can also fall back before dispatch. Transport failures
+    during dispatch or reply collection propagate. tmux may already have
+    applied some or all of the requested commands.
+
     Parameters
     ----------
     connection : ServerConnection, optional
@@ -870,15 +874,15 @@ class ControlModeEngine:
         with self._lock:
             try:
                 self._ensure_connected_locked(timeout=timeout)
-                frames = self._send_and_collect_locked(
-                    [wire],
-                    timeout=timeout,
-                    timeout_argv=argv,
-                )
             except exc.TmuxCommandTimeout:
                 raise
             except exc.TmuxTransportError:
                 return self._fallback.execute(request)
+            frames = self._send_and_collect_locked(
+                [wire],
+                timeout=timeout,
+                timeout_argv=argv,
+            )
         return self._frame_to_result(argv, frames[0])
 
     def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
@@ -917,15 +921,15 @@ class ControlModeEngine:
         with self._lock:
             try:
                 self._ensure_connected_locked(timeout=timeout)
-                frames = self._send_and_collect_locked(
-                    wire_lines,
-                    timeout=timeout,
-                    timeout_argv=argvs[0],
-                )
             except exc.TmuxCommandTimeout:
                 raise
             except exc.TmuxTransportError:
                 return [self._fallback.execute(req) for req in requests]
+            frames = self._send_and_collect_locked(
+                wire_lines,
+                timeout=timeout,
+                timeout_argv=argvs[0],
+            )
         return [
             self._frame_to_result(argv, frame)
             for argv, frame in zip(argvs, frames, strict=True)
