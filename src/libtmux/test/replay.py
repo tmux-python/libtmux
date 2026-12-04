@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import typing as t
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 
@@ -21,6 +23,7 @@ class SerializedExchange(t.TypedDict, total=False):
     """JSON-serializable representation of one recorded :class:`Exchange`."""
 
     commands: t.Required[Sequence[Sequence[str]]]
+    request_sha256: str
     argv: Sequence[str]
     stdout: str | bytes | Sequence[int]
     stderr: str | bytes | Sequence[int]
@@ -34,6 +37,35 @@ class SerializedTape(t.TypedDict, total=False):
     exchanges: Sequence[SerializedExchange]
 
 
+def _request_digest(request: TmuxRequest) -> str:
+    """Identify the explicit inputs, without persisting stdin or environment values."""
+    guard = request.daemon_guard
+    inputs = (
+        request.command_args,
+        request.client_args,
+        hashlib.sha256(request.stdin).hexdigest()
+        if request.stdin is not None
+        else None,
+        sorted(request.env.items()) if request.env is not None else None,
+        request.inherit_env,
+        str(request.cwd) if request.cwd is not None else None,
+        request.tmux_bin,
+        request.timeout,
+        (guard.pid, guard.start_time) if guard is not None else None,
+    )
+    return hashlib.sha256(
+        json.dumps(inputs, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _serialize_bytes(data: bytes) -> str | list[int]:
+    """Retain readable UTF-8 and encode other byte sequences as JSON integers."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return list(data)
+
+
 class Exchange(t.NamedTuple):
     """A recorded command tuple and its raw-byte :class:`~libtmux.engine.TmuxResult`.
 
@@ -43,10 +75,32 @@ class Exchange(t.NamedTuple):
         Recorded command tuples from :attr:`~libtmux.engine.TmuxRequest.commands`.
     result : TmuxResult
         Recorded raw-byte outcome.
+    request_sha256 : str or None
+        Digest of the explicit request arguments and execution options. A
+        hand-written exchange without a digest uses the request defaults.
     """
 
     commands: tuple[tuple[str, ...], ...]
     result: TmuxResult
+    request_sha256: str | None = None
+
+    @classmethod
+    def from_request(cls, request: TmuxRequest, result: TmuxResult) -> Exchange:
+        """Script a reply with the request's exact arguments and execution options."""
+        return cls(request.commands, result, _request_digest(request))
+
+    def to_dict(self) -> SerializedExchange:
+        """Encode this exchange for JSON storage."""
+        entry: SerializedExchange = {
+            "commands": [list(cmd) for cmd in self.commands],
+            "argv": list(self.result.argv),
+            "stdout": _serialize_bytes(self.result.stdout),
+            "stderr": _serialize_bytes(self.result.stderr),
+            "returncode": self.result.returncode,
+        }
+        if self.request_sha256 is not None:
+            entry["request_sha256"] = self.request_sha256
+        return entry
 
 
 Tape: t.TypeAlias = (
@@ -99,10 +153,21 @@ class ReplayEngine:
             if isinstance(tape, Mapping)
             else tape
         )
-        self._answers: dict[tuple[tuple[str, ...], ...], list[TmuxResult]] = {}
-        for cmds, res in exchanges:
-            self._answers.setdefault(cmds, []).append(res)
-        self._served: dict[tuple[tuple[str, ...], ...], int] = {}
+        self._answers: dict[
+            tuple[tuple[str, ...], ...], dict[str, list[TmuxResult]]
+        ] = {}
+        for exchange in exchanges:
+            key = exchange.request_sha256
+            if key is None:
+                if exchange.commands:
+                    default = TmuxRequest(commands=exchange.commands)
+                else:
+                    # Older JSON tapes stored client-only flags in the result argv.
+                    default = TmuxRequest.from_args(*exchange.result.argv[1:])
+                key = _request_digest(default)
+            answers = self._answers.setdefault(exchange.commands, {})
+            answers.setdefault(key, []).append(exchange.result)
+        self._served: dict[tuple[tuple[tuple[str, ...], ...], str], int] = {}
         self._tmux_version = tmux_version
         self._endpoint = endpoint
         self.requests: list[TmuxRequest] = []
@@ -138,6 +203,7 @@ class ReplayEngine:
             entries.append(
                 Exchange(
                     commands=cmds,
+                    request_sha256=entry.get("request_sha256"),
                     result=TmuxResult(
                         argv=tuple(str(x) for x in entry.get("argv", ("tmux",))),
                         stdout=stdout_b,
@@ -150,7 +216,8 @@ class ReplayEngine:
 
     def execute(self, request: TmuxRequest) -> TmuxResult:
         """Return the recorded answer or raise :exc:`~libtmux.exc.UnscriptedCommand`."""
-        answers = self._answers.get(request.commands)
+        key = _request_digest(request)
+        answers = self._answers.get(request.commands, {}).get(key)
         if not answers:
             hint = (
                 f"tape recorded on tmux {self._tmux_version}"
@@ -159,9 +226,10 @@ class ReplayEngine:
             )
             raise exc.UnscriptedCommand(request.commands, hint)
 
-        served = self._served.get(request.commands, 0)
+        answer_key = (request.commands, key)
+        served = self._served.get(answer_key, 0)
         if served < len(answers):
-            self._served[request.commands] = served + 1
+            self._served[answer_key] = served + 1
             self.requests.append(request)
             return answers[served]
 
