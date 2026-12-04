@@ -16,7 +16,11 @@ import typing as t
 import warnings
 from collections.abc import Mapping, Sequence
 
-from libtmux._internal.invocation import validate_timeout as _validate_timeout
+from libtmux._internal.invocation import (
+    _TmuxTextArg,
+    _Utf8OutputArg,
+    validate_timeout as _validate_timeout,
+)
 from libtmux._internal.protocols import (
     SupportsCommandLine,
     dispatch_command_line,
@@ -143,8 +147,8 @@ class EnvironmentMixin(CmdMixin):
 
         args += [
             "--",
-            escape_trailing_separator(name),
-            escape_trailing_separator(value),
+            escape_trailing_separator(_format_text(name)),
+            escape_trailing_separator(_format_text(value)),
         ]
 
         cmd = self.cmd(*args)
@@ -169,7 +173,7 @@ class EnvironmentMixin(CmdMixin):
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
-        args += ["-u", "--", name]
+        args += ["-u", "--", escape_trailing_separator(_format_text(name))]
 
         cmd = self.cmd(*args)
 
@@ -193,7 +197,7 @@ class EnvironmentMixin(CmdMixin):
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
-        args += ["-r", "--", name]
+        args += ["-r", "--", escape_trailing_separator(_format_text(name))]
 
         cmd = self.cmd(*args)
 
@@ -216,7 +220,7 @@ class EnvironmentMixin(CmdMixin):
             environmental variables in dict, if no name, or str if name
             entered.
         """
-        tmux_args = ["show-environment"]
+        tmux_args: list[str] = [_Utf8OutputArg("show-environment")]
         if self._add_option:
             tmux_args += [self._add_option]
         cmd = self.cmd(*tmux_args)
@@ -250,10 +254,10 @@ class EnvironmentMixin(CmdMixin):
         str
             Value of environment variable
         """
-        tmux_args: list[str] = ["show-environment"]
+        tmux_args: list[str] = [_Utf8OutputArg("show-environment")]
         if self._add_option:
             tmux_args.append(self._add_option)
-        tmux_args.append(name)
+        tmux_args.append(escape_trailing_separator(_format_text(name)))
         cmd = self.cmd(*tmux_args)
         output = cmd.stdout
         opts = [tuple(item.split("=", 1)) for item in output]
@@ -284,7 +288,7 @@ def _literal(value: str) -> str:
     return _escape_format(value)
 
 
-def _format_arg(value: str | Format) -> str:
+def _format_arg(value: str | Format, *, prefix: str = "") -> _TmuxTextArg:
     """Render a name or title: a ``str`` stays literal, a :class:`Format` expands.
 
     >>> _format_arg("a#b")
@@ -292,12 +296,12 @@ def _format_arg(value: str | Format) -> str:
     >>> _format_arg(Format("#{session_name}"))
     '#{session_name}'
     """
-    if isinstance(value, Format):
-        return value.template
-    return _literal(value)
+    return _format_text(
+        value if isinstance(value, Format) else _literal(value), prefix=prefix
+    )
 
 
-def _format_path_arg(value: StrPath | Format) -> str:
+def _format_path_arg(value: StrPath | Format, *, prefix: str = "") -> str:
     """Render a start directory; a :class:`Format` reaches tmux as written.
 
     A path has ``~`` expanded first; a format is left to tmux.
@@ -308,21 +312,20 @@ def _format_path_arg(value: StrPath | Format) -> str:
     '#{pane_current_path}'
     """
     if isinstance(value, Format):
-        return value.template
-    return _literal(str(pathlib.Path(value).expanduser()))
+        return _format_text(value, prefix=prefix)
+    return prefix + _literal(str(pathlib.Path(value).expanduser()))
 
 
-def _format_text(value: str | Format) -> str:
-    """Render an argument tmux always expands: both forms reach tmux as written.
+def _format_text(value: str | Format, *, prefix: str = "") -> _TmuxTextArg:
+    """Render a tmux text argument for UTF-8 argv encoding.
 
     >>> _format_text("#{pane_id}")
     '#{pane_id}'
     >>> _format_text(Format("#{pane_id}-") + "50%")
     '#{pane_id}-50#{a:37}'
     """
-    if isinstance(value, Format):
-        return value.template
-    return value
+    text = value.template if isinstance(value, Format) else value
+    return _TmuxTextArg(prefix + text)
 
 
 def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
@@ -406,7 +409,10 @@ def escape_trailing_separator(value: str) -> str:
     'abc\\\\;'
     """
     if value.endswith(";"):
-        return f"{value[:-1]}\\;"
+        escaped = f"{value[:-1]}\\;"
+        if isinstance(value, _TmuxTextArg):
+            return type(value)(escaped)
+        return escaped
     return value
 
 

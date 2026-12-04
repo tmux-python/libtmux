@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import pathlib
 import shutil
 import subprocess
+import sys
+import textwrap
 import typing as t
 
 import pytest
@@ -37,6 +40,100 @@ def test_send_keys(session: Session) -> None:
 
     pane.send_keys("c-a", literal=False)
     assert "c-a" not in pane_contents, "should not print to pane"
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="macOS always uses a UTF-8 filesystem codec"
+)
+@pytest.mark.parametrize(
+    "mode", ["unicode", "surrogateescape", "overrides", "without-enter", "long-text"]
+)
+def test_send_keys_preserves_typed_text_in_ascii_python(
+    tmp_path: pathlib.Path, mode: str
+) -> None:
+    """Read the input, Enter, and a framing byte from the pane's raw TTY."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    script = textwrap.dedent(
+        r"""
+        import os
+        from pathlib import Path
+        import shlex
+        import sys
+
+        from libtmux import Pane, Server
+
+        assert sys.getfilesystemencoding() == "ascii", sys.getfilesystemencoding()
+        binary, directory, mode = sys.argv[1:]
+        root = Path(directory)
+        socket = root / "sock"
+        receipt = root / "input"
+        server = Server(socket_path=socket, tmux_bin=binary, config_file=os.devnull)
+        enter = mode != "without-enter"
+        text = ("\xe9" * 8158 + ";" if mode == "long-text" else "caf\xe9-\u754c\\;")
+        encoded = text.encode()
+        if mode == "surrogateescape":
+            text = os.fsdecode(encoded)
+            assert text != encoded.decode("utf-8") and os.fsencode(text) == encoded
+        expected = encoded + (b"\r" if enter else b"") + b"\x00"
+        reader = (
+            "import pathlib, signal, subprocess, sys, tty\n"
+            "binary, socket, receipt, size = sys.argv[1:]\n"
+            "notify = [binary, '-S' + socket, 'wait-for', '-S']\n"
+            "tty.setraw(0)\n"
+            "subprocess.run([*notify, 'keys-ready'], check=True)\n"
+            "pathlib.Path(receipt).write_bytes(sys.stdin.buffer.read(int(size)))\n"
+            "subprocess.run([*notify, 'keys-read'], check=True)\n"
+            "signal.pause()\n"
+        )
+        shell = shlex.join(
+            [sys.executable, "-Bc", reader, binary, str(socket), str(receipt),
+             str(len(expected))]
+        )
+        overridden = []
+
+        class HookedPane(Pane):
+            def cmd(self, command, *args, **kwargs):
+                assert all(isinstance(arg, str) for arg in args)
+                overridden.append(command)
+                return super().cmd(command, *args, **kwargs)
+
+            def enter(self):
+                overridden.append("enter")
+                return super().enter()
+
+        try:
+            started = server.cmd(
+                "new-session", "-d", "-s", "input", "-P", "-F", "#{pane_id}", shell
+            )
+            assert started.returncode == 0 and started.stdout == ["%0"], started.stderr
+            pane_type = HookedPane if mode == "overrides" else Pane
+            pane = pane_type(server=server, pane_id=started.stdout[0])
+            server.wait_for("keys-ready", timeout=1)
+            pane.send_keys(text, literal=True, enter=enter)
+            assert overridden == (
+                ["send-keys", "enter", "send-keys"] if mode == "overrides" else []
+            )
+            frame = server.cmd("send-keys", "-t", pane.pane_id, "-H", "00")
+            assert frame.returncode == 0, frame.stderr
+            server.wait_for("keys-read", timeout=1)
+            assert receipt.read_bytes() == expected
+        finally:
+            server.cmd("kill-server")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-Bc", script, binary, str(tmp_path), mode],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=4,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(

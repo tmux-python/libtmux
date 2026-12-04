@@ -67,6 +67,13 @@ queries live in {mod}`libtmux.formats` and are used internally by every
 object type, so in normal use you never write format strings yourself —
 the typed attributes on each object hand you the values directly.
 
+libtmux requests UTF-8 for these records, detached creation replies, and
+typed environment reads, even under `LC_ALL=C`. Typed names, titles,
+environment values, and {class}`~libtmux.Format` expressions use UTF-8.
+Socket paths and start directories passed as literal paths use Python's
+filesystem codec. The tmux client applies its locale rules to commands
+you pass to {meth}`~libtmux.Server.cmd` and {class}`~libtmux.common.tmux_cmd`.
+
 For the rarer case where you want to know exactly which formats tmux
 exposes, see the [tmux man page](http://man.openbsd.org/OpenBSD-current/man1/tmux.1)
 for the full list.

@@ -17,6 +17,8 @@ from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
 from libtmux.common import (
+    _format_text,
+    _Utf8OutputArg,
     escape_trailing_separator,
     has_gte_version,
     raise_if_stderr,
@@ -732,7 +734,7 @@ class Session(
         # argument provided.
         target = f"{self.session_id}:{target_window}"
 
-        proc = self.cmd("select-window", target=target)
+        proc = self.cmd("select-window", target=_format_text(target))
 
         raise_if_stderr(proc, "select-window")
 
@@ -973,7 +975,7 @@ class Session(
         """
         if not isinstance(window_name, Format):
             return window_name
-        proc = self.cmd("display-message", "-p", window_name.template)
+        proc = self.cmd("display-message", "-p", _Utf8OutputArg(window_name.template))
         raise_if_stderr(proc, "display-message")
         return proc.stdout[0] if proc.stdout else ""
 
@@ -1245,7 +1247,9 @@ class Session(
         # Catch empty string and default (`None`)
         if start_directory:
             window_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         window_args += ("-F#{window_id}",)  # output
@@ -1254,7 +1258,7 @@ class Session(
 
         if environment:
             for k, v in environment.items():
-                window_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                window_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if direction is not None:
             window_args += (WINDOW_DIRECTION_FLAG_MAP[direction],)
@@ -1284,9 +1288,9 @@ class Session(
             window_args += (f"-t{self.session_id}:{window_index}",)
 
         if window_shell:
-            window_args += (escape_trailing_separator(window_shell),)
+            window_args += (escape_trailing_separator(_format_text(window_shell)),)
 
-        cmd = self.cmd("new-window", *window_args, target=target)
+        cmd = self.cmd("new-window", *window_args, target=_format_text(target))
 
         raise_if_stderr(cmd, "new-window")
 
@@ -1332,12 +1336,13 @@ class Session(
         :exc:`libtmux.exc.LibTmuxException`
             If tmux returns an error.
         """
-        target: str | int | None = target_window
+        target: str | None = None
         if target_window is not None:
-            target = str(target_window)
-            if not target.startswith("@") and ":" not in target:
+            window_target = str(target_window)
+            if not window_target.startswith("@") and ":" not in window_target:
                 # tmux resolves a bare index or name in its own current session.
-                target = f"{self.session_id}:{target}"
+                window_target = f"{self.session_id}:{window_target}"
+            target = _format_text(window_target)
 
         proc = self.cmd("kill-window", target=target)
 
