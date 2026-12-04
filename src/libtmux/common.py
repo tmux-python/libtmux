@@ -38,6 +38,9 @@ from ._internal.log_context import (
 from ._internal.types import StrPath
 from .formats import Format, _escape_format
 
+if t.TYPE_CHECKING:
+    from libtmux.engine import TmuxResult
+
 CmdArg: t.TypeAlias = StrPath | int
 
 logger = logging.getLogger(__name__)
@@ -417,13 +420,16 @@ def _decode_command_output(output: bytes) -> str:
 
 
 def _command_output_lines(
-    stdout: bytes, stderr: bytes, *, has_session: bool
+    result: TmuxResult, *, subcommand: str = ""
 ) -> tuple[list[str], list[str]]:
     """Project a result onto the classic stdout and stderr line lists."""
-    lines = _decode_command_output(stdout).split("\n")
+    lines = _decode_command_output(result.stdout).split("\n")
     while lines and lines[-1] == "":
         lines.pop()
-    diagnostics = [line for line in _decode_command_output(stderr).split("\n") if line]
+    diagnostics = [
+        line for line in _decode_command_output(result.stderr).split("\n") if line
+    ]
+    has_session = subcommand == "has-session" or "has-session" in result.argv
     if has_session and diagnostics and not lines:
         lines = diagnostics[:1]
     return lines, diagnostics
@@ -579,9 +585,7 @@ class tmux_cmd:
         self._process = result._process
         self.raw_stdout = result.stdout
         self.raw_stderr = result.stderr
-        self.stdout, self.stderr = _command_output_lines(
-            self.raw_stdout, self.raw_stderr, has_session="has-session" in self.cmd
-        )
+        self.stdout, self.stderr = _command_output_lines(result)
 
         if log_extra is not None:
             completed_base = (
