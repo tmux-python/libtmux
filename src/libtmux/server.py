@@ -19,7 +19,7 @@ import threading
 import time
 import typing as t
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
@@ -33,6 +33,7 @@ from libtmux._internal.env import (
     resolve_ambient_socket_path,
     socket_path_from_env,
 )
+from libtmux._internal.invocation import pack_command_batches
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.protocols import HasConnection, SupportsConnection
 from libtmux._internal.query_list import QueryList
@@ -49,6 +50,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
+    _raise_if_command_failed,
     _resolve_timeout,
     _validate_timeout,
     get_version,
@@ -84,6 +86,7 @@ if t.TYPE_CHECKING:
     import types
     from typing import Self, TypeAlias
 
+    from libtmux.common import CmdArg
     from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
 
     DashLiteral: TypeAlias = t.Literal["-"]
@@ -1330,6 +1333,63 @@ class Server(
         except exc.TmuxServerRestarted:
             self._cached_capabilities = None
             raise
+
+    def cmd_sequence(self, commands: Iterable[Sequence[CmdArg]]) -> None:
+        """Execute tmux argument vectors in order.
+
+        Start each vector with a tmux command name and include its flags and
+        target. Semicolons in argument values stay literal.
+
+        Each batch inherits :attr:`timeout`. Large sequences split between
+        commands at tmux's packed byte and argument count limits. An empty
+        sequence starts no clients.
+
+        A failed batch stops further dispatch. Commands before the failure
+        may already have taken effect. libtmux never replays a batch.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxCommandTooLong`
+            A single command exceeds the native limits. Checked before dispatch.
+        :exc:`~libtmux.exc.LibTmuxException`
+            A client reports stderr or exits unsuccessfully.
+        ValueError
+            A vector has no command name or contains a NUL argument.
+
+        Examples
+        --------
+        >>> server.cmd_sequence([
+        ...     ("set-environment", "-g", "--", "BATCH_FIRST", "literal;"),
+        ...     ("set-environment", "-g", "--", "BATCH_SECOND", "ready"),
+        ... ])
+        >>> server.getenv("BATCH_FIRST")
+        'literal;'
+
+        .. versionadded:: 0.71.0
+        """
+        vectors: list[tuple[str, ...]] = []
+        for command in commands:
+            if (
+                isinstance(command, str)
+                or not command
+                or not isinstance(command[0], str)
+                or not command[0]
+                or command[0] == ";"
+                or command[0].startswith("-")
+            ):
+                msg = "Each argv vector must start with a tmux command name"
+                raise ValueError(msg)
+            vectors.append(
+                tuple(
+                    str(arg) if isinstance(arg, int) else os.fspath(arg)
+                    for arg in command
+                )
+            )
+
+        for command, *args in pack_command_batches(vectors):
+            if self._timeout is not None:
+                _ensure_server_cmd_supports_timeout(self)
+            _raise_if_command_failed(self.cmd(command, *args), "command sequence")
 
     @property
     def attached_sessions(self) -> list[Session]:

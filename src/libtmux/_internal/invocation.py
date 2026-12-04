@@ -218,8 +218,8 @@ def escape_command_token(token: str) -> str:
     return token
 
 
-def check_packed_argv_limits(command_tokens: tuple[str, ...]) -> None:
-    """Raise :exc:`~libtmux.exc.TmuxCommandTooLong` above ``MSG_COMMAND`` limits."""
+def check_packed_argv_limits(command_tokens: tuple[str, ...]) -> int:
+    """Return packed size or raise :exc:`~libtmux.exc.TmuxCommandTooLong`."""
     argc = len(command_tokens)
     packed_bytes = sum(
         len(tok.encode("utf-8", errors="surrogateescape")) + 1 for tok in command_tokens
@@ -231,6 +231,37 @@ def check_packed_argv_limits(command_tokens: tuple[str, ...]) -> None:
             max_bytes=MAX_PACKED_ARGV_BYTES,
             max_argc=MAX_PACKED_ARGV_COUNT,
         )
+    return packed_bytes
+
+
+def pack_command_batches(
+    commands: t.Iterable[tuple[str, ...]],
+) -> list[tuple[str, ...]]:
+    """Pack CLI vectors with escaped data tokens into bounded command batches."""
+    batches: list[tuple[str, ...]] = []
+    batch: list[str] = []
+    packed_bytes = 0
+
+    for command in commands:
+        tokens = flatten_commands((command,), check_imsg_limits=False)
+        size = check_packed_argv_limits(tokens)
+        if batch and (
+            packed_bytes + 2 + size > MAX_PACKED_ARGV_BYTES
+            or len(batch) + 1 + len(tokens) > MAX_PACKED_ARGV_COUNT
+        ):
+            batches.append(tuple(batch))
+            batch = []
+            packed_bytes = 0
+
+        if batch:
+            batch.append(";")
+            packed_bytes += 2
+        batch.extend(tokens)
+        packed_bytes += size
+
+    if batch:
+        batches.append(tuple(batch))
+    return batches
 
 
 def flatten_commands(

@@ -27,8 +27,10 @@ from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal import connection
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
+from libtmux._internal.invocation import MAX_PACKED_ARGV_BYTES, MAX_PACKED_ARGV_COUNT
 from libtmux._internal.support.capabilities import capability_since
-from libtmux.common import tmux_cmd
+from libtmux.common import has_gte_version, tmux_cmd
+from libtmux.engine import ControlModeEngine
 from libtmux.pane import Pane
 from libtmux.server import Server
 from libtmux.window import Window
@@ -528,6 +530,143 @@ def test_getenv(server: Server, session: Session) -> None:
     assert server.getenv("FOO") == "DAR"
 
     assert server.show_environment()["FOO"] == "DAR"
+
+
+def test_cmd_sequence_budgets_encoded_environment_bytes(
+    session: Session, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Group environment changes by encoded size and keep native arguments literal."""
+    server = session.server
+    target = session.session_id
+    assert target is not None
+    values = {
+        "LIBTMUX_SEQUENCE_A": "€" * 2720 + ";",
+        "LIBTMUX_SEQUENCE_B": "€" * 2720 + r"\;",
+        "LIBTMUX_SEQUENCE_C": ";",
+    }
+    commands = [
+        ["set-environment", "-t", target, "--", key, value]
+        for key, value in values.items()
+    ]
+
+    with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+        server.cmd_sequence(commands)
+
+    launches = [
+        record for record in caplog.records if record.msg == "tmux command dispatched"
+    ]
+    assert len(launches) == 2
+    for key, value in values.items():
+        assert session.cmd("show-environment", "--", key).stdout == [f"{key}={value}"]
+        assert server.getenv(key) is None
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+@pytest.mark.parametrize("value", ["literal;", r"literal\;"])
+def test_cmd_sequence_preserves_literal_with_control_engine(
+    session: Session,
+    value: str,
+) -> None:
+    """A one-command batch stores the exact value with a control engine."""
+    native = session.server
+    with ControlModeEngine.for_server(native) as control:
+        server = Server(engine=control)
+        assert server.cmd("display-message", "-p", "warm").stdout == ["warm"]
+        server.cmd_sequence([("set-option", "-g", "@sequence-output", value)])
+    result = native.cmd("show-options", "-gv", "@sequence-output")
+    assert result.raw_stdout == value.encode() + b"\n"
+
+
+def test_cmd_sequence_budgets_arguments(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Limit each batch to 1,000 argv items, including separators."""
+    server = session.server
+    values = {f"SEQ_{index}": "value;" for index in range(300)}
+    commands: list[tuple[CmdArg, ...]] = [
+        ("set-environment", "-g", "--", key, value) for key, value in values.items()
+    ]
+    key = "SEQ_0"
+    commands[0] = ("set-environment", "-g", "--", key, pathlib.Path(values[key]))
+    commands.insert(166, ("set-option", "-g", "history-limit", 3000))
+    sizes: list[int] = []
+    cmd = server.cmd
+
+    @functools.wraps(cmd)
+    def count_args(command: str, *args: CmdArg) -> tmux_cmd:
+        sizes.append(1 + len(args))
+        return cmd(command, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "cmd", count_args)
+        server.cmd_sequence(commands)
+
+    assert sizes == [1000, 803]
+    assert values.items() <= server.show_environment().items()
+    assert server.cmd("show-options", "-gv", "history-limit").stdout == ["3000"]
+
+
+def test_cmd_sequence_stops_after_native_failure(session: Session) -> None:
+    """An applied prefix runs once and the remaining commands are skipped."""
+    server = session.server
+    with pytest.raises(exc.TmuxObjectDoesNotExist, match="can't find pane"):
+        server.cmd_sequence(
+            [
+                ("set-option", "-g", "@padding", "a" * 8200),
+                ("set-option", "-ag", "@prefix", "once;"),
+                ("send-keys", "-t", "%9999", "Enter"),
+                ("set-environment", "-g", "--", "LIBTMUX_SEQUENCE_AFTER", "skipped"),
+                ("set-option", "-g", "@later-batch", "b" * 8200),
+            ]
+        )
+
+    assert server.cmd("show-options", "-gv", "@prefix").stdout == ["once;"]
+    assert server.getenv("LIBTMUX_SEQUENCE_AFTER") is None
+    assert server.cmd("show-options", "-gqv", "@later-batch").stdout == []
+
+
+@pytest.mark.parametrize(
+    "oversized",
+    [
+        ("set-option", "-g", "@large", "€" * (MAX_PACKED_ARGV_BYTES // 3) + ";"),
+        ("send-keys", *("a",) * MAX_PACKED_ARGV_COUNT),
+    ],
+    ids=["bytes", "count"],
+)
+def test_cmd_sequence_rejects_oversized_vector_before_launch(
+    server: Server,
+    oversized: tuple[str, ...],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Validate every complete vector against the packed limits before dispatch."""
+    with (
+        caplog.at_level(logging.DEBUG, logger="libtmux.common"),
+        pytest.raises(exc.TmuxCommandTooLong) as error,
+    ):
+        server.cmd_sequence(
+            [("set-option", "-g", "@first", "ready"), oversized],
+        )
+
+    assert error.value.argc == len(oversized)
+    assert not any(record.msg == "tmux command dispatched" for record in caplog.records)
+
+
+def test_empty_cmd_sequence_is_a_noop(tmp_path: pathlib.Path) -> None:
+    """An empty iterable does not start a client."""
+    server = Server(tmux_bin=tmp_path / "absent")
+    assert server.cmd_sequence(iter(())) is None
+
+
+def test_cmd_sequence_rejects_a_client_flag_as_the_command(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Reject a global client flag before starting a tmux client."""
+    server = Server(tmux_bin=tmp_path / "absent")
+    with pytest.raises(ValueError, match="must start with a tmux command name"):
+        server.cmd_sequence([("-Lother-server", "list-windows")])
 
 
 def test_show_environment_not_set(server: Server) -> None:
