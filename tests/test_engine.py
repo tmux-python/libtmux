@@ -569,6 +569,26 @@ def test_control_engine_server_attachment_has_caller_owner(
     assert direct.cmd(*clients).stdout == []
 
 
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+def test_control_factory_uses_the_server_engines_socket(session: Session) -> None:
+    """Bind control mode to a socket declared only by the injected local client."""
+    display = ("display-message", "-p", "#{socket_path}")
+    address = session.server.cmd(*display).stdout[0]
+    subprocess_engine = SubprocessEngine.of(server_args=("-S", address))
+    upstream = Server(engine=subprocess_engine)
+    clients = ("list-clients", "-F", "#{client_control_mode}")
+    assert upstream.cmd(*clients).stdout == []
+    with ControlModeEngine.for_server(upstream) as control:
+        assert control.connection.args == ("-S", address)
+        routed = Server(engine=control)
+        assert routed.cmd(*display).stdout == [address]
+        assert upstream.cmd(*clients).stdout == ["1"]
+    assert upstream.cmd(*clients).stdout == []
+
+
 def test_async_engine_mismatch_closes_coroutine_without_warning() -> None:
     """Passing an async engine to synchronous Server raises cleanly with zero warnings.
 
