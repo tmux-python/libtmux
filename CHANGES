@@ -82,6 +82,12 @@ teardown.
 
 ### Fixes
 
+#### Use UTF-8 for typed tmux text (#953)
+
+Typed session and window names and internal format strings retain Unicode when
+Python starts in an ASCII locale. Filesystem arguments keep their original
+bytes. This applies to subprocess and control-mode commands.
+
 #### Control commands retain delivery status (#739)
 
 {class}`~libtmux.engine.ControlModeEngine` can fall back to a subprocess if
