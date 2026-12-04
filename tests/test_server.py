@@ -696,7 +696,7 @@ def test_new_session_keeps_its_socket_for_follow_up_reads(
 
 
 def test_new_session_keeps_initial_native_socket_root_fallback(
-    tmp_path: pathlib.Path,
+    tmp_path_factory: pytest.TempPathFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """If a missing root becomes available after lookup, keep the fallback daemon."""
@@ -710,12 +710,14 @@ def test_new_session_keeps_initial_native_socket_root_fallback(
     monkeypatch.delenv("TMUX_TMPDIR", raising=False)
     name = f"libtmux_fallback_{next(namer)}"
     fallback = Server(socket_name=name, config_file=os.devnull)
-    alternate_root = tmp_path / "other"
+    # Keep the native socket address short under pytest-xdist worker directories.
+    root = tmp_path_factory.mktemp("sock")
+    alternate_root = root / "other"
     alternate_root.mkdir()
     alternate_path = resolve_socket_path(name, {"TMUX_TMPDIR": str(alternate_root)})
     alternate_path.parent.mkdir(mode=0o700)
     alternate = Server(socket_path=alternate_path, config_file=os.devnull)
-    missing_root = tmp_path / "missing"
+    missing_root = root / "missing"
 
     class ChangingServer(Server):
         def has_session(self, target_session: str, exact: bool = True) -> bool:
