@@ -115,6 +115,16 @@ A control-mode reply carries one payload. The engine returns it as stdout on
 `%end` and as stderr on `%error`. Use `SubprocessEngine` to collect separate
 process streams and the native exit status.
 
+Use `TmuxRequest.from_args()` to preserve native tmux CLI arguments, including
+attached command separators and escapes. `request.commands` describes the
+groups for inspection. `request.command_args` gives engines the CLI tail to
+dispatch. Construct `TmuxRequest(commands=...)` to supply structured command
+groups whose trailing semicolons are data.
+
+The control engine pipelines selected canonical commands with arguments it
+can represent in the control protocol. Requests using aliases, abbreviations,
+or native CLI escapes use the subprocess engine.
+
 ## Capabilities and generation fences
 
 {meth}`Server.capabilities() <libtmux.Server.capabilities>` queries the
