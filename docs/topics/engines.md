@@ -119,11 +119,12 @@ Use `TmuxRequest.from_args()` to preserve native tmux CLI arguments, including
 attached command separators and escapes. `request.commands` describes the
 groups for inspection. `request.command_args` gives engines the CLI tail to
 dispatch. Construct `TmuxRequest(commands=...)` to supply structured command
-groups whose trailing semicolons are data.
+groups with literal semicolons and backslashes in arguments.
 
-The control engine pipelines selected canonical commands with arguments it
-can represent in the control protocol. Requests using aliases, abbreviations,
-or native CLI escapes use the subprocess engine.
+The control engine pipelines selected canonical command names with arguments
+it can represent in the control protocol. Other names and native CLI escapes
+use the subprocess engine. A server can configure an alias with one of the
+selected names. The command that alias runs may have an empty control reply.
 
 ## Capabilities and generation fences
 
