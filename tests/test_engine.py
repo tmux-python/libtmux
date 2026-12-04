@@ -188,12 +188,13 @@ def test_native_command_entry_points_preserve_argv(
 ) -> None:
     """Let native tmux parse terminators and pre-escaped literals."""
     srv = session.server
+    connection = srv.connection
     argv = ("display-message", "-p", *tail)
     caps = srv.capabilities()
     guard = DaemonGuard(pid=caps.pid, start_time=caps.start_time)
     for result in (
         srv.cmd(*argv),
-        tmux_cmd(f"-L{srv.socket_name}", *argv),
+        tmux_cmd(*connection.args, *argv, tmux_bin=connection.tmux_bin),
         srv.cmd(*argv, daemon_guard=guard),
     ):
         assert result.returncode == 0, result.stderr
