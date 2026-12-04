@@ -144,7 +144,8 @@ Pane(%... Window(@... ..., Session($... ...)))
 ## Pane level
 
 A {class}`~libtmux.Pane` is the leaf of the hierarchy. From a pane you can walk
-all the way back up to its window, session, and server:
+all the way back up to its window, session, and server. The server on a
+newly created session and its descendants keeps the socket that created them:
 
 ```python
 >>> pane = window.panes[0]
@@ -152,7 +153,7 @@ all the way back up to its window, session, and server:
 True
 >>> pane.session.session_id == session.session_id
 True
->>> pane.server is server
+>>> pane.server is session.server
 True
 ```
 

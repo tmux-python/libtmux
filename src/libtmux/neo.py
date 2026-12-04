@@ -15,7 +15,6 @@ from libtmux.common import (
     _resolve_timeout,
     get_version,
     raise_if_stderr,
-    tmux_cmd,
 )
 from libtmux.formats import FORMAT_SEPARATOR, Format
 
@@ -1193,22 +1192,21 @@ def fetch_objs(
     tmux_version = _resolve_server_version(server)
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    tmux_cmds: list[str | int] = [list_cmd]
+    tmux_args: list[str | int] = []
 
     if list_extra_args is not None and isinstance(list_extra_args, Iterable):
-        tmux_cmds.extend(list(list_extra_args))
+        tmux_args.extend(list_extra_args)
 
     if filter is not None:
-        tmux_cmds.extend(["-f", str(filter)])
+        tmux_args.extend(["-f", str(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+    tmux_args.append(f"-F{format_string}")
 
-    proc = tmux_cmd(
-        *tmux_cmds,
+    proc = server._run_command(
+        list_cmd,
+        *tmux_args,
         client_args=("-u",),
-        engine=server.engine,
         timeout=effective_timeout,
-        _check_socket_path=True,
     )
 
     raise_if_stderr(proc, list_cmd)

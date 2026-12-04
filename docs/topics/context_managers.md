@@ -40,11 +40,9 @@ Import `libtmux`:
 
 ## Server context manager
 
-A {class}`~libtmux.Server` is a handle on a socket, not a connection. The same
-handle addresses a daemon whether or not your process started it, and a bare
-`Server()` addresses the default socket — usually the tmux you have been
-working in all day. Scoping one to a block is not grounds to destroy it, so
-leaving the block changes nothing:
+A {class}`~libtmux.Server` addresses a daemon by its socket. `Server()`
+uses the current pane's socket when you construct it inside tmux, or the
+default socket outside tmux. Leaving the block keeps the daemon running:
 
 ```python
 >>> already_running = Server()

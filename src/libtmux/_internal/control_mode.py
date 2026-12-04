@@ -347,7 +347,9 @@ class ControlMode:
     _write_fd: int
 
     def __init__(self, server: Server, session: Session) -> None:
-        self.server = server
+        self.server = (
+            session.server if session.server._command_owner is server else server
+        )
         self.session = session
 
     def __enter__(self) -> t.Self:
@@ -395,10 +397,12 @@ class ControlMode:
         client_pid = str(self._proc.pid)
 
         def client_registered() -> bool:
-            result = self.server.cmd(
+            result = self.server._run_command(
                 "list-clients",
                 "-F",
                 "#{client_pid}\t#{client_name}",
+                env=client_env,
+                inherit_env=False,
             )
             for line in result.stdout:
                 pid, _, client_name = line.partition("\t")

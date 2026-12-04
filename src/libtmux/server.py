@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import contextvars
+import dataclasses
 import inspect
 import logging
 import math
@@ -22,19 +24,32 @@ import warnings
 from collections.abc import Mapping, Sequence
 
 from libtmux import exc
-from libtmux._compat import _UNSET, _UnsetType
+from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux._internal.connection import (
     ServerConnection,
     check_socket_args,
     merge_connection_constraints,
 )
 from libtmux._internal.env import (
+    DEFAULT_SOCKET_NAME,
+    TMUX,
+    TMUX_TMPDIR,
     check_socket_path_length,
-    resolve_ambient_socket_path,
+    inherited_socket_path,
+    named_socket_address,
+    resolve_socket_base,
+    resolve_socket_path,
     socket_path_from_env,
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
-from libtmux._internal.protocols import HasConnection, SupportsConnection
+from libtmux._internal.protocols import (
+    HasConnection,
+    SupportsCommandLine,
+    SupportsConnection,
+    SupportsTmuxVersion,
+    dispatch_command_line,
+    dispatch_execute,
+)
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.support.capabilities import (
     capability_since,
@@ -84,11 +99,30 @@ if t.TYPE_CHECKING:
     import types
     from typing import Self, TypeAlias
 
+    from libtmux.engine import TmuxRequest, TmuxResult
     from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
 
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+
+class _ClientContext(t.NamedTuple):
+    server: Server
+    env: Mapping[str, str] | None = None
+    socket_path: StrPath | None = None
+
+
+_CLIENT_CONTEXT: contextvars.ContextVar[_ClientContext | None] = contextvars.ContextVar(
+    "_CLIENT_CONTEXT", default=None
+)
+
+
+def _local_connection(engine: TmuxEngine) -> ServerConnection | None:
+    if engine.endpoint is not None:
+        return None
+    connection = getattr(engine, "connection", None)
+    return connection if isinstance(connection, ServerConnection) else None
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -242,9 +276,8 @@ class Server(
     command, so you get the server as it is now and pay a round trip for it.
 
     Pass ``socket_name`` or ``socket_path`` to choose which server it
-    addresses. With neither, it addresses your default tmux server; a
-    ``socket_name`` of your own gives a separate server that leaves that one
-    alone.
+    addresses. With neither, it takes the socket from ``$TMUX`` when you
+    construct it inside a pane. Outside tmux it uses the default socket.
 
     **What is on here.** Members group by what you reach for them to do.
 
@@ -689,20 +722,13 @@ class Server(
         timeout: float | None = None,
         **kwargs: object,
     ) -> None:
-        EnvironmentMixin.__init__(self, "-g")
+        self._init_state()
         self._timeout = _validate_timeout(timeout)
         if self._timeout is not None:
             _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
         self._engine = engine
-        self._default_engine = None
-        self._adopted_engine = None
-        self._connection = None
-        self._connection_key = None
-        self._cached_capabilities = None
-        self._windows: list[WindowDict] = []
-        self._panes: list[PaneDict] = []
 
         if socket_path is not None:
             # ``socket_path`` is the one socket libtmux passes through
@@ -715,6 +741,8 @@ class Server(
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
+        elif engine is None or self._uses_ambient_socket(engine):
+            self.socket_path = inherited_socket_path()
 
         if config_file:
             self.config_file = config_file
@@ -727,6 +755,35 @@ class Server(
 
         if on_init is not None:
             on_init(self)
+
+    def _init_state(self) -> None:
+        EnvironmentMixin.__init__(self, "-g")
+        self._default_engine = None
+        self._adopted_engine = None
+        self._connection = None
+        self._connection_key = None
+        self._cached_capabilities = None
+        self._windows: list[WindowDict] = []
+        self._panes: list[PaneDict] = []
+
+    @staticmethod
+    def _uses_ambient_socket(engine: TmuxEngine) -> bool:
+        connection = _local_connection(engine)
+        return (
+            isinstance(engine, SupportsConnection)
+            and connection is not None
+            and not connection.names_server
+        )
+
+    @property
+    def _command_owner(self) -> Server:
+        return self
+
+    def _client_context(self) -> _ClientContext | None:
+        context = _CLIENT_CONTEXT.get()
+        if context is not None and context.server is self._command_owner:
+            return context
+        return None
 
     @property
     def timeout(self) -> float | None:
@@ -784,7 +841,14 @@ class Server(
             self.tmux_bin,
         )
         if self._connection is None or self._connection_key != key:
-            self._connection = ServerConnection.from_server(self)
+            connection = ServerConnection.from_server(self)
+            if not connection.names_server and (
+                self._engine is None or self._uses_ambient_socket(self._engine)
+            ):
+                connection = ServerConnection.of(
+                    connection.tmux_bin, (*connection.args, f"-L{DEFAULT_SOCKET_NAME}")
+                )
+            self._connection = connection
             self._connection_key = key
             self._cached_capabilities = None
         return self._connection
@@ -1175,30 +1239,25 @@ class Server(
         >>> TmuxServer(socket_path="/tmp/short/sock")._socket_args()
         ['-S/tmp/short/sock']
 
-        A bare server names no socket, and tmux falls back to its own default:
-
-        >>> TmuxServer()._socket_args()
-        []
-
-        A path too long to bind is refused here, before tmux is spawned:
+        >>> with monkeypatch.context() as m:
+        ...     m.delenv("TMUX", raising=False)
+        ...     TmuxServer()._socket_args()
+        ['-Ldefault']
 
         >>> try:
         ...     TmuxServer(socket_path="/tmp/" + "d" * 120 + "/sock")._socket_args()
         ... except exc.SocketPathTooLong as e:
         ...     print(e.length)
         130
-
-        .. versionadded:: 0.63
         """
-        socket = (
-            self._socket_key()
-            if self._endpoint_key() is None
-            else self.connection.socket
-        )
-        args: list[str] = []
-        if socket is not None:
-            kind, value = socket
-            args.append(f"-{'S' if kind == 'path' else 'L'}{value}")
+        context = self._client_context()
+        if context is not None and context.socket_path is not None:
+            socket = ("path", str(context.socket_path))
+        else:
+            connection = _local_connection(self.engine)
+            socket = (connection or self.connection).socket
+        kind, value = socket if socket is not None else ("name", DEFAULT_SOCKET_NAME)
+        args = [f"-{'S' if kind == 'path' else 'L'}{value}"]
         check_socket_args(args, env=env)
         return args
 
@@ -1308,7 +1367,49 @@ class Server(
 
             Renamed from ``.tmux`` to ``.cmd``.
         """
+        return self._run_command(
+            cmd,
+            *args,
+            target=target,
+            timeout=timeout,
+            client_args=client_args,
+            stdin=stdin,
+            env=env,
+            inherit_env=inherit_env,
+            cwd=cwd,
+            daemon_guard=daemon_guard,
+        )
+
+    def _run_command(
+        self,
+        cmd: str,
+        *args: StrPath | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+        client_args: Sequence[str] = (),
+        stdin: bytes | None = None,
+        env: Mapping[str, str] | None = None,
+        inherit_env: bool = True,
+        cwd: StrPath | None = None,
+        daemon_guard: DaemonGuard | None = None,
+    ) -> tmux_cmd:
+        """Apply the selected client context and dispatch through the engine."""
         effective_timeout = _resolve_timeout(timeout, self._timeout)
+        engine = self.engine
+        context = self._client_context()
+        if context is not None:
+            if context.env is not None:
+                invocation_env = dict(context.env) if inherit_env else {}
+                if env is not None:
+                    invocation_env.update(env)
+                if cmd == "new-session":
+                    if invocation_env.get(TMUX):
+                        del invocation_env[TMUX]
+                    client_args = ("-u", *client_args)
+                env = invocation_env
+                inherit_env = False
+            if context.socket_path is not None:
+                client_args = (*client_args, f"-S{context.socket_path}")
         cmd_args: list[StrPath | int] = (
             ["-t", str(target), *args] if target is not None else [*args]
         )
@@ -1317,7 +1418,7 @@ class Server(
             return tmux_cmd(
                 cmd,
                 *cmd_args,
-                engine=self.engine,
+                engine=engine,
                 client_args=client_args,
                 stdin=stdin,
                 timeout=effective_timeout,
@@ -3340,7 +3441,12 @@ class Server(
         client_flags: str | None = None,
         **kwargs: object,
     ) -> Session:
-        """Create new session, returns new :class:`Session`.
+        """Create a session and return its :class:`Session` handle.
+
+        The existence check, replacement, and creation use the same socket.
+        The returned session and its descendants retain that socket. Commands
+        on the original named or default server use the current socket root.
+        The creation client drops a nonempty ``$TMUX`` from its environment.
 
         Uses ``-P`` flag to print session info, ``-F`` for return formatting
         returns new Session object.
@@ -3435,12 +3541,42 @@ class Server(
             )
             raise ValueError(msg)
 
-        # A Format's name is known only after tmux expands it; tmux validates
-        # it then and refuses a duplicate itself.
         if isinstance(session_name, str):
             session_check_name(session_name)
 
-            if self.has_session(session_name):
+        client_env = os.environ.copy()
+        retained_path = None
+        tmux_version = (
+            normalize_version_for_loose(self._cached_capabilities.version)
+            if self._cached_capabilities is not None
+            else str(get_version(tmux_bin=self.tmux_bin))
+            if self._engine is None
+            else _resolve_server_version(self)
+        )
+        engine = self.engine
+        connection = (
+            _local_connection(engine)
+            if isinstance(engine, SupportsConnection)
+            else None
+        )
+        if (
+            connection is not None
+            and (socket := connection.socket) is not None
+            and socket[0] == "name"
+        ):
+            client_version = get_version(tmux_bin=connection.tmux_bin)
+            root = resolve_socket_base(
+                client_env, strict=client_version >= LooseVersion("3.9")
+            )
+            if client_env.get(TMUX_TMPDIR):
+                client_env[TMUX_TMPDIR] = str(root)
+            retained_path = named_socket_address(socket[1], root)
+
+        token = _CLIENT_CONTEXT.set(_ClientContext(self._command_owner, client_env))
+        try:
+            # A Format's name is known only after tmux expands it; tmux validates
+            # it then and refuses a duplicate itself.
+            if isinstance(session_name, str) and self.has_session(session_name):
                 if kill_session:
                     proc = self.cmd("kill-session", target=f"={session_name}")
                     raise_if_stderr(proc, "kill-session")
@@ -3458,94 +3594,69 @@ class Server(
                         msg,
                     )
 
-        logger.debug(
-            "creating session",
-            extra=object_extra(
-                "new-session",
-                socket=self.socket_path or self.socket_name,
-                session=None if session_name is None else str(session_name),
-            ),
-        )
-
-        tmux_version = (
-            normalize_version_for_loose(self._cached_capabilities.version)
-            if self._cached_capabilities is not None
-            else str(get_version(tmux_bin=self.tmux_bin))
-            if self._engine is None
-            else _resolve_server_version(self)
-        )
-        _fields, format_string = get_output_format("list-sessions", tmux_version)
-
-        tmux_args: tuple[str | int, ...] = (
-            "-P",
-            f"-F{format_string}",
-        )
-
-        if detach_others:
-            tmux_args += ("-D",)
-
-        if no_size:
-            tmux_args += ("-X",)
-
-        if client_flags is not None:
-            tmux_args += ("-f", client_flags)
-
-        if session_name is not None:
-            tmux_args += (escape_trailing_separator(f"-s{_format_arg(session_name)}"),)
-
-        if not attach:
-            tmux_args += ("-d",)
-
-        if start_directory:
-            tmux_args += (
-                "-c",
-                escape_trailing_separator(_format_path_arg(start_directory)),
+            logger.debug(
+                "creating session",
+                extra=object_extra(
+                    "new-session",
+                    socket=self.socket_path or self.socket_name,
+                    session=None if session_name is None else str(session_name),
+                ),
             )
 
-        if window_name:
-            tmux_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
+            _fields, format_string = get_output_format("list-sessions", tmux_version)
 
-        if x is not None:
-            tmux_args += ("-x", x)
-
-        if y is not None:
-            tmux_args += ("-y", y)
-
-        if environment:
-            for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
-
-        if window_command:
-            tmux_args += (escape_trailing_separator(window_command),)
-
-        if not _server_cmd_is_overridden(self):
-            clean_env = (
-                {k: v for k, v in os.environ.items() if k != "TMUX"}
-                if "TMUX" in os.environ
-                else None
+            tmux_args: tuple[str | int, ...] = (
+                "-P",
+                f"-F{format_string}",
             )
-            proc = self.cmd(
-                "new-session",
-                *tmux_args,
-                timeout=None if attach else _UNSET,
-                client_args=("-u",),
-                env=clean_env,
-                inherit_env=clean_env is None,
-            )
-        else:
-            saved_tmux = os.environ.pop("TMUX", None)
-            try:
-                if not attach:
-                    if self._timeout is not None:
-                        _ensure_server_cmd_supports_timeout(self)
-                    proc = self.cmd("new-session", *tmux_args)
-                elif _should_omit_unbounded_timeout(self):
-                    proc = self.cmd("new-session", *tmux_args)
-                else:
-                    proc = self.cmd("new-session", *tmux_args, timeout=None)
-            finally:
-                if saved_tmux is not None:
-                    os.environ["TMUX"] = saved_tmux
+
+            if detach_others:
+                tmux_args += ("-D",)
+
+            if no_size:
+                tmux_args += ("-X",)
+
+            if client_flags is not None:
+                tmux_args += ("-f", client_flags)
+
+            if session_name is not None:
+                tmux_args += (
+                    escape_trailing_separator(f"-s{_format_arg(session_name)}"),
+                )
+
+            if not attach:
+                tmux_args += ("-d",)
+
+            if start_directory:
+                tmux_args += (
+                    "-c",
+                    escape_trailing_separator(_format_path_arg(start_directory)),
+                )
+
+            if window_name:
+                tmux_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
+
+            if x is not None:
+                tmux_args += ("-x", x)
+
+            if y is not None:
+                tmux_args += ("-y", y)
+
+            if environment:
+                for k, v in environment.items():
+                    tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+
+            if window_command:
+                tmux_args += (escape_trailing_separator(window_command),)
+
+            if not attach or _should_omit_unbounded_timeout(self):
+                if self._timeout is not None:
+                    _ensure_server_cmd_supports_timeout(self)
+                proc = self.cmd("new-session", *tmux_args)
+            else:
+                proc = self.cmd("new-session", *tmux_args, timeout=None)
+        finally:
+            _CLIENT_CONTEXT.reset(token)
 
         raise_if_stderr(proc, "new-session")
 
@@ -3553,7 +3664,8 @@ class Server(
 
         session_data = parse_output(session_stdout, "list-sessions", tmux_version)
 
-        session = Session(server=self, **session_data)
+        server = self if retained_path is None else _SessionServer(self, retained_path)
+        session = Session(server=server, **session_data)
 
         logger.info(
             "session created",
@@ -3893,11 +4005,8 @@ class Server(
     def __repr__(self) -> str:
         """Representation of :class:`Server` object.
 
-        A server given neither ``socket_name`` nor ``socket_path`` talks to
-        whichever socket a bare tmux client would: ``$TMUX`` when it runs
-        inside a pane, and the path resolved from ``$TMUX_TMPDIR`` otherwise.
-        That is the path shown, so the repr names the server the object will
-        actually reach.
+        A bare server shows the socket inherited from ``$TMUX`` at
+        construction, or the default socket under ``$TMUX_TMPDIR``.
 
         Examples
         --------
@@ -3929,7 +4038,7 @@ class Server(
             return f"{self.__class__.__name__}(socket_name={self.socket_name})"
         if self.socket_path is not None:
             return f"{self.__class__.__name__}(socket_path={self.socket_path})"
-        return f"{self.__class__.__name__}(socket_path={resolve_ambient_socket_path()})"
+        return f"{self.__class__.__name__}(socket_path={resolve_socket_path()})"
 
     #
     # Legacy: Redundant stuff we want to remove
@@ -4120,6 +4229,161 @@ class Server(
             replacement="Server.sessions property",
             version="0.17.0",
         )
+
+
+class _SessionEngine:
+    """Address the retained socket through an engine that stays bound."""
+
+    def __init__(
+        self, source: TmuxEngine, connection: ServerConnection, socket_arg: str
+    ) -> None:
+        self._source = source
+        self.connection = connection
+        self._socket_arg = socket_arg
+
+    @property
+    def endpoint(self) -> None:
+        return None
+
+    def _route(self, request: TmuxRequest) -> TmuxRequest:
+        return dataclasses.replace(
+            request, client_args=(self._socket_arg, *request.client_args)
+        )
+
+    def execute(self, request: TmuxRequest) -> TmuxResult:
+        return dispatch_execute(self._source, self._route(request))
+
+    def command_line(self, request: TmuxRequest) -> tuple[str, ...]:
+        if isinstance(self._source, SupportsCommandLine):
+            return dispatch_command_line(self._source, self._route(request))
+        return self.connection.argv(
+            *request.client_args,
+            *request.command_args,
+            tmux_bin=request.tmux_bin or self.connection.tmux_bin or "tmux",
+        )
+
+    def tmux_version(self) -> str | None:
+        if isinstance(self._source, SupportsTmuxVersion):
+            return self._source.tmux_version()
+        return None
+
+
+class _SessionServer(Server):
+    """Retain a session's socket and delegate commands to the originating server."""
+
+    def __init__(self, owner: Server, socket_path: str) -> None:
+        self._owner = owner
+        self._init_state()
+        self.socket_path = socket_path
+
+    @property
+    def _command_owner(self) -> Server:
+        return self._owner
+
+    @property
+    def engine(self) -> TmuxEngine:
+        if self._owner._engine is None:
+            return super().engine
+
+        engine = self._owner.engine
+        assert isinstance(engine, SupportsConnection)
+        connection = engine.connection
+        socket_arg = f"-S{self.socket_path}"
+        target = ServerConnection.of(
+            connection.tmux_bin, (*connection.args, socket_arg)
+        )
+        cached = self._adopted_engine
+        if cached is not None and cached[0] is engine and cached[2] == target:
+            return cached[3]
+        try:
+            rebound = engine.with_connection(target)
+        except exc.EngineConfigurationMismatch:
+            # A persistent control engine sends an explicit socket through its fallback.
+            rebound = _SessionEngine(engine, target, socket_arg)
+        if not isinstance(rebound, HasConnection) or rebound.connection != target:
+            raise exc.EngineConfigurationMismatch(
+                engine,
+                "engine did not retain the session socket",
+                engine_connection=connection,
+                server_connection=target,
+            )
+        self._adopted_engine = (engine, connection, target, rebound)
+        return rebound
+
+    @property
+    def _timeout(self) -> float | None:
+        return self._owner.timeout
+
+    @_timeout.setter
+    def _timeout(self, value: float | None) -> None:
+        self._owner.timeout = value
+
+    @property
+    def tmux_bin(self) -> str | None:
+        return self._owner.tmux_bin
+
+    @tmux_bin.setter
+    def tmux_bin(self, value: str | None) -> None:
+        self._owner.tmux_bin = value
+
+    @property
+    def config_file(self) -> str | None:
+        return self._owner.config_file
+
+    @config_file.setter
+    def config_file(self, value: str | None) -> None:
+        self._owner.config_file = value
+
+    @property
+    def colors(self) -> int | None:
+        return self._owner.colors
+
+    @colors.setter
+    def colors(self, value: int | None) -> None:
+        self._owner.colors = value
+
+    def cmd(
+        self,
+        cmd: str,
+        *args: StrPath | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+        client_args: Sequence[str] = (),
+        stdin: bytes | None = None,
+        env: Mapping[str, str] | None = None,
+        inherit_env: bool = True,
+        cwd: StrPath | None = None,
+        daemon_guard: DaemonGuard | None = None,
+    ) -> tmux_cmd:
+        """Dispatch through the originating server with the retained socket."""
+        context = self._client_context() or _ClientContext(self._owner)
+        token = _CLIENT_CONTEXT.set(context._replace(socket_path=self.socket_path))
+        try:
+            if (
+                client_args
+                or stdin is not None
+                or env is not None
+                or not inherit_env
+                or cwd is not None
+                or daemon_guard is not None
+            ):
+                return self._owner.cmd(
+                    cmd,
+                    *args,
+                    target=target,
+                    timeout=timeout,
+                    client_args=client_args,
+                    stdin=stdin,
+                    env=env,
+                    inherit_env=inherit_env,
+                    cwd=cwd,
+                    daemon_guard=daemon_guard,
+                )
+            return _dispatch_scoped_cmd(
+                self._owner, cmd, *args, target=target, timeout=timeout
+            )
+        finally:
+            _CLIENT_CONTEXT.reset(token)
 
 
 _SERVER_CMD = Server.cmd

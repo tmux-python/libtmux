@@ -38,20 +38,23 @@ does with them, why the session id in `TMUX` goes stale, and the `env`
 mapping you hand `from_env` in tests instead of touching the real
 environment.
 
-tmux reads `TMUX` too — it is how tmux notices you are already inside a
-session and guards against nesting one. {meth}`Server.new_session()
-<libtmux.Server.new_session>` unsets it for the length of that one call
-and restores it afterward, so creating a session from inside a pane works
-without you arranging anything.
+With neither `socket_name` nor `socket_path`, a local
+{class}`~libtmux.Server` takes the socket from `TMUX` when you construct
+it inside a pane. It follows tmux's rule of reading up to the first comma.
+Use {meth}`~libtmux.Server.from_env` to read the full path from tmux's
+three-field value when the path itself contains a comma.
+
+{meth}`Server.new_session() <libtmux.Server.new_session>` drops a nonempty
+`TMUX` from its creation client's environment only. Your Python process
+keeps its environment. The existence check, replacement, and creation
+use the same socket. The returned session, windows, and panes keep that
+socket even if your named or default server later uses a different root.
 
 That leaves the two variables that *are* yours to set, and most people
-set neither. `TMUX_TMPDIR` is tmux's own — the directory it keeps sockets
-in. The tmux binary libtmux shells out to reads it, so it shapes which
-server a bare {class}`~libtmux.Server` lands on; pass `socket_name` or
-`socket_path` when you would rather name the server outright. libtmux
-reads it only to know where the socket lands, which is also how it can
-tell you that a deep `TMUX_TMPDIR` pushes the resolved path past what a
-UNIX socket address holds — {exc}`~libtmux.exc.SocketPathTooLong`, see
+set neither. `TMUX_TMPDIR` sets the directory for named and default
+sockets. Pass `socket_path` to choose a path directly. libtmux measures
+the socket address before launch and raises
+{exc}`~libtmux.exc.SocketPathTooLong` when it exceeds the native limit. See
 {ref}`socket_path_length`. `LIBTMUX_TMUX_FORMAT_SEPARATOR` is the one
 variable libtmux itself defines: an advanced override for the separator
 (default `␞`) it uses internally to parse tmux's format output — you'd

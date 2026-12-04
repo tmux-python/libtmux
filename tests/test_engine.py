@@ -75,8 +75,10 @@ def test_engine_public_surface_and_zero_eager_imports() -> None:
     assert hasattr(libtmux, "Server")
 
 
+@pytest.mark.parametrize("recorded", [False, True], ids=["fake", "recorded"])
 def test_fake_engine_drives_server_without_tmux_on_path(
     monkeypatch: pytest.MonkeyPatch,
+    recorded: bool,
 ) -> None:
     """FakeEngine satisfies TmuxEngine and drives Server with PATH empty.
 
@@ -94,7 +96,11 @@ def test_fake_engine_drives_server_without_tmux_on_path(
     fake.enqueue(stdout=b"hello\n")
     fake.enqueue(stdout=line.encode("utf-8"))
 
-    srv = Server(socket_name="offline_sock", engine=fake)
+    srv = (
+        Server(engine=RecordingEngine(fake))
+        if recorded
+        else Server(socket_name="offline_sock", engine=fake)
+    )
     assert isinstance(fake, TmuxEngine)
     assert srv.cmd("display-message", "-p", "hello").stdout == ["hello"]
 
@@ -430,11 +436,10 @@ def test_daemon_guard_fences_stale_server_generation(
             srv.kill(wait=True)
 
 
-def test_exec_engine_wraps_prefix_and_scopes_server_equality(
-    session: Session,
-) -> None:
+@pytest.mark.usefixtures("session")
+def test_exec_engine_wraps_prefix_and_scopes_server_equality(server: Server) -> None:
     """ExecEngine prepends wrapper argv and keeps distinct endpoints unequal."""
-    sock_name = session.server.socket_name
+    sock_name = server.socket_name
     assert sock_name is not None
 
     exec_engine = ExecEngine(("/usr/bin/env", "LIBTMUX_EXEC_WRAP=1"))
@@ -448,11 +453,10 @@ def test_exec_engine_wraps_prefix_and_scopes_server_equality(
     assert srv_a != srv_b
 
 
-def test_server_engine_configuration_mismatch_and_adoption(
-    session: Session,
-) -> None:
+@pytest.mark.usefixtures("session")
+def test_server_engine_configuration_mismatch_and_adoption(server: Server) -> None:
     """Unbound engines adopt Server socket flags; conflicting engines raise."""
-    sock_name = session.server.socket_name
+    sock_name = server.socket_name
     assert sock_name is not None
 
     adopted_srv = Server(socket_name=sock_name, engine=SubprocessEngine())
@@ -587,6 +591,34 @@ def test_control_factory_uses_the_server_engines_socket(session: Session) -> Non
         assert routed.cmd(*display).stdout == [address]
         assert upstream.cmd(*clients).stdout == ["1"]
     assert upstream.cmd(*clients).stdout == []
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+@pytest.mark.parametrize("recorded", [False, True], ids=["direct", "recorded"])
+def test_new_session_retains_queries_on_a_named_control_engine(
+    server: Server,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: bool,
+) -> None:
+    """Session refresh keeps the creation socket after the control client closes."""
+    with ControlModeEngine.for_server(server) as control:
+        engine = RecordingEngine(control) if recorded else control
+        owner = Server(engine=engine)
+        assert owner.sessions.get(session_id=session.session_id) is not None
+        created = owner.new_session("retained", window_command="exec /bin/cat")
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+
+    created.refresh()
+
+    assert created.session_name == "retained"
+    pane = created.active_window.active_pane
+    assert pane is not None
+    assert pane.cmd("display-message", "-p", "#{session_name}").stdout == ["retained"]
 
 
 def test_async_engine_mismatch_closes_coroutine_without_warning() -> None:

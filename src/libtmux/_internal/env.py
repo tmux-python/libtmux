@@ -97,13 +97,52 @@ def resolve_env(env: t.Mapping[str, str] | None = None) -> t.Mapping[str, str]:
     return os.environ if env is None else env
 
 
+def inherited_socket_path(env: t.Mapping[str, str] | None = None) -> str | None:
+    """Read the socket path a bare tmux client takes from ``$TMUX``."""
+    return resolve_env(env).get(TMUX, "").partition(",")[0] or None
+
+
+def named_socket_address(socket_name: str | None, base: pathlib.Path) -> str:
+    """Build the socket address without normalizing the supplied label."""
+    return f"{base}/tmux-{os.getuid()}/{socket_name or DEFAULT_SOCKET_NAME}"
+
+
+def resolve_socket_base(
+    env: t.Mapping[str, str] | None = None,
+    *,
+    strict: bool = False,
+) -> pathlib.Path:
+    """Resolve the named socket directory as tmux does before creating a session."""
+    tmpdir = resolve_env(env).get(TMUX_TMPDIR)
+    if not tmpdir:
+        return pathlib.Path(DEFAULT_SOCKET_DIR).resolve()
+
+    # From next-3.9, invalid roots are refused before tmux selects a socket.
+    root = pathlib.Path(tmpdir)
+    if strict and not root.is_absolute():
+        msg = f"socket directory {tmpdir} is not an absolute path"
+        raise exc.LibTmuxException(msg, subcommand="new-session")
+    if strict and ".." in root.parts:
+        msg = f"socket directory {tmpdir} contains .."
+        raise exc.LibTmuxException(msg, subcommand="new-session")
+
+    try:
+        return root.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        if strict:
+            detail = error.strerror if isinstance(error, OSError) else str(error)
+            msg = f"couldn't resolve socket directory {tmpdir} ({detail})"
+            raise exc.LibTmuxException(msg, subcommand="new-session") from error
+    return pathlib.Path(DEFAULT_SOCKET_DIR).resolve()
+
+
 def resolve_socket_path(
     socket_name: str | None = None,
     env: t.Mapping[str, str] | None = None,
 ) -> pathlib.Path:
     """Resolve the socket path tmux uses for *socket_name*.
 
-    tmux keeps its sockets in ``tmux-<euid>`` under ``$TMUX_TMPDIR``, falling
+    tmux keeps its sockets in ``tmux-<uid>`` under ``$TMUX_TMPDIR``, falling
     back to ``/tmp`` when that is unset or empty. ``$TMPDIR`` is deliberately
     not consulted -- tmux does not consult it either. The socket directory is
     resolved through symlinks, as tmux resolves it before binding, so a
@@ -113,7 +152,7 @@ def resolve_socket_path(
     the first of ``$TMUX_TMPDIR`` and ``/tmp`` that resolves, so a path that is
     not there -- or a broken symlink -- is never the one it binds, and
     measuring it would refuse a server tmux reaches without difficulty. A
-    directory it resolves but cannot create ``tmux-<euid>`` under is an error
+    directory it resolves but cannot create ``tmux-<uid>`` under is an error
     from tmux, not a fallback.
 
     The path is *computed*, not observed: it says where tmux would put the
@@ -153,13 +192,7 @@ def resolve_socket_path(
     >>> resolve_socket_path(env={"TMUX_TMPDIR": "/nonexistent-" + "d" * 200})
     PosixPath('/tmp/tmux-.../default')
     """
-    tmpdir = resolve_env(env).get(TMUX_TMPDIR) or DEFAULT_SOCKET_DIR
-    base = pathlib.Path(tmpdir)
-    if not base.exists():
-        base = pathlib.Path(DEFAULT_SOCKET_DIR)
-    return (
-        base.resolve() / f"tmux-{os.geteuid()}" / (socket_name or DEFAULT_SOCKET_NAME)
-    )
+    return pathlib.Path(named_socket_address(socket_name, resolve_socket_base(env)))
 
 
 def check_socket_path_length(
