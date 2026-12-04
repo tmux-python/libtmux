@@ -29,7 +29,7 @@ from libtmux._internal.invocation import (
 )
 from libtmux._internal.protocols import HasConnection
 from libtmux._internal.types import StrPath
-from libtmux.common import CmdArg, _resolve_timeout
+from libtmux.common import CmdArg, _command_output_lines, _resolve_timeout
 from libtmux.engine import AsyncTmuxEngine, TmuxRequest, TmuxResult
 from libtmux.neo import OutputsRaw, get_output_format, parse_output
 
@@ -123,20 +123,9 @@ class AsyncCommandResult:
         subcommand: str = "",
     ) -> AsyncCommandResult:
         """Adapt a raw :class:`~libtmux.engine.TmuxResult` with ``tmux_cmd`` parity."""
-        stdout_lines = result.stdout.decode("utf-8", errors="backslashreplace").split(
-            "\n"
+        stdout_lines, stderr_lines = _command_output_lines(
+            result.stdout, result.stderr, has_session=subcommand == "has-session"
         )
-        while stdout_lines and stdout_lines[-1] == "":
-            stdout_lines.pop()
-        stderr_lines = [
-            line
-            for line in result.stderr.decode("utf-8", errors="backslashreplace").split(
-                "\n"
-            )
-            if line
-        ]
-        if subcommand == "has-session" and stderr_lines and not stdout_lines:
-            stdout_lines = [stderr_lines[0]]
         return cls(
             cmd=list(result.argv),
             stdout=stdout_lines,
