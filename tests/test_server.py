@@ -578,6 +578,22 @@ def test_new_session_shell(server: Server) -> None:
     assert pane_start_command.replace('"', "") == cmd
 
 
+def test_new_session_starts_daemon_with_clean_client_env(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh server inherits the caller's environment with TMUX removed."""
+    monkeypatch.setenv("TMUX", "parent-client")
+    monkeypatch.setenv("LIBTMUX_TEST_INHERIT", "present")
+    server.new_session("child")
+    observed = server.cmd("show-environment", "-g", "TMUX")
+    assert observed.returncode != 0
+    assert observed.stdout == []
+    assert server.cmd("show-environment", "-g", "LIBTMUX_TEST_INHERIT").stdout == [
+        "LIBTMUX_TEST_INHERIT=present"
+    ]
+    assert os.environ["TMUX"] == "parent-client"
+
+
 def test_new_session_shell_env(server: Server) -> None:
     """Verify ``Server.new_session`` creates valid session running w/ command (#553).
 

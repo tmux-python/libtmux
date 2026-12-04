@@ -3580,6 +3580,7 @@ class Server(
                 timeout=None if attach else _UNSET,
                 client_args=("-u",),
                 env=clean_env,
+                inherit_env=clean_env is None,
             )
         else:
             saved_tmux = os.environ.pop("TMUX", None)
