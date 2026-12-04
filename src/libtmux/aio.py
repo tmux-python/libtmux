@@ -31,8 +31,8 @@ from libtmux.engine import (
     AsyncTmuxEngine,
     TmuxRequest,
     TmuxResult,
-    _build_process_env,
     _prepare_argv_and_guard,
+    _prepare_local_launch,
 )
 from libtmux.neo import OutputsRaw, _split_records, get_output_format, parse_output
 
@@ -206,8 +206,7 @@ class AsyncSubprocessEngine:
 
     async def execute(self, request: TmuxRequest) -> TmuxResult:
         """Execute *request* via :func:`asyncio.create_subprocess_exec`."""
-        argv, guard_marker = _prepare_argv_and_guard(self._conn, request)
-        proc_env = _build_process_env(request)
+        argv, guard_marker, proc_env = _prepare_local_launch(self._conn, request)
         stdin_mode = (
             asyncio.subprocess.PIPE
             if request.stdin is not None
