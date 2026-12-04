@@ -196,3 +196,19 @@ def test_replay_engine_exhausts_stateful_sequences() -> None:
     assert srv.cmd("list-sessions", "-F", "#S").stdout == ["after"]
     with pytest.raises(exc.UnscriptedCommand, match="answered 2 times"):
         srv.cmd("list-sessions", "-F", "#S")
+
+
+def test_async_result_matches_classic_decoded_lines() -> None:
+    """Both adapters keep the same decoded lines and original output bytes."""
+    from libtmux.common import tmux_cmd
+    from libtmux.test import FakeEngine
+
+    stdout, stderr = b"one\r\ntwo\rthree\n\n", b"\xff\r\n\rproblem\r"
+    raw = TmuxResult(argv=("tmux", "display-message"), stdout=stdout, stderr=stderr)
+    classic = tmux_cmd(
+        "display-message", engine=FakeEngine(stdout=stdout, stderr=stderr)
+    )
+    result = AsyncCommandResult.from_raw(raw)
+    assert result.stdout == classic.stdout == ["one", "two", "three"]
+    assert result.stderr == classic.stderr == [r"\xff", "problem"]
+    assert (result.raw_stdout, result.raw_stderr) == (stdout, stderr)
