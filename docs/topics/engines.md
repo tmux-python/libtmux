@@ -2,9 +2,9 @@
 
 # Engines
 
-Every tmux command libtmux runs goes through an **engine**: an object that
-takes a {class}`~libtmux.engine.TmuxRequest` and returns a lossless raw-byte
-{class}`~libtmux.engine.TmuxResult`.
+{meth}`~libtmux.Server.cmd` and the object methods that call it send a
+{class}`~libtmux.engine.TmuxRequest` to an **engine**. The engine returns a
+{class}`~libtmux.engine.TmuxResult` with the command status and output bytes.
 
 By default, {class}`~libtmux.Server` uses
 {class}`~libtmux.engine.SubprocessEngine`, which spawns the `tmux` executable
