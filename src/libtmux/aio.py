@@ -326,10 +326,14 @@ async def adispatch(
 async def adispatch_batch(
     engine: AsyncTmuxEngine,
     commands: Sequence[Sequence[CmdArg] | TmuxRequest],
+    *,
+    timeout: float | None = None,
 ) -> list[AsyncCommandResult]:
-    """Execute a batch of commands over *engine*, using ``execute_batch`` if present."""
+    """Apply the timeout to command vectors. Explicit requests keep their own."""
     requests = [
-        item if isinstance(item, TmuxRequest) else TmuxRequest.from_args(*item)
+        item
+        if isinstance(item, TmuxRequest)
+        else TmuxRequest.from_args(*item, timeout=timeout)
         for item in commands
     ]
     if isinstance(engine, _SupportsAsyncBatchExecution):
@@ -474,8 +478,8 @@ class AsyncServer:
         self,
         commands: Sequence[Sequence[CmdArg] | TmuxRequest],
     ) -> list[AsyncCommandResult]:
-        """Execute a sequence of commands asynchronously in order."""
-        return await adispatch_batch(self.engine, commands)
+        """Apply the server timeout to vectors. Explicit requests keep their own."""
+        return await adispatch_batch(self.engine, commands, timeout=self._timeout)
 
     async def is_alive(self) -> bool:
         """Return ``True`` when ``list-sessions`` exits zero."""
