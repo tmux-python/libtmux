@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import subprocess
 import typing as t
 from collections.abc import Mapping, Sequence
@@ -20,17 +19,21 @@ from libtmux._internal.connection import (
 from libtmux._internal.daemon_guard import (
     DaemonGuard,
     is_daemon_guard_refusal,
-    wrap_daemon_guard,
 )
 from libtmux._internal.invocation import (
-    flatten_commands,
     raise_if_unusable_tmux,
     validate_timeout,
 )
 from libtmux._internal.protocols import HasConnection
 from libtmux._internal.types import StrPath
 from libtmux.common import CmdArg, _command_output_lines, _resolve_timeout
-from libtmux.engine import AsyncTmuxEngine, TmuxRequest, TmuxResult
+from libtmux.engine import (
+    AsyncTmuxEngine,
+    TmuxRequest,
+    TmuxResult,
+    _build_process_env,
+    _prepare_argv_and_guard,
+)
 from libtmux.neo import OutputsRaw, _split_records, get_output_format, parse_output
 
 __all__ = (
@@ -63,14 +66,6 @@ async def _reap_async_process(process: asyncio.subprocess.Process) -> None:
     if isinstance(transport, asyncio.BaseTransport):
         transport.close()
     await process.wait()
-
-
-def _build_env(request: TmuxRequest) -> dict[str, str] | None:
-    if not request.inherit_env:
-        return dict(request.env) if request.env is not None else {}
-    if request.env is not None:
-        return {**os.environ, **request.env}
-    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,29 +201,13 @@ class AsyncSubprocessEngine:
 
     def command_line(self, request: TmuxRequest) -> tuple[str, ...]:
         """Render the full argv *request* would execute."""
-        commands = request.commands
-        if request.daemon_guard is not None:
-            commands, _marker = wrap_daemon_guard(commands, request.daemon_guard)
-        flat = flatten_commands(commands, check_imsg_limits=True)
-        return self._conn.argv(
-            *request.client_args,
-            *flat,
-            tmux_bin=request.tmux_bin,
-        )
+        argv, _ = _prepare_argv_and_guard(self._conn, request)
+        return argv
 
     async def execute(self, request: TmuxRequest) -> TmuxResult:
         """Execute *request* via :func:`asyncio.create_subprocess_exec`."""
-        commands = request.commands
-        guard_marker: str | None = None
-        if request.daemon_guard is not None:
-            commands, guard_marker = wrap_daemon_guard(commands, request.daemon_guard)
-        flat = flatten_commands(commands, check_imsg_limits=True)
-        argv = self._conn.argv(
-            *request.client_args,
-            *flat,
-            tmux_bin=request.tmux_bin,
-        )
-        proc_env = _build_env(request)
+        argv, guard_marker = _prepare_argv_and_guard(self._conn, request)
+        proc_env = _build_process_env(request)
         stdin_mode = (
             asyncio.subprocess.PIPE
             if request.stdin is not None
