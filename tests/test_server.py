@@ -24,6 +24,7 @@ import pytest
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
+from libtmux._internal import connection
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
@@ -434,42 +435,36 @@ def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
         assert myserver.is_alive()
 
 
-def test_socket_args_covers_every_tmux_spawn(
+def test_classic_local_launches_check_socket_length(
     monkeypatch: pytest.MonkeyPatch,
     session: Session,
 ) -> None:
-    """Every code path that spawns tmux builds its socket flags in one place.
-
-    The measurement is only as total as the argv construction it rides on, so
-    this pins the audit: each spawn site is exercised against a live server and
-    asserted to have gone through :meth:`Server._socket_args`.
-    """
+    """Classic queries and the standalone control client share socket preflight."""
     server = session.server
-    calls: list[list[str]] = []
-    real = Server._socket_args
+    calls: list[str] = []
+    real = connection.check_socket_path_length
 
-    def spy(self: Server, env: t.Mapping[str, str] | None = None) -> list[str]:
-        args = real(self, env)
-        calls.append(args)
-        return args
+    def spy(socket_path: StrPath, **kwargs: str | None) -> None:
+        real(socket_path, **kwargs)
+        calls.append(str(socket_path))
 
-    monkeypatch.setattr(Server, "_socket_args", spy)
+    monkeypatch.setattr(connection, "check_socket_path_length", spy)
 
     server.cmd("list-sessions")
-    assert calls, "Server.cmd did not build socket flags via _socket_args"
+    assert calls
 
     calls.clear()
     server.raise_if_dead()
-    assert calls, "Server.raise_if_dead did not build socket flags via _socket_args"
+    assert calls
 
     calls.clear()
     assert server.sessions
-    assert calls, "neo.fetch_objs did not build socket flags via _socket_args"
+    assert calls
 
     calls.clear()
     with ControlMode(server=server, session=session) as ctl:
         assert ctl.client_name != ""
-    assert calls, "ControlMode did not build socket flags via _socket_args"
+    assert calls
 
 
 def test_socket_path_too_long_raises_on_raise_if_dead(
