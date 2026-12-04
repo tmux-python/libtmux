@@ -692,11 +692,14 @@ class ControlModeEngine:
         *,
         default_timeout: float = 10.0,
     ) -> ControlModeEngine:
-        """Build a control-mode engine targeting *server*'s socket."""
-        return cls(
-            ServerConnection.from_server(server),
-            default_timeout=default_timeout,
-        )
+        """Build a control-mode engine using *server*'s effective local connection."""
+        engine: object = getattr(server, "engine", None)
+        connection: object = None
+        if isinstance(engine, TmuxEngine) and engine.endpoint is None:
+            connection = getattr(engine, "connection", None)
+        if not isinstance(connection, ServerConnection):
+            connection = ServerConnection.from_server(server)
+        return cls(connection, default_timeout=default_timeout)
 
     @property
     def connection(self) -> ServerConnection:
