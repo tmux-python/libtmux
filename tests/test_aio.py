@@ -214,6 +214,29 @@ def test_async_result_matches_classic_decoded_lines() -> None:
     assert (result.raw_stdout, result.raw_stderr) == (stdout, stderr)
 
 
+def test_async_grouped_has_session_matches_classic_stdout(session: Session) -> None:
+    """A later has-session failure uses the classic decoded stdout projection."""
+    server = session.server
+    args = (
+        "set-option",
+        "-g",
+        "@async-projection",
+        "ready",
+        ";",
+        "has-session",
+        "-t",
+        "=async-projection-missing",
+    )
+    classic = server.cmd(*args)
+    result = asyncio.run(AsyncServer(socket_name=server.socket_name).cmd(*args))
+
+    assert result.returncode == classic.returncode == 1
+    assert result.raw_stdout == classic.raw_stdout == b""
+    assert result.raw_stderr == classic.raw_stderr != b""
+    assert result.stderr == classic.stderr
+    assert result.stdout == classic.stdout == classic.stderr[:1]
+
+
 def test_async_batch_keeps_explicit_request_timeout() -> None:
     """Per-request timeout choices survive a server default."""
 
