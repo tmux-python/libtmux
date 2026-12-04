@@ -371,6 +371,15 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 
 
+def _raise_if_command_failed(proc: tmux_cmd, subcommand: str) -> None:
+    """Raise for stderr or an unsuccessful exit from a tmux command."""
+    raise_if_stderr(proc, subcommand)
+    if proc.returncode == 0:
+        return
+    msg = f"exited with status {proc.returncode}"
+    raise exc.LibTmuxException(msg, subcommand=subcommand)
+
+
 def _resolve_timeout(
     timeout: float | _UnsetType | None,
     default: float | None,
