@@ -141,7 +141,7 @@ def temp_window(
 
     >>> with temp_window(session) as window:
     ...     window.split()
-    Pane(%4 Window(@3 2:libtmux_..., Session($1 libtmux_...)))
+    Pane(%4)
     """
     resolved_window_name = (
         get_test_window_name(session) if window_name is None else window_name

@@ -178,7 +178,7 @@ class Session(
     Window(@1 ...:..., Session($1 ...))
 
     >>> session.active_pane
-    Pane(%1 Window(@1 ...:..., Session($1 ...)))
+    Pane(%1)
 
     The session can be used as a context manager to ensure proper cleanup:
 
