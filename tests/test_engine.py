@@ -483,6 +483,58 @@ def test_server_equality_uses_the_injected_socket(session: Session) -> None:
     assert direct == injected == grouped
 
 
+@pytest.mark.parametrize("selector", ["injected", "request", "positional", "label"])
+def test_server_preflights_the_selected_socket(
+    selector: str,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reach the requested daemon even if the unused socket would be too long."""
+    address = session.server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+    root = tmp_path / ("d" * 120)
+    root.mkdir()
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", str(root))
+    command = ("display-message", "-p", "#{socket_path}")
+    if selector == "injected":
+        server = Server(engine=SubprocessEngine.of(server_args=("-S", address)))
+        result = server.cmd(*command)
+        assert server.sessions.get(session_id=session.session_id) is not None
+    elif selector == "request":
+        result = Server().cmd(*command, client_args=("-S", address, "-L", "x" * 120))
+    elif selector == "positional":
+        result = Server().cmd("-S", address, *command)
+    else:
+        socket = pathlib.Path(address)
+        result = Server(socket_name="x" * 120).cmd(
+            *command,
+            client_args=("-L", socket.name),
+            env={"TMUX_TMPDIR": str(socket.parent.parent)},
+            inherit_env=False,
+        )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == [address]
+
+
+def test_server_preflights_the_last_explicit_socket(
+    session: Session, tmp_path: pathlib.Path
+) -> None:
+    """A later explicit socket overrides the shorter socket on the engine."""
+    address = session.server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+    engine = SubprocessEngine.of(server_args=("-S", address))
+    direct = Server(engine=engine)
+    oversized = str(tmp_path / ("d" * 120) / "sock")
+    with pytest.raises(exc.SocketPathTooLong) as error:
+        direct.cmd("list-sessions", client_args=("-S", oversized))
+    assert str(error.value.socket_path) == oversized
+    assert engine.execute(TmuxRequest.from_args("list-sessions")).returncode == 0
+    invalid = TmuxRequest.from_args("-S", oversized, "list-sessions")
+    assert engine.execute(invalid).returncode != 0
+    simulated = Server(socket_name="d" * 120, engine=FakeEngine(stdout=b"memory\n"))
+    assert simulated.cmd("list-sessions").stdout == ["memory"]
+
+
 @pytest.mark.skipif(
     not has_gte_version("3.7"),
     reason="ControlModeEngine requires tmux >= 3.7",

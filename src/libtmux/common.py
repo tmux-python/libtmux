@@ -555,6 +555,7 @@ class tmux_cmd:
         inherit_env: bool = True,
         cwd: StrPath | None = None,
         daemon_guard: DaemonGuard | None = None,
+        _check_socket_path: bool = False,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
         runner: TmuxEngine = (
@@ -569,6 +570,7 @@ class tmux_cmd:
             inherit_env=inherit_env,
             cwd=cwd,
             daemon_guard=daemon_guard,
+            _check_socket_path=_check_socket_path,
         )
 
         rendered_cmd: tuple[str, ...] = ()

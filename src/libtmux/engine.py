@@ -14,7 +14,7 @@ import typing as t
 from dataclasses import dataclass, field
 
 from libtmux import exc
-from libtmux._internal.connection import ServerConnection
+from libtmux._internal.connection import ServerConnection, check_socket_args
 from libtmux._internal.control_mode import (
     ControlFrame,
     ControlModeParser,
@@ -124,6 +124,9 @@ class TmuxRequest:
         kw_only=True,
         repr=False,
     )
+    _check_socket_path: bool = field(
+        default=False, kw_only=True, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Normalize and validate command and client tokens."""
@@ -164,6 +167,7 @@ class TmuxRequest:
         cwd: StrPath | None = None,
         daemon_guard: DaemonGuard | None = None,
         tmux_bin: StrPath | None = None,
+        _check_socket_path: bool = False,
     ) -> TmuxRequest:
         """Build a request that preserves native tmux CLI tokens.
 
@@ -193,6 +197,7 @@ class TmuxRequest:
             daemon_guard=daemon_guard,
             tmux_bin=str(tmux_bin) if tmux_bin is not None else None,
             _native_command_args=split.command_args,
+            _check_socket_path=_check_socket_path,
         )
 
     @property
@@ -313,6 +318,18 @@ def _prepare_argv_and_guard(
     return argv, guard_marker
 
 
+def _prepare_local_launch(
+    connection: ServerConnection, request: TmuxRequest
+) -> tuple[tuple[str, ...], str | None, dict[str, str] | None]:
+    argv, guard_marker = _prepare_argv_and_guard(connection, request)
+    proc_env = _build_process_env(request)
+    if request._check_socket_path:
+        if proc_env is None:
+            proc_env = dict(os.environ)
+        check_socket_args(argv[1:], env=proc_env, cwd=request.cwd)
+    return argv, guard_marker, proc_env
+
+
 def _to_bytes(data: bytes | str | None) -> bytes:
     if data is None:
         return b""
@@ -325,8 +342,8 @@ def _run_popen_request(
     argv: tuple[str, ...],
     request: TmuxRequest,
     guard_marker: str | None,
+    proc_env: dict[str, str] | None,
 ) -> TmuxResult:
-    proc_env = _build_process_env(request)
     cmd_list = list(argv)
     try:
         if request.stdin is None and proc_env is None and request.cwd is None:
@@ -479,8 +496,8 @@ class SubprocessEngine:
 
     def execute(self, request: TmuxRequest) -> TmuxResult:
         """Execute *request* via :class:`subprocess.Popen` in binary mode."""
-        argv, guard_marker = _prepare_argv_and_guard(self._conn, request)
-        return _run_popen_request(argv, request, guard_marker)
+        argv, guard_marker, proc_env = _prepare_local_launch(self._conn, request)
+        return _run_popen_request(argv, request, guard_marker, proc_env)
 
     def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* sequentially, one process per request."""
@@ -488,8 +505,7 @@ class SubprocessEngine:
 
     def spawn_client(self, request: TmuxRequest) -> ClientProcess:
         """Spawn *request* without waiting for completion."""
-        argv, _marker = _prepare_argv_and_guard(self._conn, request)
-        proc_env = _build_process_env(request)
+        argv, _marker, proc_env = _prepare_local_launch(self._conn, request)
         try:
             process = subprocess.Popen(
                 argv,
@@ -587,7 +603,9 @@ class ExecEngine:
         """Execute *request* through the wrapper prefix."""
         tmux_argv, guard_marker = _prepare_argv_and_guard(self._conn, request)
         full_argv = (*self._prefix, *tmux_argv)
-        return _run_popen_request(full_argv, request, guard_marker)
+        return _run_popen_request(
+            full_argv, request, guard_marker, _build_process_env(request)
+        )
 
     def execute_batch(self, requests: Sequence[TmuxRequest]) -> list[TmuxResult]:
         """Execute *requests* sequentially through the wrapper prefix."""
@@ -756,10 +774,15 @@ class ControlModeEngine:
             raise exc.VersionTooLow(msg)
         self._version_checked = True
 
-    def _ensure_connected_locked(self, timeout: float) -> subprocess.Popen[bytes]:
+    def _ensure_connected_locked(
+        self, timeout: float, *, check_socket: bool
+    ) -> subprocess.Popen[bytes]:
         if self._proc is not None and self._proc.poll() is None:
             return self._proc
         self._close_locked()
+        client_env = dict(os.environ) if check_socket else None
+        if check_socket:
+            check_socket_args(self._conn.args, env=client_env)
         self._ensure_version_supported()
 
         # Check that the server is reachable before spawning `-u -C` without a
@@ -769,6 +792,8 @@ class ControlModeEngine:
             TmuxRequest(
                 commands=(("list-sessions", "-F", "#{session_id}"),),
                 client_args=("-u",),
+                env=client_env,
+                inherit_env=client_env is None,
             )
         )
         if probe.returncode != 0 or not probe.stdout.strip():
@@ -788,6 +813,7 @@ class ControlModeEngine:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=client_env,
             )
         except OSError as error:
             raise_if_unusable_tmux(error)
@@ -901,7 +927,9 @@ class ControlModeEngine:
 
         with self._lock:
             try:
-                self._ensure_connected_locked(timeout=timeout)
+                self._ensure_connected_locked(
+                    timeout=timeout, check_socket=request._check_socket_path
+                )
             except exc.TmuxCommandTimeout:
                 raise
             except exc.TmuxTransportError:
@@ -948,7 +976,10 @@ class ControlModeEngine:
 
         with self._lock:
             try:
-                self._ensure_connected_locked(timeout=timeout)
+                self._ensure_connected_locked(
+                    timeout=timeout,
+                    check_socket=any(req._check_socket_path for req in requests),
+                )
             except exc.TmuxCommandTimeout:
                 raise
             except exc.TmuxTransportError:

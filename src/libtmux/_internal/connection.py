@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import pathlib
 import shutil
 import typing as t
 from dataclasses import dataclass, field
 
 from libtmux import exc
+from libtmux._internal.env import (
+    DEFAULT_SOCKET_NAME,
+    TMUX,
+    TMUX_TMPDIR,
+    check_socket_path_length,
+    resolve_env,
+    resolve_socket_path,
+)
 from libtmux._internal.invocation import parse_client_options
 
 if t.TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
+    from libtmux._internal.invocation import ClientOption
     from libtmux._internal.types import StrPath
 
 
@@ -83,13 +93,13 @@ class ConnectionResolution:
     missing: tuple[str, ...] = ()
 
 
-def _connection_settings(args: t.Sequence[str]) -> _ConnectionSettings:
+def _connection_settings(options: Sequence[ClientOption]) -> _ConnectionSettings:
     socket_name: str | None = None
     socket_path: str | None = None
     config_files: list[str] = []
     colors: int | None = None
 
-    for opt in parse_client_options(args):
+    for opt in options:
         if opt.name == "2":
             colors = 256
         elif opt.name == "8":
@@ -106,6 +116,44 @@ def _connection_settings(args: t.Sequence[str]) -> _ConnectionSettings:
         socket_path=socket_path,
         config_files=tuple(config_files),
         colors=colors,
+    )
+
+
+def check_socket_args(
+    args: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    cwd: pathlib.Path | None = None,
+) -> None:
+    """Check the local Unix address selected by the client's argv and environment."""
+    options = parse_client_options(args)
+    if any(option.name == "V" for option in options):
+        return
+    socket = _connection_settings(options).socket
+    if socket is not None and socket[0] == "path":
+        check_socket_path_length(socket[1])
+        return
+
+    env = resolve_env(env)
+    if socket is None and (inherited := env.get(TMUX, "").partition(",")[0]):
+        check_socket_path_length(inherited)
+        return
+
+    tmpdir = env.get(TMUX_TMPDIR) or None
+    directory_env = env
+    if (
+        cwd is not None
+        and tmpdir is not None
+        and not pathlib.Path(tmpdir).is_absolute()
+    ):
+        directory_env = {**env, TMUX_TMPDIR: str(cwd / tmpdir)}
+    directory = resolve_socket_path(env=directory_env).parent
+    name = socket[1] if socket is not None else None
+    label = DEFAULT_SOCKET_NAME if name is None else name
+    check_socket_path_length(
+        f"{directory}/{label}",
+        socket_name=name,
+        env_var=TMUX_TMPDIR if tmpdir else None,
+        env_value=tmpdir,
     )
 
 
@@ -136,8 +184,8 @@ def merge_connection_constraints(
     ... ).connection
     ServerConnection(tmux_bin='/opt/tmux', args=('-Lwork',))
     """
-    current = _connection_settings(connection.args)
-    required = _connection_settings(constraints.args)
+    current = _connection_settings(parse_client_options(connection.args))
+    required = _connection_settings(parse_client_options(constraints.args))
     conflicts: list[str] = []
     missing: list[str] = []
     additions: list[str] = []
@@ -298,7 +346,7 @@ class ServerConnection:
     @property
     def socket(self) -> tuple[str, str] | None:
         """Return the effective socket kind and value from the client flags."""
-        return _connection_settings(self.args).socket
+        return _connection_settings(parse_client_options(self.args)).socket
 
     def resolve_bin(self) -> str:
         """Resolve and memoize the tmux binary path."""
