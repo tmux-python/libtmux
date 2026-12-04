@@ -49,15 +49,13 @@ def test_import_libtmux_does_not_load_aio() -> None:
 
 def test_async_subprocess_engine_and_server_live(session: Session) -> None:
     """AsyncSubprocessEngine and AsyncServer drive a live server cleanly."""
-    sock_name = session.server.socket_name
-    assert sock_name is not None
     engine = AsyncSubprocessEngine.for_server(session.server)
     assert isinstance(engine, AsyncTmuxEngine)
 
     async def exercise() -> tuple[
         AsyncCommandResult, list[AsyncCommandResult], bool, int
     ]:
-        srv = AsyncServer(socket_name=sock_name)
+        srv = AsyncServer(engine=engine)
         single = await srv.cmd("display-message", "-p", "async-ok")
         batch = await srv.cmd_batch(
             [
@@ -166,7 +164,7 @@ def test_recording_and_replay_engine_offline_round_trip(
 ) -> None:
     """RecordingEngine tapes serialize and replay offline, failing closed on misses."""
     recorder = RecordingEngine(SubprocessEngine.for_server(session.server))
-    live = Server(socket_name=session.server.socket_name, engine=recorder)
+    live = Server(engine=recorder)
     _ = live.sessions
     _ = live.cmd("display-message", "-p", "replayed")
 
@@ -228,7 +226,8 @@ def test_async_grouped_has_session_matches_classic_stdout(session: Session) -> N
         "=async-projection-missing",
     )
     classic = server.cmd(*args)
-    result = asyncio.run(AsyncServer(socket_name=server.socket_name).cmd(*args))
+    async_server = AsyncServer(engine=AsyncSubprocessEngine.for_server(server))
+    result = asyncio.run(async_server.cmd(*args))
 
     assert result.returncode == classic.returncode == 1
     assert result.raw_stdout == classic.raw_stdout == b""
@@ -263,7 +262,9 @@ def test_async_batch_keeps_explicit_request_timeout() -> None:
 
 def test_async_batch_inherits_timeout_for_command_vectors(session: Session) -> None:
     """A blocked first command times out before the next command dispatches."""
-    srv = AsyncServer(socket_name=session.server.socket_name, timeout=0.05)
+    srv = AsyncServer(
+        engine=AsyncSubprocessEngine.for_server(session.server), timeout=0.05
+    )
 
     async def exercise() -> None:
         with pytest.raises(exc.TmuxCommandTimeout):
@@ -292,7 +293,7 @@ def test_async_list_sessions_regroups_multiline_fields(
     workdir.mkdir()
     created = server.cmd("new-session", "-d", "-s", "worker", "-c", str(workdir))
     assert created.returncode == 0, created.stderr
-    srv = AsyncServer(socket_name=server.socket_name)
+    srv = AsyncServer(engine=AsyncSubprocessEngine.for_server(server))
     rows = asyncio.run(srv.list_sessions())
     paths = {row["session_name"]: row["session_path"] for row in rows}
     assert paths["worker"] == str(workdir)
@@ -303,7 +304,7 @@ def test_async_server_preserves_native_command_argv(session: Session) -> None:
     """The async subprocess sends the same native command vector as the classic API."""
     from libtmux.engine import DaemonGuard
 
-    srv = AsyncServer(socket_name=session.server.socket_name)
+    srv = AsyncServer(engine=AsyncSubprocessEngine.for_server(session.server))
     args = ("display-message", "-p", "first;", "display-message", "-p", "second")
     caps = session.server.capabilities()
     guard = DaemonGuard(pid=caps.pid, start_time=caps.start_time)
