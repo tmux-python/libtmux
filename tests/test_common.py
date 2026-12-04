@@ -52,35 +52,24 @@ def test_command_deadline_reaps_only_its_client(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Observe the real child because raising alone does not prove it was reaped."""
-    processes: list[subprocess.Popen[str]] = []
-    spawn = subprocess.Popen
+    processes: set[subprocess.Popen[bytes]] = set()
+    communicate = subprocess.Popen[bytes].communicate
 
-    def record(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
-        process = spawn(
-            command,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-        )
-        processes.append(process)
-        return process
+    def record_communicate(
+        process: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> tuple[bytes, bytes]:
+        processes.add(process)
+        return communicate(process, input=input, timeout=timeout)
 
     server.new_session(session_name="survives-deadline")
-    monkeypatch.setattr(subprocess, "Popen", record)
     with (
+        monkeypatch.context() as patch,
         caplog.at_level(logging.ERROR, logger="libtmux.common"),
         pytest.raises(exc.TmuxCommandTimeout, match="tmux command timed out") as caught,
     ):
+        patch.setattr(subprocess.Popen, "communicate", record_communicate)
         tmux_cmd(f"-L{server.socket_name}", "wait-for", "never-signalled", timeout=0.03)
     assert isinstance(caught.value, exc.TmuxTransportError)
     assert isinstance(caught.value, exc.LibTmuxException)
@@ -90,7 +79,7 @@ def test_command_deadline_reaps_only_its_client(
     assert caught.value.cmd[-2:] == ["wait-for", "never-signalled"]
     assert not caplog.records
     assert len(processes) == 1
-    process = processes[0]
+    (process,) = processes
     assert process.returncode is not None
     assert process.stdout is not None and process.stdout.closed
     assert process.stderr is not None and process.stderr.closed
@@ -121,40 +110,19 @@ def test_tmux_cmd_keyboard_interrupt_kills_reaps_and_closes_pipes(
 ) -> None:
     """BaseException during communicate kills with SIGKILL, reaps, and closes pipes."""
     server.new_session(session_name="interrupt-cleanup")
-    processes: list[subprocess.Popen[str]] = []
-    spawn = subprocess.Popen
+    processes: list[subprocess.Popen[bytes]] = []
 
-    def record(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
-        process = spawn(
-            command,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-        )
+    def interrupted_communicate(
+        process: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> t.NoReturn:
         processes.append(process)
+        assert process.poll() is None
+        raise KeyboardInterrupt
 
-        def interrupted_communicate(
-            input: str | None = None,  # noqa: A002
-            timeout: float | None = None,
-        ) -> tuple[str, str]:
-            assert process.poll() is None
-            raise KeyboardInterrupt
-
-        mp.setattr(process, "communicate", interrupted_communicate)
-        return process
-
-    with monkeypatch.context() as mp:
-        mp.setattr(subprocess, "Popen", record)
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess.Popen, "communicate", interrupted_communicate)
         with pytest.raises(KeyboardInterrupt):
             server.cmd("wait-for", "interrupt-never-signalled", timeout=5.0)
 
