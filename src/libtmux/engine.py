@@ -626,7 +626,8 @@ class ControlModeEngine:
 
     Connection setup can also fall back before dispatch. Transport failures
     during dispatch or reply collection propagate. tmux may already have
-    applied some or all of the requested commands.
+    applied some or all of the requested commands. The next request opens a
+    fresh control connection after an interrupted exchange.
 
     Parameters
     ----------
@@ -814,25 +815,36 @@ class ControlModeEngine:
     ) -> list[ControlFrame]:
         assert self._proc is not None
         assert self._proc.stdin is not None
-        assert self._selector is not None
 
         payload = b"".join(wire_lines)
         try:
-            self._proc.stdin.write(payload)
-            self._proc.stdin.flush()
-        except BrokenPipeError as err:
-            self._close_locked()
-            msg = "tmux control-mode stdin pipe closed unexpectedly"
-            raise exc.TmuxTransportError(msg) from err
+            try:
+                self._proc.stdin.write(payload)
+                self._proc.stdin.flush()
+            except BrokenPipeError as err:
+                msg = "tmux control-mode stdin pipe closed unexpectedly"
+                raise exc.TmuxTransportError(msg) from err
+            return self._collect_replies_locked(len(wire_lines), timeout, timeout_argv)
+        except BaseException:
+            # Replies from the interrupted exchange belong to the old client.
+            with contextlib.suppress(BaseException):
+                self._close_locked(force=True)
+            raise
+
+    def _collect_replies_locked(
+        self,
+        expected: int,
+        timeout: float,
+        timeout_argv: Sequence[str],
+    ) -> list[ControlFrame]:
+        assert self._selector is not None
 
         replies: list[ControlFrame] = []
         deadline = time.monotonic() + timeout
-        expected = len(wire_lines)
 
         while len(replies) < expected:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self._close_locked()
                 raise exc.TmuxCommandTimeout(timeout_argv, timeout)
             events = self._selector.select(remaining)
             if not events:
@@ -840,7 +852,6 @@ class ControlModeEngine:
             for key, _ in events:
                 chunk = os.read(key.fd, 65536)
                 if not chunk:
-                    self._close_locked()
                     msg = "tmux control-mode client exited before completing replies"
                     raise exc.TmuxTransportError(msg)
                 for ev in self._parser.feed(chunk):
@@ -951,35 +962,40 @@ class ControlModeEngine:
         with self._lock:
             self._close_locked()
 
-    def _close_locked(self) -> None:
-        if self._selector is not None:
+    def _close_locked(self, *, force: bool = False) -> None:
+        selector, self._selector = self._selector, None
+        proc, self._proc = self._proc, None
+        if selector is not None:
             with contextlib.suppress(Exception):
-                self._selector.close()
-            self._selector = None
-        proc = self._proc
-        self._proc = None
+                selector.close()
         if proc is None:
             return
-        if proc.stdin is not None:
-            with contextlib.suppress(OSError):
-                # Empty newline detaches tmux -C cleanly.
-                proc.stdin.write(b"\n")
-                proc.stdin.flush()
-                proc.stdin.close()
-        if proc.poll() is None:
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
+        try:
+            if force:
+                # Kill the client before closing its possibly buffered stdin.
+                proc.kill()
+                proc.wait()
+                return
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    # Empty newline detaches tmux -C cleanly.
+                    proc.stdin.write(b"\n")
+                    proc.stdin.close()
+            if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
-                with contextlib.suppress(OSError):
-                    pipe.close()
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
 
     def __enter__(self) -> t.Self:
         """Enter context manager."""

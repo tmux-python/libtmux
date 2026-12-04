@@ -605,6 +605,46 @@ def test_control_mode_engine_preserves_failure_after_dispatch(
     not has_gte_version("3.7"),
     reason="ControlModeEngine requires tmux >= 3.7",
 )
+@pytest.mark.parametrize("failure_type", [KeyboardInterrupt, OSError])
+@pytest.mark.parametrize("batch", [False, True], ids=["server-cmd", "batch"])
+def test_control_mode_reconnects_after_reply_collection_is_interrupted(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_type: type[BaseException],
+    batch: bool,
+) -> None:
+    """Interrupt a real read after dispatch and keep the next reply distinct."""
+    failure = failure_type("control read interrupted")
+
+    def interrupt_read(_fd: int, _size: int) -> t.NoReturn:
+        raise failure
+
+    with ControlModeEngine.for_server(session.server) as control:
+        server = Server(engine=control)
+        assert server.cmd("display-message", "-p", "warm").raw_stdout == b"warm\n"
+        old_client = control._proc
+        assert old_client is not None
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "read", interrupt_read)
+            with pytest.raises(failure_type) as caught:
+                if batch:
+                    control.execute_batch(
+                        [TmuxRequest.from_args("display-message", "-p", "interrupted")],
+                    )
+                else:
+                    server.cmd("display-message", "-p", "interrupted")
+
+        assert caught.value is failure
+        assert server.cmd("display-message", "-p", "fresh").raw_stdout == b"fresh\n"
+        assert control._proc is not old_client
+        assert old_client.returncode is not None
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
 @pytest.mark.parametrize("batch", [False, True], ids=["server-cmd", "batch"])
 def test_control_mode_engine_falls_back_before_dispatch(
     server: Server,
