@@ -416,6 +416,19 @@ def _decode_command_output(output: bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _command_output_lines(
+    stdout: bytes, stderr: bytes, *, has_session: bool
+) -> tuple[list[str], list[str]]:
+    """Project a result onto the classic stdout and stderr line lists."""
+    lines = _decode_command_output(stdout).split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    diagnostics = [line for line in _decode_command_output(stderr).split("\n") if line]
+    if has_session and diagnostics and not lines:
+        lines = diagnostics[:1]
+    return lines, diagnostics
+
+
 class tmux_cmd:
     """Run any :term:`tmux(1)` command, returning decoded lines and raw bytes.
 
@@ -566,16 +579,9 @@ class tmux_cmd:
         self._process = result._process
         self.raw_stdout = result.stdout
         self.raw_stderr = result.stderr
-        stdout_split = _decode_command_output(self.raw_stdout).split("\n")
-        while stdout_split and stdout_split[-1] == "":
-            stdout_split.pop()
-        stderr_text = _decode_command_output(self.raw_stderr)
-        self.stderr = [line for line in stderr_text.split("\n") if line]
-
-        if "has-session" in self.cmd and self.stderr and not stdout_split:
-            self.stdout = [self.stderr[0]]
-        else:
-            self.stdout = stdout_split
+        self.stdout, self.stderr = _command_output_lines(
+            self.raw_stdout, self.raw_stderr, has_session="has-session" in self.cmd
+        )
 
         if log_extra is not None:
             completed_base = (
