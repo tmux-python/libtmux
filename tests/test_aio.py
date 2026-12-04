@@ -274,3 +274,20 @@ def test_async_list_sessions_regroups_multiline_fields(
     paths = {row["session_name"]: row["session_path"] for row in rows}
     assert paths["worker"] == str(workdir)
     assert session.session_name in paths
+
+
+def test_async_server_preserves_native_command_argv(session: Session) -> None:
+    """The async subprocess sends the same native command vector as the classic API."""
+    from libtmux.engine import DaemonGuard
+
+    srv = AsyncServer(socket_name=session.server.socket_name)
+    args = ("display-message", "-p", "first;", "display-message", "-p", "second")
+    caps = session.server.capabilities()
+    guard = DaemonGuard(pid=caps.pid, start_time=caps.start_time)
+    native = session.server.cmd(*args)
+    for result in (
+        asyncio.run(srv.cmd(*args)),
+        asyncio.run(srv.cmd(*args, daemon_guard=guard)),
+    ):
+        assert tuple(result.cmd[-len(args) :]) == args
+        assert result.stdout == native.stdout == ["first", "second"]
