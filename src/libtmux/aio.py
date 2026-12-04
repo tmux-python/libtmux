@@ -31,7 +31,7 @@ from libtmux._internal.protocols import HasConnection
 from libtmux._internal.types import StrPath
 from libtmux.common import CmdArg, _command_output_lines, _resolve_timeout
 from libtmux.engine import AsyncTmuxEngine, TmuxRequest, TmuxResult
-from libtmux.neo import OutputsRaw, get_output_format, parse_output
+from libtmux.neo import OutputsRaw, _split_records, get_output_format, parse_output
 
 __all__ = (
     "AsyncCommandResult",
@@ -508,12 +508,13 @@ class AsyncServer:
         tmux_version: str = "3.3a",
     ) -> OutputsRaw:
         """Query session dictionaries asynchronously via :mod:`libtmux.neo` formats."""
-        _fields, fmt = get_output_format("list-sessions", tmux_version)
+        fields, fmt = get_output_format("list-sessions", tmux_version)
         res = await self.cmd("list-sessions", f"-F{fmt}", client_args=("-u",))
-        if res.stderr:
+        if res.returncode or res.stderr:
             return []
         return [
-            parse_output(line, "list-sessions", tmux_version) for line in res.stdout
+            parse_output(record, "list-sessions", tmux_version)
+            for record in _split_records(res.stdout, len(fields))
         ]
 
     async def kill(self) -> None:

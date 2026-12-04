@@ -258,3 +258,19 @@ def test_async_batch_inherits_timeout_for_command_vectors(session: Session) -> N
     assert (
         session.server.cmd("show-option", "-gqv", "@after_batch_timeout").stdout == []
     )
+
+
+def test_async_list_sessions_regroups_multiline_fields(
+    session: Session, tmp_path: pathlib.Path
+) -> None:
+    """One session's multiline path leaves both native session records readable."""
+    server = session.server
+    workdir = tmp_path / "week\nnotes"
+    workdir.mkdir()
+    created = server.cmd("new-session", "-d", "-s", "worker", "-c", str(workdir))
+    assert created.returncode == 0, created.stderr
+    srv = AsyncServer(socket_name=server.socket_name)
+    rows = asyncio.run(srv.list_sessions())
+    paths = {row["session_name"]: row["session_path"] for row in rows}
+    assert paths["worker"] == str(workdir)
+    assert session.session_name in paths
