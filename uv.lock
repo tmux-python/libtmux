@@ -545,6 +545,7 @@ dev = [
     { name = "coverage" },
     { name = "gp-libs" },
     { name = "gp-sphinx" },
+    { name = "libvt", extra = ["syrupy"], marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -555,6 +556,7 @@ dev = [
     { name = "sphinx-autobuild" },
     { name = "sphinx-autodoc-api-style" },
     { name = "sphinx-autodoc-pytest-fixtures" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'" },
     { name = "ty" },
     { name = "types-docutils" },
 ]
@@ -570,10 +572,12 @@ lint = [
 ]
 testing = [
     { name = "gp-libs" },
+    { name = "libvt", extra = ["syrupy"], marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'" },
 ]
 
 [package.metadata]
@@ -591,6 +595,7 @@ dev = [
     { name = "coverage" },
     { name = "gp-libs", specifier = ">=0.0.19" },
     { name = "gp-sphinx", specifier = "==0.1.0a39" },
+    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a4,<0.1" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -601,6 +606,7 @@ dev = [
     { name = "sphinx-autobuild" },
     { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a39" },
     { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a39" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'", specifier = ">=7.0.3" },
     { name = "ty", specifier = "==0.0.113" },
     { name = "types-docutils" },
 ]
@@ -616,10 +622,12 @@ lint = [
 ]
 testing = [
     { name = "gp-libs", specifier = ">=0.0.19" },
+    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a4,<0.1" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'", specifier = ">=7.0.3" },
 ]
 
 [[package]]
@@ -629,6 +637,12 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/2f/e3/2aef4116c9773807fa09e5bc716a18a2d449e3ae5c4c5767b1b524021330/libvt-0.0.1a4.tar.gz", hash = "sha256:35c879576ca71e65d55d246e62e212fe910fc4918ed0ba1783c713617fccabde", size = 355784, upload-time = "2026-11-29T22:17:39.524Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0f/3e/94566d78ca6923f4d8a8de31b64bfff9c9bc716c51e6a1ebd1f496d883bb/libvt-0.0.1a4-py3-none-any.whl", hash = "sha256:ede0a8484b3d617d8dd75f22ab3e0f479d1086ae5beebd63c68c77223f42ce90", size = 217260, upload-time = "2026-11-29T22:17:38.109Z" },
+]
+
+[package.optional-dependencies]
+syrupy = [
+    { name = "pytest" },
+    { name = "syrupy" },
 ]
 
 [[package]]
@@ -1391,6 +1405,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/48/bb/3d8757f21e9a53d9035c9eb039a777047139a16bfdbedfc7a58241c3d914/starlette-1.10.0.tar.gz", hash = "sha256:b8399098d4c1e3522734f7235dc79b1fc967f96cf139c81e0fa30479e0685f9b", size = 2734356, upload-time = "2026-10-24T15:04:12.342Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/88/2e/947cfe02def9371c07cd5bf5b6b61c829e9aecb9904db02a66cfafbc1eec/starlette-1.10.0-py3-none-any.whl", hash = "sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4", size = 80571, upload-time = "2026-10-24T15:04:10.371Z" },
+]
+
+[[package]]
+name = "syrupy"
+version = "7.0.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/99/01/37beb5207de6b94d65feadb611b8b52c535d5de3f090e6775c0da5324072/syrupy-7.0.3.tar.gz", hash = "sha256:91f8b02111c3094a9a6a7eb80b6807f35a298f9d3c3d3cbf27d4e2c4c3ff8b1e", size = 123374, upload-time = "2026-11-21T16:07:03.001Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/98/e0/83f27009f6c99a6b61d99c2d311cab080f43917bdad5d0bf974edf754b70/syrupy-7.0.3-py3-none-any.whl", hash = "sha256:020b4688b46887accb7365fdef7983e6a157f1e6984d1e00571d3d40cfebce51", size = 69112, upload-time = "2026-11-21T16:07:01.582Z" },
 ]
 
 [[package]]
