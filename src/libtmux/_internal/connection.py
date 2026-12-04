@@ -293,7 +293,12 @@ class ServerConnection:
     @property
     def names_server(self) -> bool:
         """Return ``True`` when ``args`` carry an effective ``-L`` or ``-S`` flag."""
-        return _connection_settings(self.args).socket is not None
+        return self.socket is not None
+
+    @property
+    def socket(self) -> tuple[str, str] | None:
+        """Return the effective socket kind and value from the client flags."""
+        return _connection_settings(self.args).socket
 
     def resolve_bin(self) -> str:
         """Resolve and memoize the tmux binary path."""
