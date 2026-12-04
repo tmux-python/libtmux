@@ -462,6 +462,60 @@ def test_server_engine_configuration_mismatch_and_adoption(
         Server(socket_name=sock_name, engine=conflicting)
 
 
+def test_server_equality_uses_the_injected_socket(session: Session) -> None:
+    """Engine-declared sockets participate in Server equality."""
+    address = session.server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+    direct = Server(socket_path=pathlib.Path(address))
+    engine = SubprocessEngine.of(server_args=("-S", address))
+    injected = Server(engine=engine)
+    grouped = Server(
+        engine=SubprocessEngine.of(server_args=(f"-S{address}", "-f", os.devnull))
+    )
+    elsewhere = Server(
+        engine=SubprocessEngine.of(server_args=("-S", f"{address}-other"))
+    )
+
+    assert injected.cmd("display-message", "-p", "#{socket_path}").stdout == [address]
+    assert injected.connection.args == ()
+    assert injected.engine is engine
+    assert injected != elsewhere
+    assert direct == injected == grouped
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+@pytest.mark.parametrize("wrap", [False, True], ids=["direct", "recorded"])
+def test_control_engine_server_attachment_has_caller_owner(
+    session: Session, wrap: bool
+) -> None:
+    """The caller's control context owns the native attachment."""
+    address = session.server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+    direct = Server(socket_path=address)
+    clients = ("list-clients", "-F", "#{client_control_mode}")
+    assert direct.cmd(*clients).stdout == []
+    with (
+        ControlModeEngine() as unbound,
+        pytest.raises(
+            exc.EngineConfigurationMismatch, match=r"ControlModeEngine\.for_server"
+        ),
+    ):
+        Server(
+            socket_path=address,
+            engine=RecordingEngine(unbound) if wrap else unbound,
+        )
+    assert direct.cmd(*clients).stdout == []
+
+    with ControlModeEngine.for_server(direct) as owned:
+        engine = RecordingEngine(owned) if wrap else owned
+        routed = Server(socket_path=address, engine=engine)
+        assert routed.engine is engine
+        assert routed.cmd("set-option", "-g", "@ownership", "present").returncode == 0
+        assert direct.cmd(*clients).stdout == ["1"]
+    assert direct.cmd(*clients).stdout == []
+
+
 def test_async_engine_mismatch_closes_coroutine_without_warning() -> None:
     """Passing an async engine to synchronous Server raises cleanly with zero warnings.
 

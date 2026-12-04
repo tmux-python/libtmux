@@ -685,12 +685,16 @@ class ControlModeEngine:
         """Underlying :class:`~libtmux._internal.connection.ServerConnection`."""
         return self._conn
 
-    def with_connection(self, connection: ServerConnection) -> ControlModeEngine:
-        """Return a fresh engine targeting *connection*."""
-        return ControlModeEngine(
-            connection,
-            default_timeout=self._default_timeout,
-        )
+    def with_connection(self, connection: ServerConnection) -> t.Self:
+        """Return this persistent engine when it already uses *connection*."""
+        if connection != self._conn:
+            raise exc.EngineConfigurationMismatch(
+                self,
+                "bind the control engine with ControlModeEngine.for_server(server)",
+                server_connection=connection,
+                engine_connection=self._conn,
+            )
+        return self
 
     def tmux_version(self) -> str | None:
         """Return the memoized tmux version string, or ``None``."""
