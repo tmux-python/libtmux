@@ -291,3 +291,93 @@ def test_async_server_preserves_native_command_argv(session: Session) -> None:
     ):
         assert tuple(result.cmd[-len(args) :]) == args
         assert result.stdout == native.stdout == ["first", "second"]
+
+
+def test_json_tape_preserves_bytes_and_explicit_inputs(tmp_path: pathlib.Path) -> None:
+    """Replay a JSON recording only for the same explicit inputs."""
+    import dataclasses
+
+    from libtmux.test import FakeEngine
+
+    recorder = RecordingEngine(FakeEngine(stdout=b"\xff\r\n", stderr=b"\x80"))
+    request = TmuxRequest.from_args(
+        "load-buffer", "-", stdin=b"one", client_args=("-L", "first")
+    )
+    recorder.execute(request)
+    encoded = json.dumps(recorder.to_dict())
+    replay = ReplayEngine.from_dict(json.loads(encoded))
+    for changed in (
+        dataclasses.replace(request, stdin=b"two"),
+        dataclasses.replace(request, client_args=("-L", "second")),
+        dataclasses.replace(request, cwd=tmp_path),
+        dataclasses.replace(request, env={"WORKER": "other"}),
+        dataclasses.replace(request, inherit_env=False),
+    ):
+        with pytest.raises(exc.UnscriptedCommand):
+            replay.execute(changed)
+    result = replay.execute(request)
+    assert (result.stdout, result.stderr) == (b"\xff\r\n", b"\x80")
+
+
+def test_json_tape_preserves_non_utf8_output() -> None:
+    """Non-text outputs survive the public JSON export and import."""
+    from libtmux.test import FakeEngine
+
+    recorder = RecordingEngine(FakeEngine(stdout=b"\xff\n", stderr=b"\x80\r"))
+    request = TmuxRequest.from_args("display-message", "-p", "record")
+    recorded = recorder.execute(request)
+    replay = ReplayEngine.from_dict(json.loads(json.dumps(recorder.to_dict())))
+    result = replay.execute(request)
+    assert (result.stdout, result.stderr) == (recorded.stdout, recorded.stderr)
+
+
+def test_recording_failure_leaves_completed_exchanges_replayable() -> None:
+    """An exception has no result and cannot displace a later successful exchange."""
+    from libtmux.test import FakeEngine
+
+    inner = FakeEngine(stdout=b"ok")
+    inner.enqueue(error=OSError("disconnected"))
+    recorder = RecordingEngine(inner)
+    lost = TmuxRequest.from_args("display-message", "-p", "lost")
+    ready = TmuxRequest.from_args("display-message", "-p", "ready")
+    with pytest.raises(OSError, match="disconnected"):
+        recorder.execute(lost)
+    recorder.execute(ready)
+    replay = ReplayEngine.from_dict(json.loads(json.dumps(recorder.to_dict())))
+    assert replay.execute(ready).stdout == b"ok"
+    with pytest.raises(exc.UnscriptedCommand):
+        replay.execute(lost)
+
+
+def test_recording_tape_pairs_concurrent_replies() -> None:
+    """Completing a second request first cannot exchange the recorded answers."""
+    import concurrent.futures
+    import threading
+
+    from libtmux.test import FakeEngine
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def answer(request: TmuxRequest) -> TmuxResult:
+        word = request.command_args[-1]
+        if word == "first":
+            entered.set()
+            assert release.wait(1)
+        return TmuxResult(argv=request.command_args, stdout=word.encode())
+
+    first = TmuxRequest.from_args("display-message", "-p", "first")
+    second = TmuxRequest.from_args("display-message", "-p", "second")
+    recorder = RecordingEngine(FakeEngine(responder=answer))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(recorder.execute, first)
+        try:
+            assert entered.wait(1)
+            assert recorder.execute(second).stdout == b"second"
+        finally:
+            release.set()
+        assert pending.result().stdout == b"first"
+
+    replay = ReplayEngine(recorder.tape)
+    assert replay.execute(first).stdout == b"first"
+    assert replay.execute(second).stdout == b"second"
