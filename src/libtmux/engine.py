@@ -30,6 +30,7 @@ from libtmux._internal.daemon_guard import (
 )
 from libtmux._internal.invocation import (
     COMMUNICATE_SLICE_SECONDS,
+    check_packed_argv_limits,
     flatten_commands,
     raise_if_unusable_tmux,
     split_command_chain,
@@ -56,38 +57,15 @@ __all__ = (
     "TmuxResult",
 )
 
-# Subcommands that wait asynchronously, stream files, detach/kill the server,
-# or require a non-control client TTY. ControlModeEngine routes these through
-# SubprocessEngine so control-mode framing cannot deadlock or EBADF.
-_SUBPROCESS_ONLY_SUBCOMMANDS: t.Final[frozenset[str]] = frozenset(
+_CONTROL_MODE_SUBCOMMANDS: t.Final[frozenset[str]] = frozenset(
     {
-        "attach",
-        "attach-session",
-        "capture-pane",
-        "capturep",
-        "detach",
-        "detach-client",
-        "display-popup",
-        "popup",
-        "kill-server",
-        "load-buffer",
-        "loadb",
-        "new-pane",
-        "newp",
-        "run",
-        "run-shell",
-        "save-buffer",
-        "saveb",
-        "show-buffer",
-        "showb",
-        "source",
-        "source-file",
-        "start",
-        "start-server",
-        "suspend-client",
-        "suspendc",
-        "wait",
-        "wait-for",
+        "display-message",
+        "list-clients",
+        "list-panes",
+        "list-sessions",
+        "list-windows",
+        "set-option",
+        "show-options",
     }
 )
 
@@ -141,12 +119,21 @@ class TmuxRequest:
     cwd: pathlib.Path | None = None
     daemon_guard: DaemonGuard | None = None
     tmux_bin: str | None = None
+    _native_command_args: tuple[str, ...] | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+    )
 
     def __post_init__(self) -> None:
         """Normalize and validate command and client tokens."""
         validated_timeout = validate_timeout(self.timeout)
         norm_client = tuple(str(arg) for arg in self.client_args)
         norm_cmds = tuple(tuple(str(token) for token in cmd) for cmd in self.commands)
+        native_args = self._native_command_args
+        if native_args is not None and split_command_chain(native_args) != norm_cmds:
+            # Replacing the command groups creates a structured request.
+            native_args = None
         if any("\x00" in arg for arg in norm_client) or any(
             "\x00" in tok for cmd in norm_cmds for tok in cmd
         ):
@@ -155,7 +142,7 @@ class TmuxRequest:
         if any(not cmd for cmd in norm_cmds):
             msg = "tmux command tuple cannot be empty"
             raise ValueError(msg)
-        if not norm_cmds and not norm_client:
+        if not norm_cmds and not norm_client and native_args is None:
             msg = "TmuxRequest requires at least one command or client flag"
             raise ValueError(msg)
         if self.cwd is not None and not isinstance(self.cwd, pathlib.Path):
@@ -163,6 +150,7 @@ class TmuxRequest:
         object.__setattr__(self, "timeout", validated_timeout)
         object.__setattr__(self, "client_args", norm_client)
         object.__setattr__(self, "commands", norm_cmds)
+        object.__setattr__(self, "_native_command_args", native_args)
 
     @classmethod
     def from_args(
@@ -177,11 +165,12 @@ class TmuxRequest:
         daemon_guard: DaemonGuard | None = None,
         tmux_bin: StrPath | None = None,
     ) -> TmuxRequest:
-        """Build a request from positional CLI tokens.
+        """Build a request that preserves native tmux CLI tokens.
 
         Leading client-level flags (for example ``"-Lwork"`` or ``"-V"``) are
         split into ``client_args`` automatically so callers may pass raw CLI
-        vectors or pure subcommand tokens.
+        vectors or pure subcommand tokens. ``commands`` describes command
+        boundaries, while ``command_args`` retains the original command tail.
 
         Examples
         --------
@@ -203,7 +192,15 @@ class TmuxRequest:
             cwd=pathlib.Path(cwd) if cwd is not None else None,
             daemon_guard=daemon_guard,
             tmux_bin=str(tmux_bin) if tmux_bin is not None else None,
+            _native_command_args=split.command_args,
         )
+
+    @property
+    def command_args(self) -> tuple[str, ...]:
+        """Return the native command tail before adding invocation flags."""
+        if self._native_command_args is not None:
+            return self._native_command_args
+        return flatten_commands(self.commands, check_imsg_limits=False)
 
     @property
     def subcommand(self) -> str:
@@ -301,14 +298,16 @@ def _prepare_argv_and_guard(
     connection: ServerConnection,
     request: TmuxRequest,
 ) -> tuple[tuple[str, ...], str | None]:
-    commands = request.commands
+    command_args = request.command_args
     guard_marker: str | None = None
     if request.daemon_guard is not None:
-        commands, guard_marker = wrap_daemon_guard(commands, request.daemon_guard)
-    flat_commands = flatten_commands(commands, check_imsg_limits=True)
+        command_args, guard_marker = wrap_daemon_guard(
+            command_args, request.daemon_guard
+        )
+    check_packed_argv_limits(command_args)
     argv = connection.argv(
         *request.client_args,
-        *flat_commands,
+        *command_args,
         tmux_bin=request.tmux_bin,
     )
     return argv, guard_marker
@@ -619,13 +618,11 @@ class ExecEngine:
 class ControlModeEngine:
     """Persistent ``tmux -u -C`` pipelining engine for ``tmux >= 3.7``.
 
-    Single non-blocking commands without ``stdin`` or per-call process
-    overrides pipeline over one persistent control client, matching only
-    ``flags == 1`` ``%begin``/``%end``/``%error`` blocks so unsolicited
+    Selected canonical commands pipeline over one persistent control client,
+    matching only ``flags == 1`` ``%begin``/``%end``/``%error`` blocks so unsolicited
     ``flags == 0`` ``after-*`` hook output cannot corrupt replies. Requests
-    requiring binary ``stdin``, blocking waits, client flags, or multi-command
-    groups automatically fall back to :class:`SubprocessEngine` on the same
-    connection.
+    using aliases, abbreviations, CLI escapes, or process overrides go through
+    :class:`SubprocessEngine` on the same connection.
 
     Connection setup can also fall back before dispatch. Transport failures
     during dispatch or reply collection propagate. tmux may already have
@@ -713,8 +710,22 @@ class ControlModeEngine:
             return False
         if any(flag != "-u" for flag in request.client_args):
             return False
-        subcmd = request.subcommand
-        return bool(subcmd) and subcmd not in _SUBPROCESS_ONLY_SUBCOMMANDS
+        if request.subcommand not in _CONTROL_MODE_SUBCOMMANDS:
+            return False
+        command_args = request.command_args
+        if request.subcommand == "display-message":
+            args = command_args[1:]
+            if args[:1] != ("-p",):
+                return False
+            if args[1:2] in (("-F",), ("-l",)):
+                args = args[1:]
+            if len(args) != 2 or args[-1].startswith("-"):
+                return False
+        return all(
+            (token == "" or token.isprintable())
+            and not any(char in token for char in "\\;'")
+            for token in command_args
+        )
 
     def _ensure_version_supported(self) -> None:
         if self._version_checked:

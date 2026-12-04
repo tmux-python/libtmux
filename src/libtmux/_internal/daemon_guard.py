@@ -29,28 +29,28 @@ class DaemonGuard:
 
 
 def wrap_daemon_guard(
-    commands: tuple[tuple[str, ...], ...],
+    command_args: tuple[str, ...],
     guard: DaemonGuard,
-) -> tuple[tuple[tuple[str, ...], ...], str]:
+) -> tuple[tuple[str, ...], str]:
     """Prepend a queue-atomic ``if-shell -F`` fence checking ``pid`` and ``start_time``.
 
     ``cmd_if_shell_exec`` evaluates ``-F`` synchronously on the server command
     queue. When the daemon generation differs, ``if-shell`` inserts the
     nonexistent refusal command, failing the command group before any
-    subsequent command in *commands* executes.
+    subsequent command in *command_args* executes.
 
     Examples
     --------
     >>> from libtmux._internal.daemon_guard import DaemonGuard, wrap_daemon_guard
-    >>> guarded, marker = wrap_daemon_guard((("list-sessions",),), DaemonGuard(42, 99))
-    >>> guarded[0][:3]
+    >>> guarded, marker = wrap_daemon_guard(("list-sessions",), DaemonGuard(42, 99))
+    >>> guarded[:3]
     ('if-shell', '-F', '#{&&:#{==:#{pid},42},#{==:#{start_time},99}}')
-    >>> guarded[1]
-    ('list-sessions',)
+    >>> guarded[-2:]
+    (';', 'list-sessions')
     >>> marker.startswith("__libtmux_daemon_replaced_")
     True
     """
-    if not commands:
+    if not command_args:
         msg = "daemon_guard requires at least one tmux command"
         raise ValueError(msg)
     marker = f"__libtmux_daemon_replaced_{secrets.token_hex(8)}"
@@ -59,7 +59,7 @@ def wrap_daemon_guard(
         f"#{{==:#{{start_time}},{guard.start_time}}}}}"
     )
     fence = ("if-shell", "-F", condition, "", marker)
-    return (fence, *commands), marker
+    return (*fence, ";", *command_args), marker
 
 
 def is_daemon_guard_refusal(stderr: bytes | str, marker: str) -> bool:
