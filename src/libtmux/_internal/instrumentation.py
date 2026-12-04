@@ -186,7 +186,7 @@ class InstrumentedEngine(t.Generic[_StateT]):
         return (
             "tmux",
             *request.client_args,
-            *(tok for cmd in request.commands for tok in cmd),
+            *request.command_args,
         )
 
     def tmux_version(self) -> str | None:

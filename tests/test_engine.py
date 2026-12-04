@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import pathlib
 import subprocess
@@ -19,7 +20,7 @@ from libtmux._internal.invocation import (
     MAX_PACKED_ARGV_COUNT,
     flatten_commands,
 )
-from libtmux.common import has_gte_version
+from libtmux.common import has_gte_version, tmux_cmd
 from libtmux.engine import (
     ControlModeEngine,
     DaemonGuard,
@@ -171,12 +172,96 @@ def test_invocation_enforces_imsg_byte_and_argv_limits() -> None:
         flatten_commands((many_args,))
 
 
+@pytest.mark.parametrize(
+    ("tail", "lines"),
+    [
+        (("first;", "display-message", "-p", "second"), b"first\nsecond\n"),
+        (("first", ";"), b"first\n"),
+        ((r"first\;",), b"first;\n"),
+    ],
+    ids=["attached-separator", "final-separator", "escaped-literal"],
+)
+def test_native_command_entry_points_preserve_argv(
+    session: Session,
+    tail: tuple[str, ...],
+    lines: bytes,
+) -> None:
+    """Let native tmux parse terminators and pre-escaped literals."""
+    srv = session.server
+    argv = ("display-message", "-p", *tail)
+    caps = srv.capabilities()
+    guard = DaemonGuard(pid=caps.pid, start_time=caps.start_time)
+    for result in (
+        srv.cmd(*argv),
+        tmux_cmd(f"-L{srv.socket_name}", *argv),
+        srv.cmd(*argv, daemon_guard=guard),
+    ):
+        assert result.returncode == 0, result.stderr
+        assert result.raw_stdout == lines
+        assert tuple(result.cmd[-len(argv) :]) == argv
+
+
+def test_native_request_keeps_packed_argv_and_command_inspection() -> None:
+    """Record attached and standalone separators without conflating argv."""
+    attached = ("display-message", "-p", "first;", "display-message", "-p", "second")
+    standalone = (
+        "display-message",
+        "-p",
+        "first",
+        ";",
+        "display-message",
+        "-p",
+        "second",
+    )
+    first = TmuxRequest.from_args(*attached)
+    second = TmuxRequest.from_args(*standalone)
+    assert (
+        first.commands
+        == second.commands
+        == (
+            ("display-message", "-p", "first"),
+            ("display-message", "-p", "second"),
+        )
+    )
+    assert first != second
+    assert dataclasses.replace(first, timeout=1).command_args == attached
+    assert dataclasses.replace(first, commands=(("list-sessions",),)).command_args == (
+        "list-sessions",
+    )
+
+    fake = FakeEngine()
+    sink = CountingSink()
+    recorded = RecordingEngine(fake)
+    wrapped = instrument(recorded, sink)
+    for request, original in ((first, attached), (second, standalone)):
+        assert wrapped.command_line(request)[1:] == original
+        assert wrapped.execute(request).argv[1:] == original
+        assert request.command_args == original
+    assert recorded.requests == [first, second]
+    assert sink.tmux_commands == 4
+
+
+def test_native_request_checks_actual_packed_size_before_launch() -> None:
+    """Measure the original bytes, including a native terminal separator."""
+    available = MAX_PACKED_ARGV_BYTES - len("display-message") - len("-p") - 3
+    at_limit = ("display-message", "-p", "x" * (available - 1) + ";")
+    engine = ExecEngine(("wrapper",))
+    assert engine.command_line(TmuxRequest.from_args(*at_limit)) == (
+        "wrapper",
+        "tmux",
+        *at_limit,
+    )
+    over_limit = (*at_limit[:-1], at_limit[-1] + "x")
+    with pytest.raises(exc.TmuxCommandTooLong):
+        engine.execute(TmuxRequest.from_args(*over_limit))
+
+
 def test_trailing_semicolon_token_stays_data_against_live_tmux(
     session: Session,
 ) -> None:
     """Data arguments ending in ';' are escaped so tmux never splits commands."""
     srv = session.server
-    srv.cmd("set-option", "-g", "@semi_check", "alpha;")
+    srv.cmd("set-option", "-g", "@semi_check", r"alpha\;")
     assert srv.cmd("show-options", "-g", "-v", "@semi_check").stdout == ["alpha;"]
 
     engine = SubprocessEngine.for_server(srv)
@@ -189,6 +274,53 @@ def test_trailing_semicolon_token_stays_data_against_live_tmux(
     res = engine.execute(grouped)
     assert res.returncode == 0
     assert res.stdout == b"beta;\n"
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+def test_control_mode_routes_unproven_native_argv_without_rewriting(
+    session: Session,
+) -> None:
+    """Pipeline known display requests around an alias and literal escapes."""
+    srv = session.server
+    alias = srv.cmd(
+        "set-option", "-s", "command-alias[90]", "review-display=display-message -p"
+    )
+    assert alias.returncode == 0, alias.stderr
+    argvs = [
+        ("display-message", "-p", "first"),
+        ("review-display", "alias output"),
+        ("display-mess", "-p", "abbreviation output"),
+        ("display-message", "-p", r"literal\;"),
+        ("display-message", "-p", "last"),
+    ]
+    with ControlModeEngine.for_server(srv) as engine:
+        routed = Server(engine=engine)
+        result = routed.cmd(*argvs[3])
+        assert result.raw_stdout == b"literal;\n"
+        assert result.process.returncode == 0
+        batch = engine.execute_batch([TmuxRequest.from_args(*argv) for argv in argvs])
+
+    assert [result.returncode for result in batch] == [0, 0, 0, 0, 0]
+    assert [result.stdout for result in batch] == [
+        b"first\n",
+        b"alias output\n",
+        b"abbreviation output\n",
+        b"literal;\n",
+        b"last\n",
+    ]
+    assert [result._process is None for result in batch] == [
+        True,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert [
+        result.argv[-len(argv) :] for result, argv in zip(batch, argvs, strict=True)
+    ] == argvs
 
 
 def test_raw_bytes_stdin_and_stdout_64kib_round_trip(session: Session) -> None:
@@ -478,24 +610,23 @@ def test_control_mode_engine_falls_back_before_dispatch(
     server: Server,
     batch: bool,
 ) -> None:
-    """Use a subprocess to create a session when control mode cannot attach."""
-    create = ("new-session", "-d", "-s", "bootstrap")
+    """Return the native command status when control mode cannot attach."""
+    display = ("display-message", "-p", "unattached")
     assert not server.is_alive()
+    expected = server.cmd(*display)
+    assert expected.returncode != 0
     with ControlModeEngine.for_server(server) as control:
         if batch:
-            results = control.execute_batch(
-                [
-                    TmuxRequest.from_args(*create),
-                    TmuxRequest.from_args("display-message", "-p", "#{session_name}"),
-                ],
-            )
-            assert [result.returncode for result in results] == [0, 0]
-            assert results[1].stdout == b"bootstrap\n"
+            results = control.execute_batch([TmuxRequest.from_args(*display)] * 2)
+            assert [result.returncode for result in results] == [
+                expected.returncode
+            ] * 2
+            assert [result.stderr for result in results] == [expected.raw_stderr] * 2
         else:
-            result = Server(engine=control).cmd(*create)
-            assert result.returncode == 0
-            assert result.process.returncode == 0
-    assert server.has_session("bootstrap")
+            result = Server(engine=control).cmd(*display)
+            assert result.returncode == expected.returncode
+            assert result.raw_stderr == expected.raw_stderr
+            assert result.process.returncode == expected.returncode
 
 
 def test_fetch_objs_and_new_session_survive_c_locale(

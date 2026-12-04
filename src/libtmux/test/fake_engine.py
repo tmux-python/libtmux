@@ -115,7 +115,7 @@ class FakeEngine:
     def execute(self, request: TmuxRequest) -> TmuxResult:
         """Record *request* and return the next canned or default result."""
         self.requests.append(request)
-        flat = tuple(tok for cmd in request.commands for tok in cmd)
+        flat = request.command_args
         argv = ("fake-tmux", *request.client_args, *flat)
         if self._queue:
             item = self._queue.pop(0)
@@ -192,7 +192,7 @@ class RecordingEngine:
         return (
             "tmux",
             *request.client_args,
-            *(tok for cmd in request.commands for tok in cmd),
+            *request.command_args,
         )
 
     def tmux_version(self) -> str | None:
