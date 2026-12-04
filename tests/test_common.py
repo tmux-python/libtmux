@@ -9,10 +9,12 @@ import os
 import pathlib
 import pickle
 import re
+import shlex
 import signal
 import subprocess
 import sys
 import textwrap
+import types
 import typing as t
 
 import pytest
@@ -757,6 +759,72 @@ def test_tmux_cmd_raises_on_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "")
     with pytest.raises(exc.TmuxCommandNotFound):
         tmux_cmd("-V")
+
+
+@pytest.mark.parametrize("through_server", [False, True])
+@pytest.mark.parametrize(
+    ("command", "stdout", "stderr", "stdout_lines", "stderr_lines"),
+    [
+        (
+            "display-message",
+            b"first\r\n\r\nnext\rlast\xff\vkept\r\n\r\n",
+            b"\r\nerror\r\n\rnext\xfe\vkept\r\n\r\n",
+            ["first", "", "next", "last\\xff\vkept"],
+            ["error", "next\\xfe\vkept"],
+        ),
+        (
+            "has-session",
+            b"",
+            b"\rmissing\r\nlater\r",
+            ["missing"],
+            ["missing", "later"],
+        ),
+    ],
+)
+def test_tmux_cmd_preserves_bytes_and_legacy_lines(
+    tmp_path: pathlib.Path,
+    through_server: bool,
+    command: str,
+    stdout: bytes,
+    stderr: bytes,
+    stdout_lines: list[str],
+    stderr_lines: list[str],
+) -> None:
+    """A real child writes bytes the text view normalizes or discards."""
+    script = (
+        f"import os; os.write(1, {stdout!r}); os.write(2, {stderr!r}); "
+        "raise SystemExit(7)"
+    )
+    client = tmp_path / "tmux"
+    client.write_text(f"#!/bin/sh\nexec {shlex.join([sys.executable, '-c', script])}\n")
+    client.chmod(0o700)
+
+    if through_server:
+        result = libtmux.Server(socket_name="raw-streams-fixture", tmux_bin=client).cmd(
+            command,
+        )
+    else:
+        result = tmux_cmd(command, tmux_bin=str(client))
+
+    assert result.raw_stdout == stdout
+    assert result.raw_stderr == stderr
+    assert result.returncode == 7
+    assert result.stdout == stdout_lines
+    assert result.stderr == stderr_lines
+
+
+def test_raw_streams_require_both_byte_attributes() -> None:
+    """Custom command results supply both exact streams or no pair."""
+    from libtmux.common import _raw_streams
+
+    assert _raw_streams(types.SimpleNamespace(stdout=[], stderr=[])) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout=b"")) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout="", raw_stderr=b"")) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout=b"", raw_stderr="")) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout=b"", raw_stderr=b"")) == (
+        b"",
+        b"",
+    )
 
 
 def test_tmux_cmd_unicode(session: Session) -> None:

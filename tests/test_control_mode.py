@@ -1,4 +1,4 @@
-"""Tests for ControlMode context manager."""
+"""Tests for tmux control sessions and wire parsing."""
 
 from __future__ import annotations
 
@@ -12,13 +12,55 @@ import typing as t
 
 import pytest
 
-from libtmux._internal.control_mode import ControlMode
+from libtmux._internal.control_mode import ControlFrame, ControlMode, ControlModeParser
+from libtmux.common import has_gte_version
+from libtmux.engine import ControlModeEngine
 from libtmux.formats import FORMAT_SEPARATOR
+from libtmux.server import Server
 
 if t.TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from libtmux.server import Server
+    from libtmux.session import Session
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_control_mode_parser_preserves_carriage_returns_in_replies(
+    ending: bytes,
+) -> None:
+    """A frame's wire delimiters leave payload carriage returns intact."""
+    reply = ending.join(
+        (b"%begin 100 1 1", b"first\r", b"middle", b"last\r", b"%end 100 1 1", b""),
+    )
+    parser = ControlModeParser()
+    assert parser.feed(reply) == [
+        ControlFrame(
+            timestamp=100,
+            number=1,
+            flags=1,
+            ok=True,
+            lines=(b"first\r", b"middle", b"last\r"),
+        ),
+    ]
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+def test_control_mode_engine_preserves_raw_carriage_returns(session: Session) -> None:
+    """An LF-framed native reply retains embedded CRLF and lone CR bytes."""
+    server = session.server
+    option = "@raw-output"
+    value = "first\r\nnext\rlast\r"
+    assert server.cmd("set-option", "-g", option, value).returncode == 0
+
+    with ControlModeEngine.for_server(server) as control:
+        result = Server(engine=control).cmd("show-options", "-gv", option)
+
+    assert result.returncode == 0
+    assert result.raw_stdout == b"first\r\nnext\rlast\r\n"
+    assert result.stdout == ["first", "next", "last"]
 
 
 def _read_lines(
