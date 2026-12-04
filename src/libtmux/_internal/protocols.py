@@ -148,10 +148,10 @@ class HasConnection(t.Protocol):
 
 @t.runtime_checkable
 class SupportsConnection(HasConnection, t.Protocol):
-    """Engine that exposes its connection and can return a rebound copy."""
+    """Engine that evaluates requests to adopt connection settings."""
 
     def with_connection(self, connection: ServerConnection) -> TmuxEngine:
-        """Return an equivalent engine bound to *connection*."""
+        """Return an engine bound to *connection* or reject the new settings."""
         ...
 
 
