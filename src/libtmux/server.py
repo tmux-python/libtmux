@@ -25,15 +25,12 @@ from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.connection import (
     ServerConnection,
+    check_socket_args,
     merge_connection_constraints,
 )
 from libtmux._internal.env import (
-    TMUX,
-    TMUX_TMPDIR,
     check_socket_path_length,
     resolve_ambient_socket_path,
-    resolve_env,
-    resolve_socket_path,
     socket_path_from_env,
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
@@ -711,9 +708,7 @@ class Server(
             # ``socket_path`` is the one socket libtmux passes through
             # unchanged, as ``-S<path>``, so its length is settled here and
             # measuring it now costs the caller nothing it can still change.
-            # A name or a bare server resolves against the environment tmux
-            # reads at exec, which is not knowable yet -- those are measured in
-            # :meth:`_socket_args`.
+            # The native transport checks the selected address at launch.
             check_socket_path_length(socket_path)
             self.socket_path = socket_path
         elif socket_name is not None:
@@ -1169,37 +1164,7 @@ class Server(
     # Command
     #
     def _socket_args(self, env: Mapping[str, str] | None = None) -> list[str]:
-        """Return this server's ``-S``/``-L`` flags, measuring the socket path.
-
-        Every path that spawns tmux for this server builds its argv from here,
-        which is what makes the measurement total: a socket flag cannot reach
-        tmux without having been measured on the way.
-
-        A tmux socket is a UNIX domain socket, so its path has to fit in
-        :data:`~libtmux._internal.env.SOCKET_PATH_MAX_BYTES`. An explicit
-        :attr:`socket_path` is settled the moment it is passed and is measured
-        in ``__init__``; measuring it again here is free and keeps this method
-        total over every flag it renders.
-
-        A name or a bare server is different, and is measured only here, for
-        the same reason ``colors`` is checked at this point: naming a server is
-        not using one, so :meth:`is_alive` has to stay answerable for a server
-        that cannot be reached. It also reads ``$TMUX_TMPDIR`` at the moment
-        the tmux binary would read it, so an environment changed after
-        construction is measured as tmux sees it rather than as it once was.
-
-        Returns
-        -------
-        list[str]
-            ``["-S<path>"]``, ``["-L<name>"]``, or ``[]`` for a bare server,
-            which leaves tmux to pick the socket itself -- ``$TMUX`` inside a
-            pane, and a path under ``$TMUX_TMPDIR`` outside one.
-
-        Raises
-        ------
-        :exc:`~libtmux.exc.SocketPathTooLong`
-            When the socket path -- given, or resolved from ``socket_name`` --
-            cannot fit in a UNIX socket address.
+        """Render and check the socket flags for a standalone control client.
 
         Examples
         --------
@@ -1225,35 +1190,16 @@ class Server(
 
         .. versionadded:: 0.63
         """
-        env = resolve_env(env)
-        tmpdir = env.get(TMUX_TMPDIR) or None
-
-        if self.socket_path:
-            check_socket_path_length(self.socket_path)
-        elif self.socket_name:
-            # ``-L`` sends tmux to ``$TMUX_TMPDIR`` whatever ``$TMUX`` says, so
-            # the name resolves against the directory even inside a pane.
-            check_socket_path_length(
-                resolve_socket_path(self.socket_name, env),
-                socket_name=self.socket_name,
-                env_var=TMUX_TMPDIR if tmpdir else None,
-                env_value=tmpdir,
-            )
-        else:
-            # A bare client prefers the pane's own socket and only computes a
-            # path under ``$TMUX_TMPDIR`` when there is no pane to inherit.
-            inside_pane = bool(env.get(TMUX))
-            check_socket_path_length(
-                resolve_ambient_socket_path(env),
-                env_var=TMUX_TMPDIR if tmpdir and not inside_pane else None,
-                env_value=None if inside_pane else tmpdir,
-            )
-
+        socket = (
+            self._socket_key()
+            if self._endpoint_key() is None
+            else self.connection.socket
+        )
         args: list[str] = []
-        if self.socket_path:
-            args.append(f"-S{self.socket_path}")
-        if self.socket_name:
-            args.append(f"-L{self.socket_name}")
+        if socket is not None:
+            kind, value = socket
+            args.append(f"-{'S' if kind == 'path' else 'L'}{value}")
+        check_socket_args(args, env=env)
         return args
 
     def cmd(
@@ -1326,8 +1272,8 @@ class Server(
         Raises
         ------
         :exc:`~libtmux.exc.SocketPathTooLong`
-            When the socket path -- given, or resolved from ``socket_name`` --
-            cannot fit in a UNIX socket address. See :meth:`_socket_args`.
+            When the local socket selected by the client flags and environment
+            cannot fit in a UNIX socket address.
         :exc:`~libtmux.exc.UnknownColorOption`
             When ``colors`` is neither 88 nor 256.
         :exc:`~libtmux.exc.TmuxCommandTimeout`
@@ -1363,13 +1309,6 @@ class Server(
             Renamed from ``.tmux`` to ``.cmd``.
         """
         effective_timeout = _resolve_timeout(timeout, self._timeout)
-        # Measure the socket against the environment requested for the client.
-        socket_env = None
-        if env is not None or not inherit_env:
-            socket_env = dict(os.environ) if inherit_env else {}
-            if env is not None:
-                socket_env.update(env)
-        self._socket_args(socket_env)
         cmd_args: list[StrPath | int] = (
             ["-t", str(target), *args] if target is not None else [*args]
         )
@@ -1386,6 +1325,7 @@ class Server(
                 inherit_env=inherit_env,
                 cwd=cwd,
                 daemon_guard=daemon_guard,
+                _check_socket_path=True,
             )
         except exc.TmuxServerRestarted:
             self._cached_capabilities = None
@@ -3932,9 +3872,7 @@ class Server(
         if self.socket_name is not None:
             return ("name", self.socket_name)
         if isinstance(self._engine, HasConnection):
-            connection = self._engine.connection
-            if isinstance(connection, ServerConnection):
-                return connection.socket
+            return self._engine.connection.socket
         return None
 
     def _endpoint_key(self) -> str | None:

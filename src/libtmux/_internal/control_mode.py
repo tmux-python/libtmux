@@ -352,13 +352,12 @@ class ControlMode:
 
     def __enter__(self) -> t.Self:
         """Spawn control-mode client and wait for registration."""
-        read_fd, self._write_fd = os.pipe()
-
+        client_env = dict(os.environ)
         tmux_bin = self.server.tmux_bin or "tmux"
 
         cmd = [
             tmux_bin,
-            *self.server._socket_args(),
+            *self.server._socket_args(client_env),
             "-u",
             "-C",
             "attach-session",
@@ -371,6 +370,7 @@ class ControlMode:
             **object_extra("attach-session", target=self.session.session_id),
         }
 
+        read_fd, self._write_fd = os.pipe()
         try:
             try:
                 self._proc = subprocess.Popen(
@@ -380,6 +380,7 @@ class ControlMode:
                     stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
+                    env=client_env,
                 )
             finally:
                 os.close(read_fd)
