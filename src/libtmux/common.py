@@ -410,6 +410,12 @@ def escape_trailing_separator(value: str) -> str:
     return value
 
 
+def _decode_command_output(output: bytes) -> str:
+    """Decode UTF-8 with subprocess text mode's newline rules."""
+    text = output.decode("utf-8", errors="backslashreplace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class tmux_cmd:
     """Run any :term:`tmux(1)` command, returning decoded lines and raw bytes.
 
@@ -417,6 +423,7 @@ class tmux_cmd:
     (:class:`~libtmux.engine.SubprocessEngine` by default) and decodes the raw
     byte result into ``list[str]`` lines while preserving lossless
     ``raw_stdout`` and ``raw_stderr`` bytes.
+    The text view normalizes CRLF and lone CR to LF and escapes invalid UTF-8 bytes.
 
     Attributes
     ----------
@@ -556,14 +563,11 @@ class tmux_cmd:
         self.returncode = result.returncode
         self._process = result._process
         self.raw_stdout = result.stdout
-        stdout_split = result.stdout.decode(
-            "utf-8",
-            errors="backslashreplace",
-        ).split("\n")
+        self.raw_stderr = result.stderr
+        stdout_split = _decode_command_output(self.raw_stdout).split("\n")
         while stdout_split and stdout_split[-1] == "":
             stdout_split.pop()
-        self.raw_stderr = result.stderr
-        stderr_text = result.stderr.decode("utf-8", errors="backslashreplace")
+        stderr_text = _decode_command_output(self.raw_stderr)
         self.stderr = [line for line in stderr_text.split("\n") if line]
 
         if "has-session" in self.cmd and self.stderr and not stdout_split:
@@ -605,6 +609,15 @@ class tmux_cmd:
             msg = "engine did not fork a subprocess; tmux_cmd.process is unavailable"
             raise exc.LibTmuxException(msg)
         return self._process
+
+
+def _raw_streams(result: object) -> tuple[bytes, bytes] | None:
+    """Return the byte streams when a command result supplies both."""
+    stdout = getattr(result, "raw_stdout", None)
+    stderr = getattr(result, "raw_stderr", None)
+    if isinstance(stdout, bytes) and isinstance(stderr, bytes):
+        return stdout, stderr
+    return None
 
 
 class _TmuxVersionUnavailable(Exception):
