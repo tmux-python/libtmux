@@ -212,3 +212,49 @@ def test_async_result_matches_classic_decoded_lines() -> None:
     assert result.stdout == classic.stdout == ["one", "two", "three"]
     assert result.stderr == classic.stderr == [r"\xff", "problem"]
     assert (result.raw_stdout, result.raw_stderr) == (stdout, stderr)
+
+
+def test_async_batch_keeps_explicit_request_timeout() -> None:
+    """Per-request timeout choices survive a server default."""
+
+    class EchoTimeout:
+        endpoint = None
+
+        async def execute(self, request: TmuxRequest) -> TmuxResult:
+            return TmuxResult(
+                argv=("tmux",), stdout=str(request.timeout).encode("ascii")
+            )
+
+    srv = AsyncServer(engine=EchoTimeout(), timeout=2)
+    results = asyncio.run(
+        srv.cmd_batch(
+            [
+                ("list-sessions",),
+                TmuxRequest.from_args("list-sessions", timeout=3.5),
+                TmuxRequest.from_args("list-sessions", timeout=None),
+            ]
+        )
+    )
+    assert [result.stdout for result in results] == [["2.0"], ["3.5"], ["None"]]
+
+
+def test_async_batch_inherits_timeout_for_command_vectors(session: Session) -> None:
+    """A blocked first command times out before the next command dispatches."""
+    srv = AsyncServer(socket_name=session.server.socket_name, timeout=0.05)
+
+    async def exercise() -> None:
+        with pytest.raises(exc.TmuxCommandTimeout):
+            await asyncio.wait_for(
+                srv.cmd_batch(
+                    [
+                        ("wait-for", "never-signalled"),
+                        ("set-option", "-g", "@after_batch_timeout", "unexpected"),
+                    ]
+                ),
+                timeout=0.8,
+            )
+
+    asyncio.run(exercise())
+    assert (
+        session.server.cmd("show-option", "-gqv", "@after_batch_timeout").stdout == []
+    )
