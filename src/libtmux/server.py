@@ -557,7 +557,7 @@ class Server(
     Window(@1 1:..., Session($1 ...))
 
     >>> server.sessions[0].active_pane
-    Pane(%1 Window(@1 1:..., Session($1 ...)))
+    Pane(%1)
 
     Look one session up in the list. With ``default=None`` a miss gives
     ``None``:
@@ -1095,7 +1095,7 @@ class Server(
 
         >>> Pane.from_pane_id(pane_id=window.cmd(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=window.server)
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
 
         Bound a blocking command with a per-call timeout:
 
