@@ -417,6 +417,87 @@ def test_control_mode_engine_timeout_does_not_replay_on_fallback(
     assert fallback_calls == []
 
 
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+@pytest.mark.parametrize("updates", ["a", "ab"], ids=["server-cmd", "batch"])
+def test_control_mode_engine_preserves_failure_after_dispatch(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    updates: str,
+) -> None:
+    """Drop replies after a live server acknowledges each counted mutation."""
+    server = session.server
+    assert server.cmd("set-option", "-g", "@delivery", "initial").returncode == 0
+    failure = exc.TmuxTransportError("control client lost its replies")
+    reported: exc.TmuxTransportError | None = None
+
+    with ControlModeEngine.for_server(server) as control:
+        routed = Server(engine=control)
+        assert routed.cmd("display-message", "-p", "ready").stdout == ["ready"]
+        collect = control._send_and_collect_locked
+
+        def lose_replies(
+            wire_lines: list[bytes],
+            *,
+            timeout: float,
+            timeout_argv: Sequence[str],
+        ) -> t.NoReturn:
+            frames = collect(wire_lines, timeout=timeout, timeout_argv=timeout_argv)
+            assert len(frames) == len(wire_lines)
+            assert all(frame.ok for frame in frames)
+            raise failure
+
+        monkeypatch.setattr(control, "_send_and_collect_locked", lose_replies)
+        try:
+            if len(updates) == 1:
+                routed.cmd("set-option", "-ag", "@delivery", updates)
+            else:
+                control.execute_batch(
+                    [
+                        TmuxRequest.from_args("set-option", "-ag", "@delivery", update)
+                        for update in updates
+                    ],
+                )
+        except exc.TmuxTransportError as error:
+            reported = error
+
+    assert server.cmd("show-options", "-gv", "@delivery").stdout == [
+        f"initial{updates}"
+    ]
+    assert reported is failure
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.7"),
+    reason="ControlModeEngine requires tmux >= 3.7",
+)
+@pytest.mark.parametrize("batch", [False, True], ids=["server-cmd", "batch"])
+def test_control_mode_engine_falls_back_before_dispatch(
+    server: Server,
+    batch: bool,
+) -> None:
+    """Use a subprocess to create a session when control mode cannot attach."""
+    create = ("new-session", "-d", "-s", "bootstrap")
+    assert not server.is_alive()
+    with ControlModeEngine.for_server(server) as control:
+        if batch:
+            results = control.execute_batch(
+                [
+                    TmuxRequest.from_args(*create),
+                    TmuxRequest.from_args("display-message", "-p", "#{session_name}"),
+                ],
+            )
+            assert [result.returncode for result in results] == [0, 0]
+            assert results[1].stdout == b"bootstrap\n"
+        else:
+            result = Server(engine=control).cmd(*create)
+            assert result.returncode == 0
+            assert result.process.returncode == 0
+    assert server.has_session("bootstrap")
+
+
 def test_fetch_objs_and_new_session_survive_c_locale(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
