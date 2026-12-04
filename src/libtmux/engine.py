@@ -8,6 +8,7 @@ import pathlib
 import selectors
 import shlex
 import subprocess
+import sys
 import threading
 import time
 import typing as t
@@ -30,6 +31,9 @@ from libtmux._internal.daemon_guard import (
 )
 from libtmux._internal.invocation import (
     COMMUNICATE_SLICE_SECONDS,
+    _normalize_token,
+    _TmuxTextArg,
+    _Utf8OutputArg,
     check_packed_argv_limits,
     flatten_commands,
     raise_if_unusable_tmux,
@@ -132,7 +136,13 @@ class TmuxRequest:
         """Normalize and validate command and client tokens."""
         validated_timeout = validate_timeout(self.timeout)
         norm_client = tuple(str(arg) for arg in self.client_args)
-        norm_cmds = tuple(tuple(str(token) for token in cmd) for cmd in self.commands)
+        norm_cmds = tuple(
+            tuple(_normalize_token(token) for token in cmd) for cmd in self.commands
+        )
+        if "-u" not in norm_client and any(
+            isinstance(token, _Utf8OutputArg) for cmd in norm_cmds for token in cmd
+        ):
+            norm_client = ("-u", *norm_client)
         native_args = self._native_command_args
         if native_args is not None and split_command_chain(native_args) != norm_cmds:
             # Replacing the command groups creates a structured request.
@@ -338,13 +348,24 @@ def _to_bytes(data: bytes | str | None) -> bytes:
     return data.encode("utf-8", errors="surrogateescape")
 
 
+def _process_argv(argv: tuple[str, ...]) -> tuple[str | bytes, ...]:
+    if sys.getfilesystemencoding() == "utf-8":
+        return argv
+    return tuple(
+        token.encode("utf-8", errors="surrogateescape")
+        if isinstance(token, _TmuxTextArg)
+        else token
+        for token in argv
+    )
+
+
 def _run_popen_request(
     argv: tuple[str, ...],
     request: TmuxRequest,
     guard_marker: str | None,
     proc_env: dict[str, str] | None,
 ) -> TmuxResult:
-    cmd_list = list(argv)
+    cmd_list = list(_process_argv(argv))
     try:
         if request.stdin is None and proc_env is None and request.cwd is None:
             process: subprocess.Popen[bytes] | subprocess.Popen[str] = subprocess.Popen(
@@ -508,7 +529,7 @@ class SubprocessEngine:
         argv, _marker, proc_env = _prepare_local_launch(self._conn, request)
         try:
             process = subprocess.Popen(
-                argv,
+                _process_argv(argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -617,7 +638,7 @@ class ExecEngine:
         proc_env = _build_process_env(request)
         try:
             process = subprocess.Popen(
-                full_argv,
+                _process_argv(full_argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

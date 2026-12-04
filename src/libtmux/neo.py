@@ -12,6 +12,7 @@ from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux._internal.protocols import SupportsTmuxVersion
 from libtmux._internal.support.capabilities import normalize_version_for_loose
 from libtmux.common import (
+    _format_text,
     _resolve_timeout,
     get_version,
     raise_if_stderr,
@@ -1199,9 +1200,9 @@ def fetch_objs(
         tmux_cmds.extend(list(list_extra_args))
 
     if filter is not None:
-        tmux_cmds.extend(["-f", str(filter)])
+        tmux_cmds.extend(["-f", _format_text(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+    tmux_cmds.append(_format_text(format_string, prefix="-F"))
 
     proc = tmux_cmd(
         *tmux_cmds,

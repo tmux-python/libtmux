@@ -50,6 +50,20 @@ _CLIENT_OPTION_VALUE_CHARS: t.Final[frozenset[str]] = frozenset("cfLST")
 _CLIENT_FLAG_CHARS: t.Final[frozenset[str]] = frozenset("28CDdhlNquUvV")
 
 
+class _TmuxTextArg(str):
+    """A name or format encoded as UTF-8 when dispatching to tmux."""
+
+
+class _Utf8OutputArg(_TmuxTextArg):
+    """An argument of a command that requests the client's UTF-8 output."""
+
+
+def _normalize_token(token: object) -> str:
+    if isinstance(token, _TmuxTextArg):
+        return token
+    return str(token)
+
+
 class DirectArgv(t.NamedTuple):
     """Tmux CLI tokens split at the client ``getopt`` boundary.
 
@@ -140,7 +154,7 @@ def split_direct_argv(args: t.Iterable[object]) -> DirectArgv:
     >>> split_direct_argv(("-L", "work;", "display-message", "text;"))
     DirectArgv(client_args=('-L', 'work;'), command_args=('display-message', 'text;'))
     """
-    str_args = tuple(str(arg) for arg in args)
+    str_args = tuple(_normalize_token(arg) for arg in args)
     boundary, _options = _scan_client_prefix(str_args)
     return DirectArgv(
         client_args=str_args[:boundary],

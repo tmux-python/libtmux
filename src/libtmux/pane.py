@@ -22,6 +22,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _Utf8OutputArg,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -1012,7 +1013,7 @@ class Pane(
             keys = (
                 (prefix + cmd).split()
                 if hex_keys
-                else [escape_trailing_separator(prefix + cmd)]
+                else [escape_trailing_separator(_format_text(prefix + cmd))]
             )
             proc = self.cmd("send-keys", *tmux_args, "--", *keys)
 
@@ -1137,7 +1138,7 @@ class Pane(
         tmux_args: tuple[str, ...] = ()
 
         if get_text:
-            tmux_args += ("-p",)
+            tmux_args += (_Utf8OutputArg("-p"),)
 
         if all_formats:
             tmux_args += ("-a",)
@@ -1173,7 +1174,7 @@ class Pane(
             tmux_args += ("-d", str(delay))
 
         if format_string is not None:
-            tmux_args += ("-F", escape_trailing_separator(format_string))
+            tmux_args += ("-F", escape_trailing_separator(_format_text(format_string)))
 
         if cmd:
             tmux_args += ("--", escape_trailing_separator(_format_text(cmd)))
@@ -1503,8 +1504,6 @@ class Pane(
         (True, True,
         False, True)
         """
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if direction:
@@ -1528,11 +1527,13 @@ class Pane(
         if zoom:
             tmux_args += ("-Z",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", _Utf8OutputArg(f"-F#{{pane_id}}{FORMAT_SEPARATOR}"))
 
         if start_directory:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if not attach:
@@ -1540,7 +1541,7 @@ class Pane(
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if empty:
             if has_gte_version("3.7", tmux_bin=self.server.tmux_bin):
@@ -1703,8 +1704,6 @@ class Pane(
             msg = "new_pane (floating panes) requires tmux 3.7+"
             raise exc.LibTmuxException(msg)
 
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if width is not None:
@@ -1728,11 +1727,13 @@ class Pane(
         if keep:
             tmux_args += ("-k",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", _Utf8OutputArg(f"-F#{{pane_id}}{FORMAT_SEPARATOR}"))
 
         if start_directory:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if not attach:
@@ -1740,7 +1741,7 @@ class Pane(
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if empty:
             tmux_args += ("-E",)
@@ -1983,7 +1984,7 @@ class Pane(
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if no_border:
             tmux_args += ("-B",)
@@ -2445,12 +2446,14 @@ class Pane(
 
         if start_directory is not None:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if shell:
             tmux_args += (escape_trailing_separator(shell),)

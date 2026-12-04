@@ -10,6 +10,7 @@ import subprocess
 import typing as t
 from dataclasses import dataclass
 
+from libtmux._internal.invocation import _Utf8OutputArg
 from libtmux._internal.log_context import command_extra, object_extra
 
 if t.TYPE_CHECKING:
@@ -398,7 +399,7 @@ class ControlMode:
             result = self.server.cmd(
                 "list-clients",
                 "-F",
-                "#{client_pid}\t#{client_name}",
+                _Utf8OutputArg("#{client_pid}\t#{client_name}"),
             )
             for line in result.stdout:
                 pid, _, client_name = line.partition("\t")
