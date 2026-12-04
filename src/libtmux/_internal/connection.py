@@ -278,18 +278,10 @@ class ServerConnection:
 
         if server.config_file:
             args.append(f"-f{server.config_file}")
-        socket_args = getattr(server, "_socket_args", None)
-        if callable(socket_args):
-            # Server._socket_args() renders -S/-L and raises SocketPathTooLong
-            # for a socket tmux could not bind.
-            rendered = socket_args()
-            if isinstance(rendered, list):
-                args.extend(str(flag) for flag in rendered)
-        else:
-            if server.socket_path:
-                args.append(f"-S{server.socket_path}")
-            if server.socket_name:
-                args.append(f"-L{server.socket_name}")
+        if server.socket_path:
+            args.append(f"-S{server.socket_path}")
+        elif server.socket_name:
+            args.append(f"-L{server.socket_name}")
 
         return cls.of(tmux_bin=server.tmux_bin, args=args)
 
