@@ -829,6 +829,15 @@ class Pane(
         $ echo "Hello world"
         Hello world
         $
+
+        Capture both lines after the pane command signals that it wrote them.
+
+        >>> pane = window.split(
+        ...     shell="echo first; echo second; tmux wait-for -S lines-ready; exec cat"
+        ... )
+        >>> server.wait_for("lines-ready", timeout=5)
+        >>> pane.capture_pane(check=True)
+        ['first', 'second']
         """
         cmd = ["capture-pane"]
         if to_buffer is not None:
