@@ -221,11 +221,12 @@ class ControlModeParser:
     [(0, ()), (1, (b'%begin fake 9 1', b'ok'))]
     """
 
-    __slots__ = ("_active_guard", "_buffer", "_guard_lines")
+    __slots__ = ("_active_guard", "_buffer", "_guard_crlf", "_guard_lines")
 
     def __init__(self) -> None:
         self._buffer = bytearray()
         self._active_guard: tuple[int, int, int] | None = None
+        self._guard_crlf = False
         self._guard_lines: list[bytes] = []
 
     def feed(self, chunk: bytes) -> list[ControlEvent]:
@@ -239,8 +240,11 @@ class ControlModeParser:
             if newline < 0:
                 break
             line = bytes(self._buffer[:newline])
-            if line.endswith(b"\r"):
-                line = line[:-1]
+            # The opening guard determines whether a trailing CR is framing.
+            if self._active_guard is None:
+                self._guard_crlf = line.endswith(b"\r")
+            if self._guard_crlf:
+                line = line.removesuffix(b"\r")
             del self._buffer[: newline + 1]
             event = self._consume_line(line)
             if event is not None:

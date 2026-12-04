@@ -213,18 +213,19 @@ class TmuxRequest:
 
 @dataclass(frozen=True, slots=True)
 class TmuxResult:
-    r"""Lossless raw-byte outcome of executing a :class:`TmuxRequest`.
+    r"""Byte-oriented outcome of executing a :class:`TmuxRequest`.
 
     Attributes
     ----------
     argv : tuple[str, ...]
         Full command vector dispatched by the engine.
     stdout : bytes
-        Raw standard-output bytes, unmodified.
+        Raw standard output or the payload of a successful control reply.
     stderr : bytes
-        Raw standard-error bytes, unmodified.
+        Raw standard error or the payload of a failed control reply.
     returncode : int
-        Exit status reported by tmux (``0`` on success).
+        Process exit status, or ``0`` for ``%end`` and ``1`` for ``%error``
+        in control mode.
     _process : subprocess.Popen[bytes] or None
         Underlying child process when dispatched by a subprocess engine;
         excluded from equality, hashing, and :func:`repr`.
