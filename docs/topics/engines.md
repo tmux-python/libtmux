@@ -111,6 +111,10 @@ eligible commands over a persistent `tmux -u -C` client while routing binary
 `stdin`, blocking waits, and multi-command groups through
 {class}`~libtmux.engine.SubprocessEngine`.
 
+A control-mode reply carries one payload. The engine returns it as stdout on
+`%end` and as stderr on `%error`. Use `SubprocessEngine` to collect separate
+process streams and the native exit status.
+
 ## Capabilities and generation fences
 
 {meth}`Server.capabilities() <libtmux.Server.capabilities>` queries the
