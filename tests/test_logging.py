@@ -66,7 +66,7 @@ def test_tmux_cmd_debug_logging_schema(
     for record in records:
         rec = t.cast(t.Any, record)
         assert rec.tmux_subcommand == "list-sessions"
-        assert rec.tmux_socket == server.socket_name
+        assert rec.tmux_socket == str(server.socket_path)
         assert rec.tmux_cmd.endswith(f"list-sessions -F {marker}")
 
     dispatched = t.cast(t.Any, records[0])
@@ -298,7 +298,11 @@ def test_lifecycle_info_logging(
         ("libtmux.server", "existing session killed", "kill-session"),
     ]
     for record in records:
-        assert record.tmux_socket == server.socket_name
+        path = session.server.socket_path
+        expected_socket = (
+            server.socket_name if record.name == "libtmux.server" else str(path)
+        )
+        assert record.tmux_socket == expected_socket
         for key in (
             "tmux_subcommand",
             "tmux_socket",
@@ -892,7 +896,7 @@ def test_environment_round_trip_redacts_cmd_and_stdout_only_in_logs(
         "line1-s3cr3t\nline2=s3cr3t\n-line3-s3cr3t\n-----END OPENSSH PRIVATE KEY-----"
     )
     server = session.server
-    socket_arg = f"-L{server.socket_name}"
+    socket_arg = f"-S{server.socket_path}"
 
     caplog.clear()
     with caplog.at_level(logging.DEBUG, logger="libtmux.common"):

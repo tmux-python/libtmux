@@ -9,12 +9,12 @@ from dataclasses import dataclass, field
 
 from libtmux import exc
 from libtmux._internal.env import (
-    DEFAULT_SOCKET_NAME,
-    TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
+    inherited_socket_path,
+    named_socket_address,
     resolve_env,
-    resolve_socket_path,
+    resolve_socket_base,
 )
 from libtmux._internal.invocation import parse_client_options
 
@@ -134,7 +134,7 @@ def check_socket_args(
         return
 
     env = resolve_env(env)
-    if socket is None and (inherited := env.get(TMUX, "").partition(",")[0]):
+    if socket is None and (inherited := inherited_socket_path(env)):
         check_socket_path_length(inherited)
         return
 
@@ -146,11 +146,9 @@ def check_socket_args(
         and not pathlib.Path(tmpdir).is_absolute()
     ):
         directory_env = {**env, TMUX_TMPDIR: str(cwd / tmpdir)}
-    directory = resolve_socket_path(env=directory_env).parent
     name = socket[1] if socket is not None else None
-    label = DEFAULT_SOCKET_NAME if name is None else name
     check_socket_path_length(
-        f"{directory}/{label}",
+        named_socket_address(name, resolve_socket_base(directory_env)),
         socket_name=name,
         env_var=TMUX_TMPDIR if tmpdir else None,
         env_value=tmpdir,

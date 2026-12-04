@@ -82,6 +82,12 @@ teardown.
 
 ### Fixes
 
+#### Keep created sessions on their selected server (#954)
+
+{meth}`~libtmux.Server.new_session` uses a child environment and retains the
+selected endpoint on the returned session. Nested callers can create and use
+the session without changing `TMUX` in other threads.
+
 #### Control commands retain delivery status (#739)
 
 {class}`~libtmux.engine.ControlModeEngine` can fall back to a subprocess if
