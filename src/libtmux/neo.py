@@ -1193,9 +1193,6 @@ def fetch_objs(
     tmux_version = _resolve_server_version(server)
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    # The engine renders the socket flags; measure the socket per command, as
-    # Server._socket_args() does for every tmux spawn.
-    server._socket_args()
     tmux_cmds: list[str | int] = [list_cmd]
 
     if list_extra_args is not None and isinstance(list_extra_args, Iterable):
@@ -1211,6 +1208,7 @@ def fetch_objs(
         client_args=("-u",),
         engine=server.engine,
         timeout=effective_timeout,
+        _check_socket_path=True,
     )
 
     raise_if_stderr(proc, list_cmd)
