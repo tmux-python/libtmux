@@ -213,6 +213,60 @@ def test_socket_name_too_long_via_tmux_tmpdir(
     assert str(excinfo.value.socket_path).endswith(f"/tmux-{os.geteuid()}/dev")
 
 
+@pytest.mark.parametrize("inherit_env", [True, False], ids=["overlay", "replacement"])
+def test_named_server_can_use_request_socket_root(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inherit_env: bool,
+) -> None:
+    """A usable request root takes precedence over an unusable ambient root."""
+    root = tmp_path / "root"
+    root.mkdir()
+    _unbindable_tmux_tmpdir(tmp_path, monkeypatch)
+    binary = shutil.which("tmux")
+    assert binary is not None
+    server = Server(socket_name="env-check", tmux_bin=binary, config_file=os.devnull)
+    address = root / f"tmux-{os.geteuid()}" / "env-check"
+    readback = Server(socket_path=address, tmux_bin=binary)
+    try:
+        result = server.cmd(
+            "new-session",
+            "-ds",
+            "private",
+            "exec /bin/cat",
+            env={"TMUX_TMPDIR": str(root)},
+            inherit_env=inherit_env,
+        )
+        assert result.returncode == 0, result.stderr
+        sessions = readback.cmd("list-sessions", "-F", "#{session_name}")
+        assert sessions.returncode == 0, sessions.stderr
+        assert sessions.stdout == ["private"]
+    finally:
+        readback.cmd("kill-server")
+
+
+@pytest.mark.parametrize("inherit_env", [True, False], ids=["overlay", "replacement"])
+def test_named_server_reports_long_request_socket_root(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inherit_env: bool,
+) -> None:
+    """An unusable request root is diagnosed even with a usable ambient root."""
+    deep = _unbindable_tmux_tmpdir(tmp_path, monkeypatch)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    server = Server(socket_name="env-check")
+    with pytest.raises(exc.SocketPathTooLong) as excinfo:
+        server.cmd(
+            "list-sessions",
+            env={"TMUX_TMPDIR": str(deep)},
+            inherit_env=inherit_env,
+        )
+    assert excinfo.value.env_value == str(deep)
+    assert str(excinfo.value.socket_path) == str(
+        deep / f"tmux-{os.geteuid()}" / "env-check"
+    )
+
+
 def test_socket_name_factory_too_long_via_tmux_tmpdir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -394,8 +448,8 @@ def test_socket_args_covers_every_tmux_spawn(
     calls: list[list[str]] = []
     real = Server._socket_args
 
-    def spy(self: Server) -> list[str]:
-        args = real(self)
+    def spy(self: Server, env: t.Mapping[str, str] | None = None) -> list[str]:
+        args = real(self, env)
         calls.append(args)
         return args
 
