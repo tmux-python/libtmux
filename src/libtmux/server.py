@@ -763,11 +763,14 @@ class Server(
 
     @property
     def connection(self) -> ServerConnection:
-        """Return the tmux binary and connection flags this server dispatches on.
+        """Return the tmux binary and connection flags configured on this server.
 
         Derived from :attr:`socket_name`, :attr:`socket_path`,
         :attr:`config_file`, :attr:`colors`, and :attr:`tmux_bin`, invalidating
         automatically if any attribute is reassigned.
+
+        An injected engine can supply its own socket, binary, or other
+        settings. Inspect the engine's ``connection`` for its effective settings.
 
         Examples
         --------
@@ -795,9 +798,10 @@ class Server(
     def engine(self) -> TmuxEngine:
         """Return the :class:`~libtmux.engine.TmuxEngine` used for command dispatch.
 
-        Unconfigured injected engines adopt this server's socket and flags;
-        contradictory explicit constraints raise
-        :exc:`~libtmux.exc.EngineConfigurationMismatch`.
+        Unconfigured subprocess engines adopt this server's socket and flags.
+        Bind a persistent control engine with
+        :meth:`~libtmux.engine.ControlModeEngine.for_server` before injecting it.
+        Conflicting settings raise :exc:`~libtmux.exc.EngineConfigurationMismatch`.
 
         Examples
         --------
@@ -3922,6 +3926,17 @@ class Server(
     #
     # Dunder
     #
+    def _socket_key(self) -> tuple[str, str] | None:
+        if self.socket_path is not None:
+            return ("path", str(self.socket_path))
+        if self.socket_name is not None:
+            return ("name", self.socket_name)
+        if isinstance(self._engine, HasConnection):
+            connection = self._engine.connection
+            if isinstance(connection, ServerConnection):
+                return connection.socket
+        return None
+
     def _endpoint_key(self) -> str | None:
         if self._engine is None:
             return None
@@ -3932,8 +3947,7 @@ class Server(
         """Equal operator for :class:`Server` object."""
         if isinstance(other, Server):
             return (
-                self.socket_name == other.socket_name
-                and self.socket_path == other.socket_path
+                self._socket_key() == other._socket_key()
                 and self._endpoint_key() == other._endpoint_key()
             )
         return False

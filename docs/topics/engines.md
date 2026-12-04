@@ -111,6 +111,12 @@ eligible commands over a persistent `tmux -u -C` client while routing binary
 `stdin`, blocking waits, and multi-command groups through
 {class}`~libtmux.engine.SubprocessEngine`.
 
+Bind the engine with
+{meth}`ControlModeEngine.for_server() <libtmux.engine.ControlModeEngine.for_server>`
+before passing it to `Server`. Use the engine as a context manager to detach
+its client on exit. Additional connection settings on the receiving `Server`
+raise {exc}`~libtmux.exc.EngineConfigurationMismatch`.
+
 A control-mode reply carries one payload. The engine returns it as stdout on
 `%end` and as stderr on `%error`. Use `SubprocessEngine` to collect separate
 process streams and the native exit status.
