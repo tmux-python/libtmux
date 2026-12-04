@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
 import typing as t
 import warnings
 
@@ -22,6 +23,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _raw_streams,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -54,6 +56,34 @@ logger = logging.getLogger(__name__)
 
 #: Default for ``send_keys(enter=...)``: Enter unless ``hex_keys`` is set.
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
+
+
+def _check_capture_result(proc: tmux_cmd, pane_id: str) -> None:
+    """Raise on a failed capture or one without a complete byte result."""
+    streams = _raw_streams(proc)
+    if streams is None:
+        msg = "command did not return raw capture output"
+        raise exc.LibTmuxException(msg, subcommand="capture-pane")
+    stdout, stderr = streams
+    if proc.returncode == 0 and not stderr:
+        return
+
+    diagnostic = "\n".join(proc.stderr)
+    if proc.returncode == 1 and not stdout:
+        missing = f"can't find pane: {pane_id}\n".encode("ascii")
+        if stderr in (missing, b"no current target\n"):
+            raise exc.TmuxObjectDoesNotExist._from_stderr(diagnostic, "capture-pane")
+        if (
+            stderr.startswith((b"no server running on ", b"error connecting to "))
+            or stderr == b"server exited unexpectedly\n"
+        ):
+            raise exc.TmuxTransportError(diagnostic, subcommand="capture-pane")
+    if not diagnostic:
+        if proc.returncode == 0:
+            diagnostic = "tmux wrote a blank diagnostic to stderr"
+        else:
+            diagnostic = f"tmux exited with status {proc.returncode}"
+    raise exc.LibTmuxException(diagnostic, subcommand="capture-pane")
 
 
 @dataclasses.dataclass()
@@ -608,6 +638,7 @@ class Pane(
         line_numbers: bool = ...,
         line_flags: bool = ...,
         to_buffer: str,
+        check: bool = ...,
     ) -> None: ...
 
     @t.overload
@@ -629,6 +660,7 @@ class Pane(
         line_numbers: bool = ...,
         line_flags: bool = ...,
         to_buffer: None = ...,
+        check: bool = ...,
     ) -> list[str]: ...
 
     def capture_pane(
@@ -649,6 +681,7 @@ class Pane(
         line_numbers: bool = False,
         line_flags: bool = False,
         to_buffer: str | None = None,
+        check: bool = False,
     ) -> list[str] | None:
         r"""Capture text from pane.
 
@@ -744,10 +777,29 @@ class Pane(
 
             .. versionadded:: 0.56
 
+        check : bool, optional
+            Require a zero exit status and empty stderr. This also applies
+            when *to_buffer* is set. A successful blank capture returns an
+            empty list when you capture to stdout. Default: False.
+
+            .. versionadded:: 0.71.0
+
         Returns
         -------
         list[str] or None
             Captured pane content, or ``None`` when *to_buffer* is set.
+
+        Raises
+        ------
+        ValueError
+            When *check* is true and this handle has no valid tmux pane ID.
+        :exc:`~libtmux.exc.TmuxObjectDoesNotExist`
+            When tmux reports that the pane is gone. With *check*, this also
+            covers a running server with no current target.
+        :exc:`~libtmux.exc.TmuxTransportError`
+            When *check* is true and tmux reports a connection failure.
+        :exc:`~libtmux.exc.LibTmuxException`
+            When *check* is true and the capture fails or writes to stderr.
 
         Examples
         --------
@@ -839,10 +891,15 @@ class Pane(
                     "line_flags requires tmux 3.7+, ignoring",
                     stacklevel=2,
                 )
+        pane_id = self.pane_id
+        if check and (pane_id is None or re.fullmatch(r"%[0-9]+", pane_id) is None):
+            msg = "Checked capture requires a tmux pane_id"
+            raise ValueError(msg)
         proc = self.cmd(*cmd)
-        # Only a missing pane raises here: other stderr, such as "no alternate
-        # screen", has always returned an empty capture.
-        if _is_target_not_found_error("\n".join(proc.stderr)):
+        if check:
+            assert pane_id is not None
+            _check_capture_result(proc, pane_id)
+        elif _is_target_not_found_error("\n".join(proc.stderr)):
             raise_if_stderr(proc, "capture-pane")
         if to_buffer is not None:
             return None
