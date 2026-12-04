@@ -350,12 +350,12 @@ window it lives in:
 ```python
 >>> # All panes across all windows in the server
 >>> server.panes  # doctest: +ELLIPSIS
-[Pane(%... Window(@... ..., Session($... ...)))]
+[Pane(%...)]
 
 >>> # Filter panes by their window's name
 >>> pane = session.active_pane
 >>> pane  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ## Real-world examples

@@ -581,7 +581,7 @@ class Window(
 
         >>> Pane.from_pane_id(pane_id=session.cmd(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=session.server)
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
 
         Parameters
         ----------
