@@ -13,10 +13,11 @@ from collections.abc import Callable
 
 import pytest
 
+from libtmux.server import Server
+from libtmux.session import Session
+
 if t.TYPE_CHECKING:
     from libtmux._internal.control_mode import ControlMode
-    from libtmux.server import Server
-    from libtmux.session import Session
 
 
 def _capture_info(
@@ -166,24 +167,14 @@ def test_control_mode_escapes_control_characters_in_target(
     """Control mode routes tmux_target through object_extra scalar escaping."""
     from libtmux._internal.control_mode import ControlMode
 
-    class _DummyServer:
-        tmux_bin = "/bin/false"
-
-        def _socket_args(self) -> list[str]:
-            return ["-L", "sock"]
-
-    class _DummySession:
-        session_id = "$1\nERROR forged"
-
     def _stop_launch(*args: object, **kwargs: object) -> t.NoReturn:
         msg = "launch intercepted"
         raise RuntimeError(msg)
 
     monkeypatch.setattr("libtmux._internal.control_mode.subprocess.Popen", _stop_launch)
-    ctl = ControlMode(
-        server=t.cast("Server", _DummyServer()),
-        session=t.cast("Session", _DummySession()),
-    )
+    server = Server(socket_name="sock", tmux_bin="/bin/false")
+    session = Session(server=server, session_id="$1\nERROR forged")
+    ctl = ControlMode(server=server, session=session)
     with (
         caplog.at_level(logging.DEBUG, logger="libtmux._internal.control_mode"),
         pytest.raises(RuntimeError, match="launch intercepted"),

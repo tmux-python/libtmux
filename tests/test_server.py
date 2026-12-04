@@ -2625,37 +2625,28 @@ def test_wait_for_deadline_reaps_only_its_client(
 ) -> None:
     """A missing signal expires with TmuxCommandTimeout and leaves server alive."""
     server.new_session(session_name="bounded-wait", window_command="cat")
-    processes: list[subprocess.Popen[str]] = []
-    spawn = subprocess.Popen
+    processes: set[subprocess.Popen[bytes]] = set()
+    communicate = subprocess.Popen[bytes].communicate
 
-    def record(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
-        process = spawn(
-            command,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-        )
-        processes.append(process)
-        return process
+    def record_communicate(
+        process: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> tuple[bytes, bytes]:
+        processes.add(process)
+        return communicate(process, input=input, timeout=timeout)
 
-    monkeypatch.setattr(subprocess, "Popen", record)
-    with pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught:
+    with (
+        monkeypatch.context() as patch,
+        pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught,
+    ):
+        patch.setattr(subprocess.Popen, "communicate", record_communicate)
         server.wait_for("never-signalled", timeout=0.05)
     assert caught.value.__cause__ is None
     assert caught.value.timeout == 0.05
     assert caught.value.argv[-2:] == ("wait-for", "never-signalled")
     assert len(processes) == 1
-    process = processes[0]
+    (process,) = processes
     assert process.returncode is not None
     assert process.stdout is not None and process.stdout.closed
     assert process.stderr is not None and process.stderr.closed
@@ -2749,35 +2740,26 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
 ) -> None:
     """A same-invocation readiness signal precedes the native blocking wait."""
     server.new_session(session_name="registered-wait", window_command="cat")
-    spawn = subprocess.Popen
-    clients: list[subprocess.Popen[str]] = []
+    spawn = subprocess.Popen[bytes]
+    clients: list[subprocess.Popen[bytes]] = []
+
+    class LaunchOptions(t.TypedDict, total=False):
+        stdin: int | None
+        stdout: int | None
+        stderr: int | None
+        env: t.Mapping[str, str] | None
+        cwd: StrPath | None
 
     def record(
         command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+        **kwargs: t.Unpack[LaunchOptions],
+    ) -> subprocess.Popen[bytes]:
         if command[-2:] != ["wait-for", "registered-main"]:
-            return spawn(
-                command,
-                stdout=stdout,
-                stderr=stderr,
-                text=text,
-                encoding=encoding,
-                errors=errors,
-            )
+            return spawn(command, **kwargs)
         prefix = command[:-2]
         client = spawn(
             [*prefix, "wait-for", "-S", "registered-armed", ";", *command[-2:]],
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
+            **kwargs,
         )
         clients.append(client)
         try:
@@ -2791,6 +2773,8 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
                     "-S",
                     "registered-main",
                 ],
+                env=kwargs.get("env"),
+                cwd=kwargs.get("cwd"),
                 timeout=0.5,
                 check=True,
                 capture_output=True,
@@ -2798,10 +2782,9 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
         except BaseException:
             client.kill()
             client.wait(timeout=0.5)
-            if client.stdout is not None:
-                client.stdout.close()
-            if client.stderr is not None:
-                client.stderr.close()
+            for stream in (client.stdin, client.stdout, client.stderr):
+                if stream is not None:
+                    stream.close()
             raise
         return client
 
