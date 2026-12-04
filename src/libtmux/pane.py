@@ -803,19 +803,14 @@ class Pane(
 
         Examples
         --------
-        >>> pane = window.split(shell='sh')
-        >>> pane.capture_pane()
-        ['$']
+        Capture both lines after the pane command signals that it wrote them.
 
-        >>> pane.send_keys('echo "Hello world"', enter=True)
-
-        >>> pane.capture_pane()
-        ['$ echo "Hello world"', 'Hello world', '$']
-
-        >>> print(chr(10).join(pane.capture_pane()))
-        $ echo "Hello world"
-        Hello world
-        $
+        >>> pane = window.split(
+        ...     shell="echo first; echo second; tmux wait-for -S lines-ready; exec cat"
+        ... )
+        >>> server.wait_for("lines-ready", timeout=5)
+        >>> pane.capture_pane(check=True)
+        ['first', 'second']
         """
         cmd = ["capture-pane"]
         if to_buffer is not None:
