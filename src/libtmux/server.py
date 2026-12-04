@@ -32,6 +32,7 @@ from libtmux._internal.env import (
     TMUX_TMPDIR,
     check_socket_path_length,
     resolve_ambient_socket_path,
+    resolve_env,
     resolve_socket_path,
     socket_path_from_env,
 )
@@ -1163,7 +1164,7 @@ class Server(
     #
     # Command
     #
-    def _socket_args(self) -> list[str]:
+    def _socket_args(self, env: Mapping[str, str] | None = None) -> list[str]:
         """Return this server's ``-S``/``-L`` flags, measuring the socket path.
 
         Every path that spawns tmux for this server builds its argv from here,
@@ -1220,7 +1221,8 @@ class Server(
 
         .. versionadded:: 0.63
         """
-        tmpdir = os.environ.get(TMUX_TMPDIR) or None
+        env = resolve_env(env)
+        tmpdir = env.get(TMUX_TMPDIR) or None
 
         if self.socket_path:
             check_socket_path_length(self.socket_path)
@@ -1228,7 +1230,7 @@ class Server(
             # ``-L`` sends tmux to ``$TMUX_TMPDIR`` whatever ``$TMUX`` says, so
             # the name resolves against the directory even inside a pane.
             check_socket_path_length(
-                resolve_socket_path(self.socket_name),
+                resolve_socket_path(self.socket_name, env),
                 socket_name=self.socket_name,
                 env_var=TMUX_TMPDIR if tmpdir else None,
                 env_value=tmpdir,
@@ -1236,9 +1238,9 @@ class Server(
         else:
             # A bare client prefers the pane's own socket and only computes a
             # path under ``$TMUX_TMPDIR`` when there is no pane to inherit.
-            inside_pane = bool(os.environ.get(TMUX))
+            inside_pane = bool(env.get(TMUX))
             check_socket_path_length(
-                resolve_ambient_socket_path(),
+                resolve_ambient_socket_path(env),
                 env_var=TMUX_TMPDIR if tmpdir and not inside_pane else None,
                 env_value=None if inside_pane else tmpdir,
             )
@@ -1357,9 +1359,13 @@ class Server(
             Renamed from ``.tmux`` to ``.cmd``.
         """
         effective_timeout = _resolve_timeout(timeout, self._timeout)
-        # The engine renders the socket flags; measure the socket per command,
-        # since tmux reads $TMUX_TMPDIR when it runs.
-        self._socket_args()
+        # Measure the socket against the environment requested for the client.
+        socket_env = None
+        if env is not None or not inherit_env:
+            socket_env = dict(os.environ) if inherit_env else {}
+            if env is not None:
+                socket_env.update(env)
+        self._socket_args(socket_env)
         cmd_args: list[StrPath | int] = (
             ["-t", str(target), *args] if target is not None else [*args]
         )
