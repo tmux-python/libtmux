@@ -13,6 +13,16 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Confirm exact session absence (#955)
+
+{meth}`~libtmux.Server.has_session_strict` returns `False` only when the
+responding daemon confirms that the exact session name is absent. Failed or
+malformed lookups raise {exc}`~libtmux.exc.TmuxSessionLookupError` while
+timeouts preserve {exc}`~libtmux.exc.TmuxCommandTimeout`, keeping saved state
+intact when tmux cannot answer.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
