@@ -47,6 +47,19 @@ True
 
 ### What's new
 
+#### Raw-byte buffer, configuration, parser feed, and capture wrappers (#881)
+
+{meth}`~libtmux.Server.load_buffer_bytes`,
+{meth}`~libtmux.Server.save_buffer_bytes`, and
+{meth}`~libtmux.Server.show_buffer_bytes` stream binary paste buffers without
+temporary files or `MSG_COMMAND` argv size limits.
+{meth}`~libtmux.Server.source_bytes` and {meth}`~libtmux.Server.source_text`
+evaluate tmux configuration syntax directly from `stdin`.
+{meth}`~libtmux.Pane.feed_output` streams raw escape sequences into an empty
+pane's parser (`display-message -I`), and
+{meth}`~libtmux.Pane.capture_pane_bytes` returns unmodified screen, pending
+(`-P`), and tmux 3.8+ raw grid (`raw_grid=True`, `-R`) bytes.
+
 #### Pluggable raw-byte command engines (#739)
 
 With {class}`~libtmux.engine.SubprocessEngine`, read `raw_stdout` and
