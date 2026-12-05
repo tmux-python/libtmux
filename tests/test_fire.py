@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import typing as t
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 
 import pytest
 
@@ -28,34 +28,15 @@ if t.TYPE_CHECKING:
     from libtmux.session import Session
 
 _TIMEOUT = 8
+_ROWS, _COLS = 5, 24
 _EXIT_FORMAT = "#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}"
 _JOB_SOURCE = pathlib.Path(__file__).with_name("fixtures") / "fire_job.py"
 _STATUSES = {"A": 0, "B": 7}
-_REQUIRED = (
-    "server_identity",
-    "identical_native_captures",
-    "surviving_session",
-    "server_cleanup",
-    *(
-        f"{label}.{check}"
-        for label in _STATUSES
-        for check in (
-            "ready",
-            "target",
-            "input",
-            "progress_bytes",
-            "progress_native",
-            "progress_capture",
-            "done_bytes",
-            "done_native",
-            "done_capture",
-            "pipe_eof",
-            "native_exit",
-            "job_exit",
-        )
-    ),
-)
 _Value = t.TypeVar("_Value")
+
+
+def _input_text(label: str, nonce: str) -> str:
+    return f"{label} $literal {nonce}"
 
 
 @dataclass(frozen=True)
@@ -69,7 +50,7 @@ class _Job:
 
     @property
     def input_text(self) -> str:
-        return f"{self.label} $literal {self.nonce}"
+        return _input_text(self.label, self.nonce)
 
     def title(self, phase: str) -> str:
         return f"fire-{self.nonce}-{phase}"
@@ -79,30 +60,104 @@ class _Job:
 
 
 @dataclass(frozen=True)
-class _Check:
+class _Expectation:
     boundary: str
     expected: str
-    actual: str | None
-    reason: str | None = None
 
-    def outcome(self) -> str:
-        if self.actual is None:
+
+@dataclass(frozen=True)
+class _Observation:
+    actual: str | None = None
+    reason: str | None = None
+    deadline_exceeded: bool = False
+
+    def outcome(self, expected: str) -> str:
+        if self.actual is None or self.deadline_exceeded:
             return "unobservable"
-        return "pass" if self.actual == self.expected else "fail"
+        return "pass" if self.actual == expected else "fail"
+
+
+@dataclass
+class _Evidence:
+    plan: dict[str, _Expectation]
+    observations: dict[str, _Observation] = field(default_factory=dict)
+
+    def bind(self, name: str, expected: str) -> None:
+        self.plan[name] = replace(self.plan[name], expected=expected)
+
+    def record(self, name: str, actual: str | None, reason: str | None = None) -> None:
+        self.observations[name] = _Observation(actual, reason)
+
+    def report(self, outcomes: dict[str, str]) -> dict[str, dict[str, object]]:
+        missing = _Observation(reason="The observation was not reached.")
+        return {
+            name: {
+                **asdict(rule),
+                **asdict(self.observations.get(name, missing)),
+                "outcome": outcomes[name],
+            }
+            for name, rule in self.plan.items()
+        }
 
 
 def _assessment(
-    checks: dict[str, _Check], *, interrupted: bool = False
+    plan: dict[str, _Expectation],
+    observations: dict[str, _Observation],
+    *,
+    interrupted: bool = False,
 ) -> tuple[str, dict[str, str]]:
     outcomes = {
-        name: checks[name].outcome() if name in checks else "unobservable"
-        for name in _REQUIRED
+        name: observations.get(name, _Observation()).outcome(rule.expected)
+        for name, rule in plan.items()
     }
     if "fail" in outcomes.values():
         return "nonconformant", outcomes
     if "unobservable" in outcomes.values() or interrupted:
         return "indeterminate", outcomes
     return "conformant", outcomes
+
+
+def _plan(nonces: dict[str, str]) -> dict[str, _Expectation]:
+    plan = {
+        "server_identity": _Expectation("native server PID", "owned process PID"),
+        "identical_native_captures": _Expectation("full native captures", "identical"),
+        "surviving_session": _Expectation("native sessions after B cleanup", "fire-A"),
+        "server_cleanup": _Expectation(
+            "graceful reap of owned tmux daemon", "status 0"
+        ),
+    }
+    for label, nonce in nonces.items():
+        status = f"status {_STATUSES[label]}"
+        progress = f"progress {label}"
+        job = {
+            "cols": _Expectation("native pane_width", str(_COLS)),
+            "rows": _Expectation("native pane_height", str(_ROWS)),
+            "ready": _Expectation("child PTY readiness", "ready"),
+            "target": _Expectation("child receipt identity", f"{nonce}:bound pane ID"),
+            "input": _Expectation(
+                "child PTY bytes before native input delimiter",
+                (_input_text(label, nonce).encode("ascii") + b"\r").hex(),
+            ),
+            "pipe_eof": _Expectation("byte sink EOF after Pane.pipe()", "closed"),
+            "native_exit": _Expectation("native pane exit formats", status),
+            "job_exit": _Expectation("Pane.display_message", status),
+        }
+        for phase, row, wire in (
+            ("progress", progress, progress.encode("ascii")),
+            ("done", "done", b"\r\x1b[Kdone"),
+        ):
+            job[f"{phase}_bytes"] = _Expectation(
+                f"native pipe-pane bytes through {phase} delimiter", wire.hex()
+            )
+            job[f"{phase}_native"] = _Expectation("native capture-pane first row", row)
+            boundary = (
+                "Pane.capture_pane at distinct progress checkpoint"
+                if phase == "progress"
+                else "Pane.capture_pane final first-row value"
+            )
+            job[f"{phase}_capture"] = _Expectation(boundary, row)
+        plan.update({f"{label}.{name}": check for name, check in job.items()})
+    return plan
 
 
 def _wait_for(read: Callable[[], _Value], ready: Callable[[_Value], bool]) -> _Value:
@@ -122,18 +177,22 @@ def _file_bytes(path: pathlib.Path) -> bytes:
     return path.read_bytes() if path.exists() else b""
 
 
+def _display(native: Callable[..., bytes], pane_id: str, template: str) -> str:
+    raw = native("display-message", "-p", "-t", pane_id, template)
+    return raw.decode("ascii", errors="backslashreplace").rstrip("\n")
+
+
 def _job_command(*args: str | pathlib.Path) -> str:
     return shlex.join(["exec", sys.executable, "-I", str(_JOB_SOURCE), *map(str, args)])
 
 
-def _launch_job(server: Server, folder: pathlib.Path, label: str) -> _Job:
+def _launch_job(server: Server, folder: pathlib.Path, label: str, nonce: str) -> _Job:
     folder.mkdir()
-    nonce = secrets.token_hex(8)
     session = server.new_session(
         f"fire-{label}",
         window_command=_job_command("run", folder, label, str(_STATUSES[label]), nonce),
-        x=24,
-        y=5,
+        x=_COLS,
+        y=_ROWS,
     )
     pane = session.active_pane
     assert pane is not None and pane.pane_id is not None
@@ -141,41 +200,50 @@ def _launch_job(server: Server, folder: pathlib.Path, label: str) -> _Job:
     return _Job(label, folder, nonce, session, pane, pane.pane_id)
 
 
-def _observe_input(job: _Job, checks: dict[str, _Check]) -> None:
+def _observe_geometry(
+    job: _Job, native: Callable[..., bytes], evidence: _Evidence
+) -> None:
+    raw = _display(native, job.pane_id, "#{pane_width}|#{pane_height}")
+    cols, separator, rows = raw.partition("|")
+    for name, value in (("cols", cols), ("rows", rows)):
+        actual = value if separator and value.isascii() and value.isdecimal() else None
+        evidence.record(
+            f"{job.label}.{name}",
+            actual,
+            None if actual is not None else f"Unavailable geometry in sample {raw!r}.",
+        )
+
+
+def _observe_input(job: _Job, evidence: _Evidence) -> None:
     read = functools.partial(_file_bytes, job.folder / "input")
     receipt = _wait_for(read, bool)
     identity = received = None
-    if receipt:
-        nonce, pane_id, complete, data = receipt.decode("ascii").split("\n")[:4]
+    identity_issue = "No child receipt before the deadline."
+    input_issue = identity_issue
+    fields = receipt.decode("ascii", errors="backslashreplace").splitlines()
+    if len(fields) == 4 and fields[2] in {"0", "1"}:
+        nonce, pane_id, complete, data = fields
         identity = f"{nonce}:{pane_id}"
+        identity_issue = None
+        input_issue = "The input window did not close."
         if complete == "1":
-            received = data
-    checks[f"{job.label}.target"] = _Check(
-        "child receipt identity",
-        f"{job.nonce}:{job.pane_id}",
-        identity,
-        None if receipt else "No child receipt before the deadline.",
-    )
-    checks[f"{job.label}.input"] = _Check(
-        "child PTY bytes before native input delimiter",
-        (job.input_text.encode("ascii") + b"\r").hex(),
-        received,
-        None if received is not None else "The input window did not close.",
-    )
+            try:
+                received = bytes.fromhex(data).hex()
+                input_issue = None
+            except ValueError:
+                input_issue = "The child receipt contains invalid hexadecimal."
+    elif receipt:
+        identity_issue = input_issue = "The child receipt has invalid fields."
+    evidence.record(f"{job.label}.target", identity, identity_issue)
+    evidence.record(f"{job.label}.input", received, input_issue)
 
 
 def _observe_frame(
     job: _Job,
     phase: str,
     native: Callable[..., bytes],
-    checks: dict[str, _Check],
+    evidence: _Evidence,
 ) -> bytes | None:
-    progress = f"progress {job.label}"
-    row, wire = (
-        (progress, progress.encode("ascii"))
-        if phase == "progress"
-        else ("done", b"\r\x1b[Kdone")
-    )
     marker = job.marker(phase)
     read_pipe = functools.partial(_file_bytes, job.folder / "pane-output.bin")
     captured = _wait_for(read_pipe, lambda data: marker in data)
@@ -185,31 +253,31 @@ def _observe_frame(
     prefix, end, _ = captured.partition(marker)
     complete = bool(end) and (phase == "progress" or bool(previous))
     key = f"{job.label}.{phase}"
-    checks[f"{key}_bytes"] = _Check(
-        f"native pipe-pane bytes through {phase} delimiter",
-        wire.hex(),
+    evidence.record(
+        f"{key}_bytes",
         prefix.hex() if complete else None,
         None if complete else "The byte sink lacks a required title delimiter.",
     )
 
-    title = job.title(phase).encode("ascii") + b"\n"
-    read_title = functools.partial(
-        native, "display-message", "-p", "-t", job.pane_id, "#{pane_title}"
-    )
+    title = job.title(phase)
+    read_title = functools.partial(_display, native, job.pane_id, "#{pane_title}")
     if _wait_for(read_title, lambda current: current == title) != title:
+        for source in ("native", "capture"):
+            evidence.record(
+                f"{key}_{source}", None, "The title milestone was unavailable."
+            )
         return None
     # A title change on tmux and a delimiter in the sink establish separate facts.
     capture = native("capture-pane", "-p", "-t", job.pane_id)
     (job.folder / f"{phase}-capture.bin").write_bytes(capture)
-    checks[f"{key}_native"] = _Check(
-        "native capture-pane",
-        row,
+    evidence.record(
+        f"{key}_native",
         capture.split(b"\n", 1)[0].decode("ascii", errors="backslashreplace"),
     )
+    # The distinct progress rows supply the public capture's target witness.
     rows = job.pane.capture_pane()
-    checks[f"{key}_capture"] = _Check(
-        "Pane.capture_pane",
-        row,
+    evidence.record(
+        f"{key}_capture",
         rows[0] if rows else None,
         None if rows else "The public capture is unavailable.",
     )
@@ -217,12 +285,21 @@ def _observe_frame(
 
 
 def _exit_result(line: str, *, require_dead: bool = True) -> str | None:
-    dead, status, signal = line.split("|")
-    if require_dead and dead != "1":
+    fields = line.split("|")
+    if len(fields) != 3:
         return None
-    if signal:
+    dead, status, signal = fields
+    if dead not in {"0", "1"} or (require_dead and dead != "1"):
+        return None
+    if (
+        signal
+        and not status
+        and signal.isascii()
+        and signal.isalnum()
+        and signal.isupper()
+    ):
         return f"signal {signal}"
-    if status:
+    if status and not signal and status.isascii() and status.isdecimal():
         return f"status {status}"
     return None
 
@@ -230,21 +307,20 @@ def _exit_result(line: str, *, require_dead: bool = True) -> str | None:
 def _observe_exit(
     job: _Job,
     native: Callable[..., bytes],
-    checks: dict[str, _Check],
+    evidence: _Evidence,
     samples: dict[str, list[str]],
 ) -> None:
     def sample(phase: str) -> str:
-        value = native("display-message", "-p", "-t", job.pane_id, _EXIT_FORMAT)
-        observation = value.decode("ascii").strip()
+        observation = _display(native, job.pane_id, _EXIT_FORMAT)
         readings = samples.setdefault(phase, [])
         if not readings or readings[-1] != observation:
             readings.append(observation)
         return observation
 
-    tty = native("display-message", "-p", "-t", job.pane_id, "#{pane_tty}")
+    tty = _display(native, job.pane_id, "#{pane_tty}")
     # Keep the slave open during status collection to separate reaping from
     # PTY hangup. The file descriptor supplies neither bytes nor exit status.
-    descriptor = os.open(tty.strip(), os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    descriptor = os.open(tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
     try:
         (job.folder / "exit").touch()
         _wait_for(
@@ -258,10 +334,8 @@ def _observe_exit(
         lambda value: _exit_result(value) is not None,
     )
     native_exit = _exit_result(raw)
-    expected = f"status {_STATUSES[job.label]}"
-    checks[f"{job.label}.native_exit"] = _Check(
-        "native pane exit formats",
-        expected,
+    evidence.record(
+        f"{job.label}.native_exit",
         native_exit,
         None if native_exit else f"No retained status or signal. Last sample {raw!r}.",
     )
@@ -270,26 +344,30 @@ def _observe_exit(
             Format(_EXIT_FORMAT), get_text=True
         )
     public = samples["public"]
-    public_exit = _exit_result(public[0]) if public else None
-    checks[f"{job.label}.job_exit"] = _Check(
-        "Pane.display_message",
-        expected,
+    public_exit = _exit_result(public[0]) if len(public) == 1 else None
+    evidence.record(
+        f"{job.label}.job_exit",
         public_exit,
-        None if public_exit else "The public read did not establish a job outcome.",
+        None
+        if public_exit
+        else f"No usable public exit status or signal in {public!r}.",
     )
 
 
 def _run_jobs(
     jobs: dict[str, _Job],
     native: Callable[..., bytes],
-    checks: dict[str, _Check],
+    evidence: _Evidence,
     exit_samples: dict[str, dict[str, list[str]]],
 ) -> None:
     active = []
     for job in jobs.values():
+        _observe_geometry(job, native, evidence)
         ready = _wait_for((job.folder / "ready").exists, bool)
-        checks[f"{job.label}.ready"] = _Check(
-            "child PTY readiness", "ready", "ready" if ready else None
+        evidence.record(
+            f"{job.label}.ready",
+            "ready" if ready else None,
+            None if ready else "The child did not reach the input gate.",
         )
         if ready:
             sink = _job_command("sink", job.folder / "pane-output.bin")
@@ -302,47 +380,48 @@ def _run_jobs(
     for job in active:
         native("send-keys", "-t", job.pane_id, "-H", "1d")
     for job in active:
-        _observe_input(job, checks)
-        _observe_frame(job, "progress", native, checks)
+        _observe_input(job, evidence)
+        _observe_frame(job, "progress", native, evidence)
     for job in active:
         (job.folder / "erase").touch()
 
     captures = {}
     for job in active:
-        captures[job.label] = _observe_frame(job, "done", native, checks)
+        captures[job.label] = _observe_frame(job, "done", native, evidence)
         job.pane.pipe()
         eof = _wait_for((job.folder / "pane-output.eof").exists, bool)
-        checks[f"{job.label}.pipe_eof"] = _Check(
-            "byte sink EOF after Pane.pipe()", "closed", "closed" if eof else None
+        evidence.record(
+            f"{job.label}.pipe_eof",
+            "closed" if eof else None,
+            None if eof else "The sink's EOF receipt was unavailable.",
         )
 
     capture_a, capture_b = captures.get("A"), captures.get("B")
     if capture_a is not None and capture_b is not None:
-        checks["identical_native_captures"] = _Check(
-            "full native capture-pane", capture_a.hex(), capture_b.hex()
+        evidence.record(
+            "identical_native_captures",
+            "identical" if capture_a == capture_b else "different",
         )
 
     for job in reversed(jobs.values()):
         if job in active:
             samples: dict[str, list[str]] = {"public": []}
             exit_samples[job.label] = samples
-            _observe_exit(job, native, checks, samples)
+            _observe_exit(job, native, evidence, samples)
         job.session.kill()
         if job.label == "B":
-            checks["surviving_session"] = _Check(
-                "native list-sessions after B cleanup",
-                "fire-A",
+            evidence.record(
+                "surviving_session",
                 native("list-sessions", "-F", "#{session_name}")
                 .decode("ascii")
                 .strip(),
             )
 
 
-def _reap_server(daemon: subprocess.Popen[bytes]) -> _Check:
-    boundary, expected = "owned foreground tmux process", "status 0"
+def _reap_server(daemon: subprocess.Popen[bytes]) -> _Observation:
     if daemon.poll() is not None:
-        return _Check(
-            boundary, expected, None, f"Early server exit {daemon.returncode}."
+        return _Observation(
+            reason=f"The server exited early with status {daemon.returncode}."
         )
     daemon.terminate()
     try:
@@ -350,23 +429,27 @@ def _reap_server(daemon: subprocess.Popen[bytes]) -> _Check:
     except subprocess.TimeoutExpired:
         daemon.kill()
         try:
-            daemon.wait(timeout=2)
+            code = daemon.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            return _Check(boundary, expected, None, "The server could not be reaped.")
-        return _Check(boundary, expected, None, "The server required SIGKILL.")
-    return _Check(boundary, expected, f"status {code}")
+            return _Observation(
+                reason="SIGKILL was sent. Reap unconfirmed.", deadline_exceeded=True
+            )
+        return _Observation(
+            f"status {code}", "The server required SIGKILL.", deadline_exceeded=True
+        )
+    return _Observation(f"status {code}")
 
 
 def _controls(
-    checks: dict[str, _Check], outcomes: dict[str, str]
+    evidence: _Evidence, outcomes: dict[str, str]
 ) -> dict[str, dict[str, object]]:
     controls: dict[str, dict[str, object]] = {}
     for name, value, verdict, outcome in (
         ("wrong_exit", "status 0", "nonconformant", "fail"),
         ("missing_exit", None, "indeterminate", "unobservable"),
     ):
-        altered = {**checks, "B.job_exit": replace(checks["B.job_exit"], actual=value)}
-        result, statuses = _assessment(altered)
+        altered = {**evidence.observations, "B.job_exit": _Observation(value)}
+        result, statuses = _assessment(evidence.plan, altered)
         controls[name] = {
             "reported_exit": value,
             "verdict": result,
@@ -396,25 +479,36 @@ def test_fire_distinguishes_pane_output_and_job_exit(
     monkeypatch.setenv("LC_ALL", locale)
 
     jobs: dict[str, _Job] = {}
-    checks: dict[str, _Check] = {}
+    nonces = {label: secrets.token_hex(8) for label in _STATUSES}
+    evidence = _Evidence(_plan(nonces))
     exit_samples: dict[str, dict[str, list[str]]] = {}
     report_path = tmp_path / "evidence.json"
     requested = os.environ.get("LIBTMUX_TEST_TMUX", "").strip() or "tmux"
-    executable = cli_version = daemon_version = endpoint = None
+    endpoint = None
+    tmux = {"selected": requested}
     try:
         found = shutil.which(requested)
         if found is None:
             pytest.fail(f"Cannot execute selected tmux {requested!r}.")
-        selected = str(pathlib.Path(found).absolute())
-        executable = selected
-        version = subprocess.run(
-            [executable, "-V"], check=True, capture_output=True, timeout=_TIMEOUT
-        )
-        cli_version = version.stdout.decode("ascii").strip()
-        assert cli_version.startswith("tmux "), cli_version
-        # Keep the UNIX socket independent of the depth of pytest's --basetemp.
-        with tempfile.TemporaryDirectory(prefix="libtmux-fire-") as directory:
-            socket = pathlib.Path(directory) / "tmux.sock"
+        selected = pathlib.Path(found).absolute()
+        tmux.update(path=str(selected), resolved_path=str(selected.resolve()))
+        # Keep the socket clear of long TMPDIR and pytest paths.
+        with tempfile.TemporaryDirectory(
+            prefix="libtmux-fire-", dir="/tmp"
+        ) as directory:
+            runtime = pathlib.Path(directory)
+            executable = selected
+            if selected.name != "tmux":
+                # tmux 3.3a uses argv[0] as the first word of its version output.
+                executable = runtime / "tmux"
+                executable.symlink_to(selected)
+            version = subprocess.run(
+                [executable, "-V"], check=True, capture_output=True, timeout=_TIMEOUT
+            )
+            cli_version = version.stdout.decode("ascii").strip()
+            assert cli_version.startswith("tmux "), cli_version
+            tmux["client"] = cli_version
+            socket = runtime / "tmux.sock"
             endpoint = str(socket)
             server = Server(
                 socket_path=socket,
@@ -425,7 +519,7 @@ def test_fire_distinguishes_pane_output_and_job_exit(
 
             def native(*args: str) -> bytes:
                 return subprocess.run(
-                    [selected, "-S", str(socket), *args],
+                    [executable, "-S", str(socket), *args],
                     check=True,
                     capture_output=True,
                     timeout=_TIMEOUT,
@@ -439,49 +533,58 @@ def test_fire_distinguishes_pane_output_and_job_exit(
                     stderr=log,
                 )
             try:
+                evidence.bind("server_identity", str(daemon.pid))
                 started = _wait_for(
                     lambda: socket.exists() or daemon.poll() is not None, bool
                 )
                 assert started and socket.exists(), (
                     "The private tmux socket did not open."
                 )
-                for label in _STATUSES:
-                    jobs[label] = _launch_job(server, tmp_path / label, label)
-                pid, daemon_version = (
-                    native("display-message", "-p", "#{pid}|#{version}")
-                    .decode("ascii")
+                for label, nonce in nonces.items():
+                    job = _launch_job(server, tmp_path / label, label, nonce)
+                    jobs[label] = job
+                    evidence.bind(f"{label}.target", f"{nonce}:{job.pane_id}")
+                server_sample = native("display-message", "-p", "#{pid}|#{version}")
+                pid, separator, daemon_version = (
+                    server_sample.decode("ascii", errors="backslashreplace")
                     .strip()
-                    .split("|")
+                    .partition("|")
                 )
-                checks["server_identity"] = _Check(
-                    "native server PID", str(daemon.pid), pid
+                if separator and daemon_version:
+                    tmux["daemon"] = daemon_version
+                actual_pid = (
+                    pid if separator and pid.isascii() and pid.isdecimal() else None
                 )
-                _run_jobs(jobs, native, checks, exit_samples)
+                evidence.record(
+                    "server_identity",
+                    actual_pid,
+                    None
+                    if actual_pid
+                    else f"No PID in native sample {server_sample!r}.",
+                )
+                _run_jobs(jobs, native, evidence, exit_samples)
             finally:
-                checks["server_cleanup"] = _reap_server(daemon)
+                evidence.observations["server_cleanup"] = _reap_server(daemon)
     finally:
         error = sys.exception()
-        verdict, outcomes = _assessment(checks, interrupted=error is not None)
+        verdict, outcomes = _assessment(
+            evidence.plan, evidence.observations, interrupted=error is not None
+        )
         controls = {}
         if verdict == "conformant":
-            controls = _controls(checks, outcomes)
+            controls = _controls(evidence, outcomes)
             if set(controls) != {"wrong_exit", "missing_exit"} or any(
                 not control["passed"] for control in controls.values()
             ):
                 verdict = "indeterminate"
         report = {
             "case": "orchestration.output.erased_progress",
-            "revision": 2,
+            "revision": 3,
             "platform": platform.platform(),
             "python": platform.python_version(),
             "libtmux": __version__,
-            "tmux": {
-                "selected": requested,
-                "path": executable,
-                "client": cli_version,
-                "daemon": daemon_version,
-            },
-            "geometry": {"rows": 5, "cols": 24},
+            "tmux": tmux,
+            "configured_geometry": {"rows": _ROWS, "cols": _COLS},
             "locale": locale,
             "socket": endpoint,
             "jobs": {
@@ -493,17 +596,7 @@ def test_fire_distinguishes_pane_output_and_job_exit(
                 for label, job in jobs.items()
             },
             "exit_samples": exit_samples,
-            "checks": {
-                name: {
-                    **(
-                        asdict(checks[name])
-                        if name in checks
-                        else {"reason": "No observation for this required check."}
-                    ),
-                    "outcome": result,
-                }
-                for name, result in outcomes.items()
-            },
+            "checks": evidence.report(outcomes),
             "controls": controls,
             "interrupted": f"{type(error).__name__}: {error}" if error else None,
             "verdict": verdict,
