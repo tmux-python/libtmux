@@ -13,6 +13,61 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### The tmux 3.3a minimum is checked against the server (#779)
+
+libtmux now checks the release of the tmux server it talks to, not the `tmux`
+executable on `PATH`, and raises {exc}`~libtmux.exc.VersionTooLow` before
+sending anything to a server older than 3.3a, including 3.3 without its patch
+letter. Upgrading the executable does not upgrade a server that is already
+running: restart it after saving its sessions. See {doc}`/compatibility` for
+the releases each feature needs.
+
+#### Executable version helpers are deprecated (#779)
+
+{func}`~libtmux.common.get_version`, {func}`~libtmux.common.get_version_str`,
+{func}`~libtmux.common.has_version`, {func}`~libtmux.common.has_gt_version`,
+{func}`~libtmux.common.has_gte_version`, {func}`~libtmux.common.has_lte_version`,
+{func}`~libtmux.common.has_lt_version`,
+{func}`~libtmux.common.has_minimum_version`, `TMUX_MIN_VERSION` and
+`TMUX_MAX_VERSION` now emit a {exc}`DeprecationWarning`. They read the `tmux`
+executable, which can be a different release from the server a
+{class}`~libtmux.Server` talks to. They keep working.
+
+Before:
+
+```python
+from libtmux.common import has_gte_version
+
+has_gte_version("3.4")
+```
+
+After:
+
+```python
+>>> from libtmux._internal.support import MINIMUM, is_at_least, server_version
+>>> is_at_least(server_version(server), MINIMUM)
+True
+```
+
+The replacement lives in the private `libtmux._internal.support` module for
+now, so its names can still change.
+
+### Fixes
+
+#### Optional flags follow the server's release (#779)
+
+Commands now pick their optional flags from the tmux server's release, not
+the `tmux` executable's, so a newer executable talking to an older server no
+longer sends flags that server rejects.
+
+#### Unknown hooks from newer tmux releases are skipped (#779)
+
+{meth}`~libtmux.hooks.HooksMixin.show_hook` and
+{meth}`~libtmux._internal.constants.Hooks.from_stdout` skip hook names from
+newer tmux releases instead of failing to parse the hook table.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
