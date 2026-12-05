@@ -43,6 +43,14 @@ bracketed paste, and focus events for a pane's active modes. Without a live
 observer, bracketed paste requires tmux 3.7+ and focus events require tmux 3.8+,
 raising {exc}`~libtmux.exc.VersionTooLow` on earlier releases.
 
+
+#### Interactive TUI picker snapshot suite (#937)
+
+The `dev` and `testing` dependency groups include `libvt[syrupy]` and `syrupy`
+on Python 3.12 and later, exercising pre-launch observer attachment, keyboard
+and bracketed-paste input, window resize redraws, and `.ambr` snapshot
+assertions across tmux releases.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
