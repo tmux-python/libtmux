@@ -13,15 +13,53 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
-### What's new
+### Breaking changes
 
-#### `FutureWarning` when bare `Server()` follows a non-default `$TMUX` (#961)
+#### Bare `Server()` targets the default server (#962)
 
 Constructing {class}`~libtmux.Server` without `socket_name` or `socket_path`
-emits a {class}`FutureWarning` when `$TMUX` points to a socket other than the
-`default` server. Call {meth}`Server.from_env() <libtmux.Server.from_env>` to
-connect to the enclosing pane's server, or pass `socket_name="default"` to
-target the default server explicitly. See {doc}`migration`.
+now passes `-L default` so inventory reads, commands, and
+{meth}`Server.new_session() <libtmux.Server.new_session>` address the `default`
+server under `$TMUX_TMPDIR` instead of following `$TMUX`. Callers running
+inside a non-default server's pane now call
+{meth}`Server.from_env() <libtmux.Server.from_env>` to reach the enclosing
+pane's server. See {doc}`migration`.
+
+Before:
+
+```python
+from libtmux import Server
+
+# Followed `$TMUX` inside a pane:
+server = Server()
+```
+
+After:
+
+```python
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd(  # doctest: +HIDE
+...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
+... ).stdout[0]
+>>> with monkeypatch.context() as m:
+...     m.setenv("TMUX", f"{socket_path},1,0")
+...     enclosing = TmuxServer.from_env()
+...     bare = TmuxServer()
+...     bare_args = bare._socket_args()
+>>> enclosing.socket_path == socket_path
+True
+>>> bare_args
+['-Ldefault']
+```
+
+### What's new
+
+#### Isolated child environment for `tmux_cmd` and `Server.new_session()` (#962)
+
+{class}`~libtmux.common.tmux_cmd` accepts an optional `env` mapping for the
+spawned tmux client, and {meth}`Server.new_session()
+<libtmux.Server.new_session>` strips `TMUX` from that child mapping instead of
+mutating {data}`os.environ` in the parent process.
 
 ### Development
 
