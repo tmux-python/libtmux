@@ -33,6 +33,59 @@ TMUX_MIN_VERSION: t.Final[str] = "3.3a"
 
 Handling: t.TypeAlias = t.Literal["refuse", "fallback", "repair"]
 
+
+class CommandManifestEntry(t.TypedDict):
+    """Serialized ``commands`` item in ``capabilities.json``."""
+
+    command: str
+    flags: t.NotRequired[list[str]]
+
+
+CapabilityManifestEntry = t.TypedDict(
+    "CapabilityManifestEntry",
+    {
+        "id": str,
+        "name": str,
+        "summary": str,
+        "since": str,
+        "until": t.NotRequired[str],
+        "except": t.NotRequired[list[str]],
+        "handling": Handling,
+        "error": t.NotRequired[str],
+        "apis": list[str],
+        "commands": list[CommandManifestEntry],
+    },
+)
+
+
+class WorkaroundManifestEntry(t.TypedDict):
+    """Serialized ``workarounds`` item in ``capabilities.json``."""
+
+    id: str
+    name: str
+    summary: str
+    releases: list[str]
+    handling: t.Literal["refuse", "repair"]
+    apis: list[str]
+    commands: list[CommandManifestEntry]
+
+
+class FloorManifestEntry(t.TypedDict):
+    """Serialized ``floor`` object in ``capabilities.json``."""
+
+    minimum: str
+
+
+class CapabilitiesManifest(t.TypedDict):
+    """Top-level ``libtmux-capabilities/1`` JSON document."""
+
+    schema: str
+    port: str
+    floor: FloorManifestEntry
+    capabilities: list[CapabilityManifestEntry]
+    workarounds: list[WorkaroundManifestEntry]
+
+
 REMOVED_39_POPUP_OPTIONS: t.Final[frozenset[str]] = frozenset(
     {
         "popup-border-lines",
@@ -57,7 +110,7 @@ class Command:
     command: str
     flags: tuple[str, ...] = ()
 
-    def to_manifest(self) -> dict[str, t.Any]:
+    def to_manifest(self) -> CommandManifestEntry:
         """Return this command entry in ``libtmux-capabilities/1`` form."""
         if self.flags:
             return {"command": self.command, "flags": list(self.flags)}
@@ -104,32 +157,32 @@ class Capability:
     until: str | None = None
     except_releases: tuple[str, ...] = ()
 
-    def to_manifest(self) -> dict[str, t.Any]:
+    def to_manifest(self) -> CapabilityManifestEntry:
         """Return this capability as a manifest entry.
 
         Examples
         --------
         >>> from libtmux._internal.support.capabilities import get
-        >>> get("floating-pane").to_manifest()["error"]
+        >>> get("floating-pane").to_manifest().get("error")
         'libtmux.exc.LibTmuxException'
         >>> "error" in get("run-shell-args").to_manifest()
         False
         """
-        entry: dict[str, t.Any] = {
+        entry: CapabilityManifestEntry = {
             "id": self.id,
             "name": self.name,
             "summary": self.summary,
             "since": self.since,
+            "handling": self.handling,
+            "apis": list(self.apis),
+            "commands": [command.to_manifest() for command in self.commands],
         }
         if self.until is not None:
             entry["until"] = self.until
         if self.except_releases:
             entry["except"] = list(self.except_releases)
-        entry["handling"] = self.handling
         if self.error is not None:
             entry["error"] = self.error
-        entry["apis"] = list(self.apis)
-        entry["commands"] = [command.to_manifest() for command in self.commands]
         return entry
 
 
@@ -163,7 +216,7 @@ class Workaround:
     apis: tuple[str, ...]
     commands: tuple[Command, ...]
 
-    def to_manifest(self) -> dict[str, t.Any]:
+    def to_manifest(self) -> WorkaroundManifestEntry:
         """Return this workaround as a manifest entry."""
         return {
             "id": self.id,
@@ -383,7 +436,7 @@ def capability_since(capability_id: str) -> str:
     return get(capability_id).since
 
 
-def manifest() -> dict[str, t.Any]:
+def manifest() -> CapabilitiesManifest:
     """Return the capability manifest as ``capabilities.json`` stores it.
 
     Examples
