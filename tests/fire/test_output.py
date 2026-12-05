@@ -192,7 +192,9 @@ def test_fire_pipe_window_and_eof(fire: Arena, payload: bytes) -> None:
 
 def test_fire_final_write_with_a_held_reader(fire: Arena) -> None:
     """Collect a peer's final write while the bulk pane's sink is held."""
-    bulk, peer = fire.child("write-tail"), fire.child("write-tail")
+    prefix_bytes = 64 * 1024
+    bulk = fire.child("write-tail", str(prefix_bytes))
+    peer = fire.child("write-tail", "0")
     bulk_payload = b"0123456789abcdef" * 32768 + b"\x00\xff\r\x1b[Kfinal-bytes"
     peer_payload = "\r\x1b[Kdone-界".encode()
     try:
@@ -203,15 +205,20 @@ def test_fire_final_write_with_a_held_reader(fire: Arena) -> None:
             child.read("output.armed")
 
         bulk.release("write")
-        bulk.read("writing")
+        bulk.read("prefix-flushed")
+        unread_bytes = int(bulk.read("output.pending"))
+        assert unread_bytes > 0
         peer.release("read")
         peer.release("write")
         peer.read("output.eof")
         assert peer.read("output.bin") == peer_payload
+        assert bulk.read("output.bin") == b""
+        assert not (bulk.folder / "output.eof").exists()
     finally:
         for child in (bulk, peer):
             child.release("read")
             child.release("write")
+        bulk.release("finish")
 
     bulk.read("output.eof")
     assert bulk.read("output.bin") == bulk_payload

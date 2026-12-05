@@ -171,7 +171,8 @@ FIRE runs public libtmux operations against private foreground tmux
 servers. Native format and capture queries check server state, and
 controlled Python workers supply exact input and output bytes. Choose
 a tmux on `PATH` or set `LIBTMUX_TEST_TMUX` to its executable. The
-fixture checks the daemon's PID and version before creating jobs.
+fixture checks the daemon's PID and version before creating jobs. Both
+clients use `tmux -N` so a command cannot start a replacement server.
 Automatic reruns are disabled for FIRE cases.
 
 ```console
@@ -202,9 +203,11 @@ The fixtures are original to this repository and use Python's standard
 library and native tmux. Pane captures are text or styled projections.
 The tab case checks the same cursor column across versions. Text capture
 preserves the tab byte as of tmux 3.6.
-The bounded output test holds one sink before reading and verifies that
-a peer's final bytes arrive through EOF. It then releases the held
-sink and checks every byte through the bulk job's immediate exit.
+The bulk writer flushes 64 KiB to its PTY. Its sink records an unread
+byte count while held. A peer then writes and exits, and the test
+checks all peer bytes through EOF before releasing the held sink and
+the bulk writer. The bulk output must match through its final byte
+and EOF.
 Reconnect replay and frame latency are outside these observations.
 Checked capture of an unreachable pane remains an open contract.
 [Issue #944](https://github.com/tmux-python/libtmux/issues/944)
