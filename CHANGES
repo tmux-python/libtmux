@@ -47,6 +47,17 @@ True
 
 ### What's new
 
+#### `ControlClient` with `%subscription-changed` and hook-safe guards (#884)
+
+{class}`~libtmux.engine.ControlClient` attaches a stateful `tmux -u -C` session
+client on tmux 3.7 and later, matching only solicited (`flags == 1`)
+`%begin`/`%end`/`%error` frames to {meth}`~libtmux.engine.ControlClient.run_command`
+callers while isolating unsolicited `after-*` hook blocks (`flags == 0`) and
+streaming {class}`~libtmux.engine.SubscriptionChanged` (`refresh-client -B`),
+{class}`~libtmux.engine.PaneOutput`, {class}`~libtmux.engine.LayoutChange`,
+{class}`~libtmux.engine.Pause`, {class}`~libtmux.engine.Continue`, and
+{class}`~libtmux.engine.Exit` notifications. See {ref}`engines`.
+
 #### Pluggable raw-byte command engines (#739)
 
 With {class}`~libtmux.engine.SubprocessEngine`, read `raw_stdout` and
