@@ -89,6 +89,9 @@ jobs:
       - name: Type-check the matrix Python
         run: uv run ty check --python-version "$UV_PYTHON"
 
+      - name: Check declared workarounds
+        uses: libtmux/.github/actions/check-workarounds@22703e1b8ee1c176ca72d9ffc9520f2ca0ce3a85 # main
+
       - name: Print python versions
         run: |
           python -V
