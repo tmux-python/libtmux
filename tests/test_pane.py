@@ -1941,7 +1941,7 @@ def test_new_pane_floating(
         record = t.cast(t.Any, records[0])
         assert record.levelno == logging.INFO
         assert record.tmux_subcommand == "new-pane"
-        assert record.tmux_socket == session.server.socket_name
+        assert record.tmux_socket == str(session.server.socket_path)
         assert record.tmux_session == session.session_name
         assert record.tmux_window == window.window_name
         assert record.tmux_pane == floating.pane_id
