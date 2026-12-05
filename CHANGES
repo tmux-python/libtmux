@@ -47,6 +47,20 @@ True
 
 ### What's new
 
+#### `AsyncServer.wait_for` cancellation reaping and `tmux 3.8` waiter inspection (#870)
+
+{meth}`~libtmux.aio.AsyncServer.wait_for` waits on, signals, locks, and
+unlocks channels asynchronously while terminating and reaping its `tmux`
+client subprocess when an awaiting {class}`asyncio.Task` is cancelled or a
+wait deadline expires.
+
+On `tmux >= 3.8`, {meth}`~libtmux.Server.list_waiters` and
+{meth}`~libtmux.aio.AsyncServer.list_waiters` (`wait-for -l`) list active
+`client-<pid>` waiters and lockers on a channel, and
+{meth}`~libtmux.Server.wake_waiter` and
+{meth}`~libtmux.aio.AsyncServer.wake_waiter` (`wait-for -w`) wake one named
+waiter without waking sibling waiters.
+
 #### Async commands and recorded replies (#738)
 
 Use {class}`~libtmux.aio.AsyncServer` and
