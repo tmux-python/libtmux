@@ -105,6 +105,20 @@ def _paste_without_vis(session: Session) -> None:
     _pane(session).paste_buffer(no_vis=True)
 
 
+def _send_vt_paste_oneshot(session: Session) -> None:
+    pytest.importorskip("libvt")
+    from libvt.input import PasteEvent
+
+    _pane(session).send_vt_input(PasteEvent("gate"))
+
+
+def _send_vt_focus_oneshot(session: Session) -> None:
+    pytest.importorskip("libvt")
+    from libvt.input import FocusEvent
+
+    _pane(session).send_vt_input(FocusEvent(focused=True))
+
+
 GATE_CASES: list[GateCase] = [
     GateCase(
         "run_shell_cwd",
@@ -186,6 +200,18 @@ GATE_CASES: list[GateCase] = [
         "new_pane",
         "floating-pane",
         lambda session: _pane(session).new_pane(),
+        None,
+    ),
+    GateCase(
+        "send_vt_paste_oneshot",
+        "bracket-paste-format",
+        _send_vt_paste_oneshot,
+        None,
+    ),
+    GateCase(
+        "send_vt_focus_oneshot",
+        "pane-private-modes-format",
+        _send_vt_focus_oneshot,
         None,
     ),
 ]
