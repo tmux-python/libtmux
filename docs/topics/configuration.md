@@ -44,9 +44,11 @@ constructed with neither `socket_name` nor `socket_path` passes `-L default` so
 an inherited `TMUX` never redirects it to another server; reach for
 {meth}`Server.from_env() <libtmux.Server.from_env>` when you want the enclosing
 pane's server instead. {meth}`Server.new_session() <libtmux.Server.new_session>`
-omits `TMUX` from the child client's environment without touching
+omits a nonempty `TMUX` from the child client's environment without touching
 {data}`os.environ`, so creating a session from inside a pane works safely across
-threads.
+threads. The existence check, replacement, and creation resolve the socket
+directory once, and the returned session, its windows, and its panes retain
+that socket even if `TMUX_TMPDIR` changes later.
 
 That leaves the two variables that *are* yours to set, and most people
 set neither. `TMUX_TMPDIR` is tmux's own — the directory it keeps sockets

@@ -1177,9 +1177,10 @@ def fetch_objs(
     effective_timeout = _resolve_timeout(timeout, server.timeout)
     tmux_version = str(get_version(tmux_bin=server.tmux_bin))
     _fields, format_string = get_output_format(list_cmd, tmux_version)
+    client_env = server._effective_client_env()
 
     tmux_cmds: list[str | int] = [
-        *server._socket_args(),
+        *server._socket_args(client_env),
         list_cmd,
     ]
 
@@ -1195,6 +1196,7 @@ def fetch_objs(
         *tmux_cmds,
         tmux_bin=server.tmux_bin,
         timeout=effective_timeout,
+        env=client_env,
     )
 
     raise_if_stderr(proc, list_cmd)
