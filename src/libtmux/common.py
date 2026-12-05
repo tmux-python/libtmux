@@ -444,6 +444,15 @@ def escape_trailing_separator(value: str) -> str:
     return value
 
 
+def _decode_command_output(output: bytes) -> str:
+    """Project subprocess bytes into the historical text view."""
+    return (
+        output.decode("utf-8", errors="backslashreplace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+
+
 class tmux_cmd:
     """Run any :term:`tmux(1)` command through :py:mod:`subprocess`.
 
@@ -517,6 +526,8 @@ class tmux_cmd:
     returncode: int | None
     stdout: list[str]
     stderr: list[str]
+    _raw_stdout: bytes
+    _raw_stderr: bytes
 
     def __init__(
         self,
@@ -543,9 +554,6 @@ class tmux_cmd:
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="backslashreplace",
             )
         except OSError as error:
             _raise_if_unusable_tmux(error)
@@ -591,13 +599,15 @@ class tmux_cmd:
             raise
 
         self.returncode = returncode
+        self._raw_stdout = stdout
+        self._raw_stderr = stderr
 
-        stdout_split = stdout.split("\n")
+        stdout_split = _decode_command_output(stdout).split("\n")
         # remove trailing newlines from stdout
         while stdout_split and stdout_split[-1] == "":
             stdout_split.pop()
 
-        stderr_split = stderr.split("\n")
+        stderr_split = _decode_command_output(stderr).split("\n")
         self.stderr = list(filter(None, stderr_split))  # filter empty values
 
         if "has-session" in cmd and len(self.stderr) and not stdout_split:
@@ -620,6 +630,19 @@ class tmux_cmd:
                     "tmux_stderr_len": len(self.stderr),
                 },
             )
+
+
+def _raw_streams(result: object) -> tuple[bytes, bytes] | None:
+    """Return the byte streams when a command result supplies both."""
+    stdout = getattr(result, "_raw_stdout", None)
+    if not isinstance(stdout, bytes):
+        stdout = getattr(result, "raw_stdout", None)
+    stderr = getattr(result, "_raw_stderr", None)
+    if not isinstance(stderr, bytes):
+        stderr = getattr(result, "raw_stderr", None)
+    if isinstance(stdout, bytes) and isinstance(stderr, bytes):
+        return stdout, stderr
+    return None
 
 
 class _TmuxVersionUnavailable(Exception):
