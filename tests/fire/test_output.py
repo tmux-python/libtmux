@@ -7,6 +7,7 @@ import typing as t
 import pytest
 
 from libtmux import Format
+from libtmux.common import has_gte_version
 
 from .support import wait_for, worker
 
@@ -97,7 +98,6 @@ def test_fire_history_range(
             ["abcdefG", "next"],
             id="join-preserves-hard-line",
         ),
-        pytest.param(b"a\tz", 12, False, ["a       z"], id="tab-position"),
         pytest.param("héllo".encode(), 12, False, ["héllo"], id="utf8-text"),
         pytest.param(
             "cafe\u0301".encode(), 12, False, ["cafe\u0301"], id="combining-text"
@@ -120,6 +120,17 @@ def test_fire_visible_projection(
     flags = ("-J",) if join else ()
     assert child.pane.capture_pane(join_wrapped=join) == expected
     assert _rows(child, *flags) == expected
+
+
+def test_fire_tab_capture(fire: Arena) -> None:
+    """Observe the tab stop and the selected tmux release's text projection."""
+    child = fire.program(b"a\tz", cols=12)
+    child.wait_title(0)
+    preserve_tab = has_gte_version("3.6", tmux_bin=str(fire.executable))
+    expected = ["a\tz"] if preserve_tab else ["a       z"]
+    assert fire.display(child.target, "#{cursor_x}") == "9"
+    assert _rows(child) == expected
+    assert child.pane.capture_pane() == expected
 
 
 @pytest.mark.parametrize(
