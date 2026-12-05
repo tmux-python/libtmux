@@ -56,6 +56,8 @@ dev = [
   "pytest-mock",
   "pytest-watcher",
   "pytest-xdist",
+  "libvt[syrupy]>=0.0.1a8,<0.1; python_version >= '3.12'",
+  "syrupy>=7.0.3; python_version >= '3.12'",
   # Coverage
   "codecov",
   "coverage",
@@ -77,6 +79,8 @@ testing = [
   "pytest-rerunfailures",
   "pytest-mock",
   "pytest-watcher",
+  "libvt[syrupy]>=0.0.1a8,<0.1; python_version >= '3.12'",
+  "syrupy>=7.0.3; python_version >= '3.12'",
 ]
 coverage =[
   "codecov",
@@ -136,8 +140,8 @@ ty = false
 python-version = "3.11"
 
 [tool.ty.analysis]
-# libvt is an optional Python 3.12+ extra (`libtmux[vt]`), absent in 3.11 and core environments
-allowed-unresolved-imports = ["libvt", "libvt.**"]
+# libvt and syrupy are Python 3.12+ optional/dev dependencies, absent in 3.11 and core environments
+allowed-unresolved-imports = ["libvt", "libvt.**", "syrupy", "syrupy.**"]
 
 [tool.ty.src]
 include = [
