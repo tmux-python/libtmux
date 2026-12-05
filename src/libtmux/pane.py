@@ -22,6 +22,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _raise_if_command_failed,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -422,6 +423,7 @@ class Pane(
         *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
+        stdin: bytes | None = None,
     ) -> tmux_cmd:
         """Execute tmux subcommand within pane context.
 
@@ -484,6 +486,7 @@ class Pane(
             *args,
             target=target,
             timeout=timeout,
+            stdin=stdin,
         )
 
     """
@@ -606,6 +609,7 @@ class Pane(
         quiet: bool = ...,
         mode_screen: bool = ...,
         pending: bool = ...,
+        raw_grid: bool = ...,
         hyperlinks: bool = ...,
         line_numbers: bool = ...,
         line_flags: bool = ...,
@@ -627,6 +631,7 @@ class Pane(
         quiet: bool = ...,
         mode_screen: bool = ...,
         pending: bool = ...,
+        raw_grid: bool = ...,
         hyperlinks: bool = ...,
         line_numbers: bool = ...,
         line_flags: bool = ...,
@@ -647,6 +652,7 @@ class Pane(
         quiet: bool = False,
         mode_screen: bool = False,
         pending: bool = False,
+        raw_grid: bool = False,
         hyperlinks: bool = False,
         line_numbers: bool = False,
         line_flags: bool = False,
@@ -767,9 +773,56 @@ class Pane(
         Hello world
         $
         """
+        cmd = self._build_capture_pane_cmd(
+            start=start,
+            end=end,
+            to_buffer=to_buffer,
+            escape_sequences=escape_sequences,
+            escape_non_printable=escape_non_printable,
+            join_wrapped=join_wrapped,
+            preserve_trailing=preserve_trailing,
+            trim_trailing=trim_trailing,
+            alternate_screen=alternate_screen,
+            quiet=quiet,
+            mode_screen=mode_screen,
+            pending=pending,
+            raw_grid=raw_grid,
+            hyperlinks=hyperlinks,
+            line_numbers=line_numbers,
+            line_flags=line_flags,
+        )
+        proc = self.cmd(*cmd)
+        # Only a missing pane raises here: other stderr, such as "no alternate
+        # screen", has always returned an empty capture.
+        if _is_target_not_found_error("\n".join(proc.stderr)):
+            raise_if_stderr(proc, "capture-pane")
+        if to_buffer is not None:
+            return None
+        return proc.stdout
+
+    def _build_capture_pane_cmd(
+        self,
+        *,
+        start: t.Literal["-"] | int | None = None,
+        end: t.Literal["-"] | int | None = None,
+        to_buffer: str | None = None,
+        escape_sequences: bool = False,
+        escape_non_printable: bool = False,
+        join_wrapped: bool = False,
+        preserve_trailing: bool = False,
+        trim_trailing: bool = False,
+        alternate_screen: bool = False,
+        quiet: bool = False,
+        mode_screen: bool = False,
+        pending: bool = False,
+        raw_grid: bool = False,
+        hyperlinks: bool = False,
+        line_numbers: bool = False,
+        line_flags: bool = False,
+    ) -> list[str]:
         cmd = ["capture-pane"]
         if to_buffer is not None:
-            cmd.extend(["-b", to_buffer])
+            cmd.extend(["-b", escape_trailing_separator(to_buffer)])
         else:
             cmd.append("-p")
         if start is not None:
@@ -793,7 +846,7 @@ class Pane(
             else:
                 warnings.warn(
                     "trim_trailing requires tmux 3.4+, ignoring",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
         if alternate_screen:
             cmd.append("-a")
@@ -807,10 +860,16 @@ class Pane(
             else:
                 warnings.warn(
                     "mode_screen requires tmux 3.6+, ignoring",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
         if pending:
             cmd.append("-P")
+        if raw_grid:
+            since = capability_since("capture-raw-grid")
+            if not has_gte_version(since, tmux_bin=self.server.tmux_bin):
+                msg = f"raw_grid requires tmux {since}+"
+                raise exc.VersionTooLow(msg)
+            cmd.append("-R")
         if hyperlinks:
             if has_gte_version(
                 capability_since("capture-line-flags"), tmux_bin=self.server.tmux_bin
@@ -819,7 +878,7 @@ class Pane(
             else:
                 warnings.warn(
                     "hyperlinks requires tmux 3.7+, ignoring",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
         if line_numbers:
             if has_gte_version(
@@ -829,7 +888,7 @@ class Pane(
             else:
                 warnings.warn(
                     "line_numbers requires tmux 3.7+, ignoring",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
         if line_flags:
             if has_gte_version(
@@ -839,16 +898,97 @@ class Pane(
             else:
                 warnings.warn(
                     "line_flags requires tmux 3.7+, ignoring",
-                    stacklevel=2,
+                    stacklevel=3,
                 )
+        return cmd
+
+    def capture_pane_bytes(
+        self,
+        start: t.Literal["-"] | int | None = None,
+        end: t.Literal["-"] | int | None = None,
+        *,
+        escape_sequences: bool = False,
+        escape_non_printable: bool = False,
+        join_wrapped: bool = False,
+        preserve_trailing: bool = False,
+        trim_trailing: bool = False,
+        alternate_screen: bool = False,
+        quiet: bool = False,
+        mode_screen: bool = False,
+        pending: bool = False,
+        raw_grid: bool = False,
+        hyperlinks: bool = False,
+        line_numbers: bool = False,
+        line_flags: bool = False,
+    ) -> bytes:
+        r"""Capture unmodified raw bytes from this pane via ``$ tmux capture-pane -p``.
+
+        Unlike :meth:`capture_pane`, returns ``proc.raw_stdout`` without UTF-8
+        decoding or trailing-newline stripping, preserving raw ``-P``
+        uncommitted parser bytes, trailing ``0x0a`` bytes, and ``-R`` cell
+        dumps on tmux 3.8+.
+
+        Examples
+        --------
+        >>> empty_pane = window.split(shell="")
+        >>> empty_pane.feed_output(b"hello\r\n")
+        >>> b"hello\n" in empty_pane.capture_pane_bytes()
+        True
+        >>> empty_pane.kill()
+        """
+        cmd = self._build_capture_pane_cmd(
+            start=start,
+            end=end,
+            escape_sequences=escape_sequences,
+            escape_non_printable=escape_non_printable,
+            join_wrapped=join_wrapped,
+            preserve_trailing=preserve_trailing,
+            trim_trailing=trim_trailing,
+            alternate_screen=alternate_screen,
+            quiet=quiet,
+            mode_screen=mode_screen,
+            pending=pending,
+            raw_grid=raw_grid,
+            hyperlinks=hyperlinks,
+            line_numbers=line_numbers,
+            line_flags=line_flags,
+        )
         proc = self.cmd(*cmd)
-        # Only a missing pane raises here: other stderr, such as "no alternate
-        # screen", has always returned an empty capture.
         if _is_target_not_found_error("\n".join(proc.stderr)):
             raise_if_stderr(proc, "capture-pane")
-        if to_buffer is not None:
-            return None
-        return proc.stdout
+        if not quiet:
+            _raise_if_command_failed(proc, "capture-pane")
+        return proc.raw_stdout
+
+    def feed_output(self, data: bytes) -> None:
+        r"""Feed raw bytes into an empty pane's parser via ``display-message -I``.
+
+        Streams *data* on ``stdin`` directly into tmux's ``input_parse_buffer``
+        for an empty pane (created with ``window.split(shell="")`` or
+        ``pane.split(shell="")``), bypassing PTY line-discipline echo and
+        ``MSG_COMMAND`` argv limits. Raises :exc:`~libtmux.exc.LibTmuxException`
+        when the pane is running a command (``pane is not empty``).
+
+        Parameters
+        ----------
+        data : bytes
+            Raw terminal output bytes (including escape sequences, ``OSC``,
+            ``DCS``, or incomplete UTF-8 sequences).
+
+        Examples
+        --------
+        >>> parser_pane = window.split(shell="")
+        >>> parser_pane.feed_output(b"\x1b[32mgreen\x1b[0m\r\n")
+        >>> line = parser_pane.capture_pane(escape_sequences=True)[0]
+        >>> line.startswith("\x1b[32mgreen")
+        True
+        >>> parser_pane.kill()
+        """
+        if not isinstance(data, bytes):
+            msg = "feed_output() expects bytes"
+            raise TypeError(msg)
+        proc = self.cmd("display-message", "-I", stdin=data)
+        _raise_if_command_failed(proc, "display-message")
 
     def send_keys(
         self,
@@ -1570,8 +1710,12 @@ class Pane(
                     stacklevel=2,
                 )
 
-        if shell:
-            tmux_args += (escape_trailing_separator(shell),)
+        if shell is not None:
+            if shell == "" and has_gte_version("3.7", tmux_bin=self.server.tmux_bin):
+                if "-E" not in tmux_args:
+                    tmux_args += ("-E",)
+            else:
+                tmux_args += (escape_trailing_separator(shell),)
 
         pane_cmd = self.cmd("split-window", *tmux_args, target=target)
 
@@ -1745,8 +1889,12 @@ class Pane(
         if empty:
             tmux_args += ("-E",)
 
-        if shell:
-            tmux_args += (escape_trailing_separator(shell),)
+        if shell is not None:
+            if shell == "":
+                if "-E" not in tmux_args:
+                    tmux_args += ("-E",)
+            else:
+                tmux_args += (escape_trailing_separator(shell),)
 
         pane_cmd = self.cmd("new-pane", *tmux_args, target=target)
 
@@ -2452,8 +2600,15 @@ class Pane(
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
-        if shell:
-            tmux_args += (escape_trailing_separator(shell),)
+        if shell is not None:
+            if shell == "":
+                since = capability_since("respawn-empty")
+                if not has_gte_version(since, tmux_bin=self.server.tmux_bin):
+                    msg = f"Empty pane respawn (shell='') requires tmux {since}+"
+                    raise exc.VersionTooLow(msg)
+                tmux_args += ("-E",)
+            else:
+                tmux_args += (escape_trailing_separator(shell),)
 
         proc = self.cmd("respawn-pane", *tmux_args)
 

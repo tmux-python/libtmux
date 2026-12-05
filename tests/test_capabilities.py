@@ -199,6 +199,18 @@ GATE_CASES: list[GateCase] = [
         "line_flags requires tmux",
     ),
     GateCase(
+        "capture_raw_grid",
+        "capture-raw-grid",
+        lambda session: _pane(session).capture_pane_bytes(raw_grid=True),
+        None,
+    ),
+    GateCase(
+        "respawn_empty",
+        "respawn-empty",
+        lambda session: _pane(session).respawn(shell=""),
+        None,
+    ),
+    GateCase(
         "paste_buffer_no_vis",
         "paste-buffer-no-vis",
         _paste_without_vis,

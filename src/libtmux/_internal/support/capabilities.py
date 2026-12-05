@@ -342,8 +342,18 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         since="3.7",
         handling="fallback",
-        apis=("libtmux.Pane.capture_pane",),
+        apis=("libtmux.Pane.capture_pane", "libtmux.Pane.capture_pane_bytes"),
         commands=(Command("capture-pane", ("-F", "-H", "-L")),),
+    ),
+    Capability(
+        id="capture-raw-grid",
+        name="Capture raw screen grid",
+        summary="Dump raw screen cell structures from a pane via capture-pane -R.",
+        since="3.8",
+        handling="refuse",
+        error="libtmux.exc.VersionTooLow",
+        apis=("libtmux.Pane.capture_pane", "libtmux.Pane.capture_pane_bytes"),
+        commands=(Command("capture-pane", ("-R",)),),
     ),
     Capability(
         id="paste-buffer-no-vis",
@@ -363,6 +373,19 @@ CAPABILITIES: tuple[Capability, ...] = (
         error="libtmux.exc.LibTmuxException",
         apis=("libtmux.Pane.new_pane",),
         commands=(Command("new-pane"),),
+    ),
+    Capability(
+        id="respawn-empty",
+        name="Empty pane or window respawn",
+        summary="Respawn a pane or window without starting a command via -E.",
+        since="3.8",
+        handling="refuse",
+        error="libtmux.exc.VersionTooLow",
+        apis=("libtmux.Pane.respawn", "libtmux.Window.respawn"),
+        commands=(
+            Command("respawn-pane", ("-E",)),
+            Command("respawn-window", ("-E",)),
+        ),
     ),
 )
 

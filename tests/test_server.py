@@ -3096,3 +3096,46 @@ def test_custom_wildcard_server_cmd_rejects_server_timeout_configuration(
     scoped_sess = TmuxSession(server=stock_timed, session_id="$1")
     with pytest.raises(NotImplementedError, match="explicit timeout"):
         scoped_sess.cmd("display-message", "-p", "hi")
+
+
+def test_raw_byte_buffer_and_source_wrappers(session: Session) -> None:
+    """load_buffer_bytes, save_buffer_bytes, show_buffer_bytes, and source_bytes."""
+    from libtmux.common import has_gte_version
+    from libtmux.engine import ControlModeEngine
+
+    server = session.server
+    # Full 0x00..0xff range, invalid UTF-8, trailing newlines, and > 16,364 bytes.
+    payload = (bytes(range(256)) + b"\xff\xfe\x80\n\n") * 80
+    assert len(payload) > 20_000
+
+    server.load_buffer_bytes(payload, buffer_name="raw_bin;")
+    assert "raw_bin;" in server.cmd("list-buffers", "-F", "#{buffer_name}").stdout
+    assert server.save_buffer_bytes(buffer_name="raw_bin;") == payload
+    assert server.show_buffer_bytes(buffer_name="raw_bin;") == payload
+
+    untyped_server: t.Any = server
+    with pytest.raises(TypeError, match="expects bytes"):
+        untyped_server.load_buffer_bytes("not-bytes")
+
+    # Tempfile-free configuration evaluation via source-file -.
+    parsed = server.source_bytes(
+        b'%hidden SECRET=42\nset -g @raw_cfg_val "$SECRET"\n',
+        verbose=True,
+    )
+    assert any("@raw_cfg_val" in line for line in parsed)
+    assert server.cmd("show-options", "-gv", "@raw_cfg_val").stdout == ["42"]
+
+    server.source_text("set -g @text_cfg_val 'hello world'\n")
+    assert server.cmd("show-options", "-gv", "@text_cfg_val").stdout == ["hello world"]
+
+    with pytest.raises(exc.LibTmuxException):
+        server.source_bytes(b"not-a-valid-tmux-command\n", parse_only=True)
+
+    # ControlModeEngine routes stdin/raw-stream commands through subprocess fallback.
+    if has_gte_version("3.7", tmux_bin=server.tmux_bin):
+        with ControlModeEngine.for_server(server) as ctl_engine:
+            ctl_srv = Server(engine=ctl_engine)
+            ctl_srv.load_buffer_bytes(payload, buffer_name="ctl_bin")
+            assert ctl_srv.save_buffer_bytes(buffer_name="ctl_bin") == payload
+            ctl_srv.source_text("set -g @ctl_cfg ok\n")
+            assert server.cmd("show-options", "-gv", "@ctl_cfg").stdout == ["ok"]

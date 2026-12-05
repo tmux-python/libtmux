@@ -574,3 +574,70 @@ def test_capture_pane_pending_returns_list(session: Session) -> None:
 
     result = pane.capture_pane(pending=True)
     assert isinstance(result, list)
+
+
+def test_pane_feed_output_and_capture_pane_bytes(session: Session) -> None:
+    """Pane.feed_output and capture_pane_bytes preserve parser state and raw bytes."""
+    from libtmux import exc
+    from libtmux.common import has_gte_version
+    from libtmux.engine import ControlModeEngine
+    from libtmux.server import Server
+
+    live_pane = session.active_window.active_pane
+    assert live_pane is not None
+    with pytest.raises(exc.LibTmuxException, match="pane is not empty"):
+        live_pane.feed_output(b"rejected")
+
+    empty_pane = session.active_window.split(shell="")
+    try:
+        # Inject > 16 KiB SGR + text + incomplete pending OSC with non-UTF-8 bytes.
+        prefix = b"row0\r\n\x1b[1;34mstyled\x1b[0m\r\n" + (b"x" * 17_000) + b"\r\n"
+        stalled_osc = b"\x1b]133;A\xff\xfe"
+        empty_pane.feed_output(prefix + stalled_osc)
+
+        raw_screen = empty_pane.capture_pane_bytes(start="-", escape_sequences=True)
+        assert raw_screen.startswith(b"row0\n\x1b[1m\x1b[34mstyled")
+        assert raw_screen.endswith(b"\n")
+
+        # Pending uncommitted parser bytes preserve raw non-UTF-8 bytes unmodified.
+        raw_pending = empty_pane.capture_pane_bytes(pending=True)
+        assert raw_pending == stalled_osc + b"\n"
+
+        # Complete the OSC sequence so the parser returns to ground state.
+        empty_pane.feed_output(b"\x1b\\done\r\n")
+        assert empty_pane.capture_pane_bytes(pending=True) == b"\n"
+        assert b"done\n" in empty_pane.capture_pane_bytes()
+        empty_pane.capture_pane(to_buffer="cap_buf;")
+        assert b"done\n" in session.server.show_buffer_bytes(buffer_name="cap_buf;")
+
+        if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+            # Simulate tmux 3.7 (< 3.8): new_pane(shell="") must still work via -E.
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(
+                    "libtmux.pane.has_gte_version",
+                    lambda ver, **_kw: ver in ("3.3a", "3.4", "3.5", "3.6", "3.7"),
+                )
+                floated = live_pane.new_pane(width=20, height=6, shell="")
+                try:
+                    floated.feed_output(b"float-empty\r\n")
+                    assert b"float-empty" in floated.capture_pane_bytes()
+                finally:
+                    floated.kill()
+
+        if has_gte_version("3.8", tmux_bin=session.server.tmux_bin):
+            raw_grid = empty_pane.capture_pane_bytes(raw_grid=True)
+            assert len(raw_grid) > 0
+            assert isinstance(empty_pane.capture_pane(raw_grid=True), list)
+        else:
+            with pytest.raises(exc.VersionTooLow, match=r"raw_grid requires tmux 3\.8"):
+                empty_pane.capture_pane_bytes(raw_grid=True)
+
+        if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+            with ControlModeEngine.for_server(session.server) as ctl_engine:
+                ctl_srv = Server(engine=ctl_engine)
+                ctl_pane = ctl_srv.panes.get(pane_id=empty_pane.pane_id)
+                assert ctl_pane is not None
+                ctl_pane.feed_output(b"via-ctl-fallback\r\n")
+                assert b"via-ctl-fallback" in ctl_pane.capture_pane_bytes()
+    finally:
+        empty_pane.kill()

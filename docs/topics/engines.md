@@ -167,3 +167,34 @@ between inspection and mutation:
 >>> session.server.cmd("display-message", "-p", "ok", daemon_guard=guard).stdout
 ['ok']
 ```
+
+## Raw-byte buffers, configuration, and pane capture
+
+When data may contain NUL bytes, arbitrary binary payloads above tmux's
+16,364-byte `imsg` argument ceiling, or exact trailing newlines, use the
+raw-byte wrappers built on `TmuxRequest.stdin` and `TmuxResult.raw_stdout`:
+
+- {meth}`Server.load_buffer_bytes() <libtmux.Server.load_buffer_bytes>`,
+  {meth}`Server.save_buffer_bytes() <libtmux.Server.save_buffer_bytes>`, and
+  {meth}`Server.show_buffer_bytes() <libtmux.Server.show_buffer_bytes>` stream
+  paste buffers over client standard input and output without temporary files.
+- {meth}`Server.source_bytes() <libtmux.Server.source_bytes>` and
+  {meth}`Server.source_text() <libtmux.Server.source_text>` evaluate
+  configuration over `source-file -` without writing secrets or generated
+  snippets to disk.
+- {meth}`Pane.feed_output() <libtmux.Pane.feed_output>` drives an empty pane's
+  VT parser via `display-message -I`, and
+  {meth}`Pane.capture_pane_bytes() <libtmux.Pane.capture_pane_bytes>` reads raw
+  screen, escape-sequence, pending-parser (`pending=True`), or 3.8+ cell-grid
+  (`raw_grid=True`) bytes.
+
+```python
+>>> session.server.load_buffer_bytes(b"\x00\xff\n\n", buffer_name="raw_demo")
+>>> session.server.save_buffer_bytes(buffer_name="raw_demo")
+b'\x00\xff\n\n'
+>>> empty = session.active_window.split(shell="")
+>>> empty.feed_output(b"\x1b[32mgreen\x1b[0m\r\n")
+>>> empty.capture_pane_bytes(escape_sequences=True).startswith(b"\x1b[32mgreen")
+True
+>>> empty.kill()
+```

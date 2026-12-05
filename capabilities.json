@@ -171,7 +171,8 @@
       "since": "3.7",
       "handling": "fallback",
       "apis": [
-        "libtmux.Pane.capture_pane"
+        "libtmux.Pane.capture_pane",
+        "libtmux.Pane.capture_pane_bytes"
       ],
       "commands": [
         {
@@ -183,6 +184,26 @@
           ]
         }
       ]
+    },
+    {
+      "id": "capture-raw-grid",
+      "name": "Capture raw screen grid",
+      "summary": "Dump raw screen cell structures from a pane via capture-pane -R.",
+      "since": "3.8",
+      "handling": "refuse",
+      "apis": [
+        "libtmux.Pane.capture_pane",
+        "libtmux.Pane.capture_pane_bytes"
+      ],
+      "commands": [
+        {
+          "command": "capture-pane",
+          "flags": [
+            "-R"
+          ]
+        }
+      ],
+      "error": "libtmux.exc.VersionTooLow"
     },
     {
       "id": "paste-buffer-no-vis",
@@ -217,6 +238,32 @@
         }
       ],
       "error": "libtmux.exc.LibTmuxException"
+    },
+    {
+      "id": "respawn-empty",
+      "name": "Empty pane or window respawn",
+      "summary": "Respawn a pane or window without starting a command via -E.",
+      "since": "3.8",
+      "handling": "refuse",
+      "apis": [
+        "libtmux.Pane.respawn",
+        "libtmux.Window.respawn"
+      ],
+      "commands": [
+        {
+          "command": "respawn-pane",
+          "flags": [
+            "-E"
+          ]
+        },
+        {
+          "command": "respawn-window",
+          "flags": [
+            "-E"
+          ]
+        }
+      ],
+      "error": "libtmux.exc.VersionTooLow"
     }
   ],
   "workarounds": [

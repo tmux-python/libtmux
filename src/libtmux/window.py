@@ -14,6 +14,7 @@ import warnings
 
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.support.capabilities import capability_since
 from libtmux._internal.types import StrPath
 from libtmux.common import (
     _format_arg,
@@ -568,6 +569,7 @@ class Window(
         *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
+        stdin: bytes | None = None,
     ) -> tmux_cmd:
         """Execute tmux subcommand within window context.
 
@@ -632,6 +634,7 @@ class Window(
             *args,
             target=target,
             timeout=timeout,
+            stdin=stdin,
         )
 
     """
@@ -1289,8 +1292,15 @@ class Window(
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
-        if shell:
-            tmux_args += (shell,)
+        if shell is not None:
+            if shell == "":
+                since = capability_since("respawn-empty")
+                if not has_gte_version(since, tmux_bin=self.server.tmux_bin):
+                    msg = f"Empty window respawn (shell='') requires tmux {since}+"
+                    raise exc.VersionTooLow(msg)
+                tmux_args += ("-E",)
+            else:
+                tmux_args += (escape_trailing_separator(shell),)
 
         proc = self.cmd("respawn-window", *tmux_args)
 

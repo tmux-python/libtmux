@@ -49,6 +49,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
+    _raise_if_command_failed,
     _resolve_timeout,
     _validate_timeout,
     get_version,
@@ -209,8 +210,14 @@ def _dispatch_scoped_cmd(
     *args: StrPath | int,
     target: str | int | None = None,
     timeout: float | _UnsetType | None = _UNSET,
+    stdin: bytes | None = None,
 ) -> tmux_cmd:
     """Forward an object-scoped ``cmd`` call to ``server.cmd``."""
+    if stdin is not None:
+        if timeout is _UNSET:
+            return server.cmd(cmd, *args, target=target, stdin=stdin)
+        _validate_timeout(t.cast("float | None", timeout))
+        return server.cmd(cmd, *args, target=target, timeout=timeout, stdin=stdin)
     if timeout is _UNSET:
         if server._timeout is not None:
             _ensure_server_cmd_supports_timeout(server)
@@ -2951,6 +2958,32 @@ class Server(
 
         return "\n".join(proc.stdout)
 
+    def show_buffer_bytes(self, *, buffer_name: str | None = None) -> bytes:
+        r"""Return unmodified bytes from a paste buffer via ``$ tmux show-buffer``.
+
+        Parameters
+        ----------
+        buffer_name : str, optional
+            Name of the buffer (``-b`` flag). Defaults to the most recent.
+
+        Returns
+        -------
+        bytes
+            Raw buffer bytes without UTF-8 decoding or newline stripping.
+
+        Examples
+        --------
+        >>> server.load_buffer_bytes(b'raw\x00\xff\n', buffer_name='raw_show')
+        >>> server.show_buffer_bytes(buffer_name='raw_show')
+        b'raw\x00\xff\n'
+        """
+        tmux_args: tuple[str, ...] = ()
+        if buffer_name is not None:
+            tmux_args += ("-b", escape_trailing_separator(buffer_name))
+        proc = self.cmd("show-buffer", *tmux_args)
+        _raise_if_command_failed(proc, "show-buffer")
+        return proc.raw_stdout
+
     def delete_buffer(self, *, buffer_name: str | None = None) -> None:
         """Delete a paste buffer via ``$ tmux delete-buffer``.
 
@@ -3066,6 +3099,68 @@ class Server(
         proc = self.cmd("load-buffer", *tmux_args)
 
         raise_if_stderr(proc, "load-buffer")
+
+    def load_buffer_bytes(
+        self,
+        data: bytes,
+        *,
+        buffer_name: str | None = None,
+    ) -> None:
+        r"""Load raw bytes into a paste buffer via ``$ tmux load-buffer -``.
+
+        Streams *data* on ``stdin`` so arbitrary bytes (`0x00`..`0xff`),
+        invalid UTF-8, trailing newlines, and payloads larger than tmux's
+        ``16,364``-byte ``imsg`` argv limit transfer without temporary files.
+
+        Parameters
+        ----------
+        data : bytes
+            Raw payload written to ``load-buffer -``.
+        buffer_name : str, optional
+            Name of the buffer (``-b`` flag).
+
+        Examples
+        --------
+        >>> server.load_buffer_bytes(b'\x00\x80\xff\n\n', buffer_name='bin_buf')
+        >>> server.save_buffer_bytes(buffer_name='bin_buf')
+        b'\x00\x80\xff\n\n'
+        """
+        if not isinstance(data, bytes):
+            msg = "load_buffer_bytes() expects bytes"
+            raise TypeError(msg)
+        tmux_args: tuple[str, ...] = ()
+        if buffer_name is not None:
+            tmux_args += ("-b", escape_trailing_separator(buffer_name))
+        tmux_args += ("-",)
+        proc = self.cmd("load-buffer", *tmux_args, stdin=data)
+        _raise_if_command_failed(proc, "load-buffer")
+
+    def save_buffer_bytes(self, *, buffer_name: str | None = None) -> bytes:
+        r"""Return unmodified bytes from a paste buffer via ``$ tmux save-buffer -``.
+
+        Parameters
+        ----------
+        buffer_name : str, optional
+            Name of the buffer (``-b`` flag). Defaults to the most recent.
+
+        Returns
+        -------
+        bytes
+            Exact buffer bytes written by tmux to client standard output.
+
+        Examples
+        --------
+        >>> server.load_buffer_bytes(b'exact\n\n', buffer_name='exact_buf')
+        >>> server.save_buffer_bytes(buffer_name='exact_buf')
+        b'exact\n\n'
+        """
+        tmux_args: tuple[str, ...] = ()
+        if buffer_name is not None:
+            tmux_args += ("-b", escape_trailing_separator(buffer_name))
+        tmux_args += ("-",)
+        proc = self.cmd("save-buffer", *tmux_args)
+        _raise_if_command_failed(proc, "save-buffer")
+        return proc.raw_stdout
 
     def list_buffers(
         self,
@@ -3239,11 +3334,87 @@ class Server(
         if verbose:
             tmux_args += ("-v",)
 
-        tmux_args += (str(pathlib.Path(path).expanduser()),)
+        target_path = "-" if str(path) == "-" else str(pathlib.Path(path).expanduser())
+        tmux_args += (target_path,)
 
         proc = self.cmd("source-file", *tmux_args)
 
         raise_if_stderr(proc, "source-file")
+
+    def source_bytes(
+        self,
+        data: bytes,
+        *,
+        quiet: bool | None = None,
+        parse_only: bool | None = None,
+        verbose: bool | None = None,
+    ) -> list[str]:
+        r"""Evaluate raw configuration bytes from ``stdin`` via ``source-file -``.
+
+        Parameters
+        ----------
+        data : bytes
+            Configuration commands streamed to ``source-file -``.
+        quiet : bool, optional
+            Suppress missing-file errors (``-q`` flag).
+        parse_only : bool, optional
+            Validate syntax without executing commands (``-n`` flag).
+        verbose : bool, optional
+            Return parsed command lines (``-v`` flag).
+
+        Returns
+        -------
+        list[str]
+            Decoded output lines (such as parsed commands when ``verbose=True``).
+
+        Examples
+        --------
+        >>> server.source_bytes(b"set -g @src_bytes ok\n")
+        []
+        >>> server.cmd("show-options", "-gv", "@src_bytes").stdout
+        ['ok']
+        """
+        if not isinstance(data, bytes):
+            msg = "source_bytes() expects bytes"
+            raise TypeError(msg)
+        tmux_args: tuple[str, ...] = ()
+        if quiet:
+            tmux_args += ("-q",)
+        if parse_only:
+            tmux_args += ("-n",)
+        if verbose:
+            tmux_args += ("-v",)
+        tmux_args += ("-",)
+        proc = self.cmd("source-file", *tmux_args, stdin=data)
+        _raise_if_command_failed(proc, "source-file")
+        return proc.stdout
+
+    def source_text(
+        self,
+        config: str,
+        *,
+        quiet: bool | None = None,
+        parse_only: bool | None = None,
+        verbose: bool | None = None,
+    ) -> list[str]:
+        r"""Evaluate configuration text from ``stdin`` via ``source-file -``.
+
+        Examples
+        --------
+        >>> server.source_text("set -g @src_text yes\n")
+        []
+        >>> server.cmd("show-options", "-gv", "@src_text").stdout
+        ['yes']
+        """
+        if not isinstance(config, str):
+            msg = "source_text() expects str"
+            raise TypeError(msg)
+        return self.source_bytes(
+            config.encode("utf-8"),
+            quiet=quiet,
+            parse_only=parse_only,
+            verbose=verbose,
+        )
 
     def list_clients(self) -> list[str]:
         """List connected clients via ``$ tmux list-clients``.
@@ -3515,7 +3686,7 @@ class Server(
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
-        if window_command:
+        if window_command is not None:
             tmux_args += (escape_trailing_separator(window_command),)
 
         if not _server_cmd_is_overridden(self):

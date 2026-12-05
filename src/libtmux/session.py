@@ -518,6 +518,7 @@ class Session(
         *args: StrPath | int,
         target: str | int | None = None,
         timeout: float | _UnsetType | None = _UNSET,
+        stdin: bytes | None = None,
     ) -> tmux_cmd:
         """Execute tmux subcommand within session context.
 
@@ -587,6 +588,7 @@ class Session(
             *args,
             target=target,
             timeout=timeout,
+            stdin=stdin,
         )
 
     """
@@ -1283,7 +1285,7 @@ class Session(
         else:
             window_args += (f"-t{self.session_id}:{window_index}",)
 
-        if window_shell:
+        if window_shell is not None:
             window_args += (escape_trailing_separator(window_shell),)
 
         cmd = self.cmd("new-window", *window_args, target=target)
