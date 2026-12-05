@@ -95,15 +95,27 @@ silently overriding either target.
 
 ## Wrapper prefixes and control mode
 
-For remote or containerized servers, {class}`~libtmux.engine.ExecEngine`
-prepends a wrapper command before `tmux` and sets a distinct `endpoint` so two
-servers sharing `-L default` in different containers never compare equal:
+For remote, containerized, or sandboxed servers,
+{class}`~libtmux.engine.ExecEngine` prepends a wrapper command before `tmux`,
+probes `tmux -V` through the transport, and sets a distinct `endpoint` so two
+servers sharing `-L default` in different containers never compare equal.
+Pass-through wrappers (`ExecEngine.docker()`, `ExecEngine.kubectl()`,
+`ExecEngine.sandbox()`) forward argv unchanged, while `ExecEngine.ssh()` sets
+`shell=True` so arguments with spaces or quotes survive remote shell parsing:
 
 ```python
 >>> from libtmux.engine import ExecEngine, TmuxRequest
->>> engine = ExecEngine(("docker", "exec", "-i", "worker"))
+>>> engine = ExecEngine.docker("worker")
 >>> engine.command_line(TmuxRequest.from_args("list-sessions"))
 ('docker', 'exec', '-i', 'worker', 'tmux', 'list-sessions')
+>>> ExecEngine.ssh("ci@host").command_line(
+...     TmuxRequest.from_args("display-message", "-p", "a b")
+... )
+('ssh', 'ci@host', "tmux display-message -p 'a b'")
+>>> ExecEngine.sandbox(("bwrap", "--dev-bind", "/", "/", "--")).command_line(
+...     TmuxRequest.from_args("list-sessions")
+... )
+('bwrap', '--dev-bind', '/', '/', '--', 'tmux', 'list-sessions')
 ```
 
 On tmux 3.7 and newer, {class}`~libtmux.engine.ControlModeEngine` pipelines

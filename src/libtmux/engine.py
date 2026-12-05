@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import os
 import pathlib
@@ -38,10 +39,12 @@ from libtmux._internal.invocation import (
     validate_timeout,
 )
 from libtmux._internal.protocols import ClientProcess
+from libtmux._internal.support.capabilities import extract_version_token
 
 if t.TYPE_CHECKING:
     import types
     from collections.abc import Mapping, Sequence
+    from typing import Self
 
     from libtmux._internal.connection import ServerConnectionTarget
     from libtmux._internal.types import StrPath
@@ -428,6 +431,47 @@ def _run_popen_request(
     )
 
 
+def _feed_spawned_stdin(
+    process: subprocess.Popen[bytes],
+    payload: bytes | None,
+) -> None:
+    """Deliver *payload* to a spawned client's stdin without pipe deadlock."""
+    if payload is None or process.stdin is None:
+        return
+    pipe = process.stdin
+
+    def _write_and_close() -> None:
+        try:
+            pipe.write(payload)
+        except BrokenPipeError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+    if len(payload) <= 16384:
+        try:
+            _write_and_close()
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
+    else:
+        writer = threading.Thread(target=_write_and_close, daemon=True)
+        writer.start()
+
+
+def _validate_transport_target(value: str, kind: str) -> str:
+    if not value or not value.strip():
+        msg = f"ExecEngine {kind} must be non-empty"
+        raise ValueError(msg)
+    if value.startswith("-"):
+        msg = f"ExecEngine {kind} cannot start with '-': {value!r}"
+        raise ValueError(msg)
+    return value
+
+
 class SubprocessEngine:
     r"""Default engine executing one ``tmux`` CLI process per request.
 
@@ -509,7 +553,9 @@ class SubprocessEngine:
         try:
             process = subprocess.Popen(
                 argv,
-                stdin=subprocess.PIPE,
+                stdin=(
+                    subprocess.PIPE if request.stdin is not None else subprocess.DEVNULL
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=proc_env,
@@ -518,34 +564,47 @@ class SubprocessEngine:
         except OSError as error:
             raise_if_unusable_tmux(error)
             raise
-        if request.stdin is not None and process.stdin is not None:
-            process.stdin.write(request.stdin)
-            process.stdin.close()
+        _feed_spawned_stdin(process, request.stdin)
         return ClientProcess(argv=argv, process=process)
 
 
 class ExecEngine:
-    """Execute ``tmux`` inside an external command prefix (``docker exec``, ``ssh``).
+    """Run ``tmux`` via an external transport (``docker exec``, ``ssh``, sandbox).
 
     Parameters
     ----------
     prefix : typing.Sequence[str]
         Leading command tokens prepended before the ``tmux`` executable (for
-        example ``("docker", "exec", "-i", "my-container")``).
+        example ``("docker", "exec", "-i", "my-container")`` or
+        ``("bwrap", "--ro-bind", "/", "/", "--")``).
     connection : ServerConnection, optional
         Remote ``tmux`` executable name (defaults to ``"tmux"``) and server
         flags.
     endpoint : str, optional
         Explicit endpoint label; defaults to ``"exec:<prefix>"``.
+    shell : bool, optional
+        Join ``tmux`` and its arguments with :func:`shlex.join` into a single
+        word. Set ``True`` for transports such as ``ssh`` and ``su -c`` that
+        re-parse trailing arguments through a remote shell; pass-through
+        transports (``docker exec``, ``kubectl exec``, sandbox wrappers) keep
+        ``shell=False``.
 
     Examples
     --------
     >>> from libtmux.engine import ExecEngine, TmuxRequest
-    >>> engine = ExecEngine(("docker", "exec", "-i", "app"))
+    >>> engine = ExecEngine.docker("app")
     >>> engine.endpoint
     'exec:docker exec -i app'
     >>> engine.command_line(TmuxRequest.from_args("list-sessions"))
     ('docker', 'exec', '-i', 'app', 'tmux', 'list-sessions')
+    >>> ExecEngine.ssh("ci@host", options=("-p", "2222")).command_line(
+    ...     TmuxRequest.from_args("display-message", "-p", "a b")
+    ... )
+    ('ssh', '-p', '2222', 'ci@host', "tmux display-message -p 'a b'")
+    >>> ExecEngine.sandbox(("bwrap", "--dev-bind", "/", "/", "--")).command_line(
+    ...     TmuxRequest.from_args("list-sessions")
+    ... )
+    ('bwrap', '--dev-bind', '/', '/', '--', 'tmux', 'list-sessions')
     """
 
     def __init__(
@@ -554,6 +613,7 @@ class ExecEngine:
         connection: ServerConnection | None = None,
         *,
         endpoint: str | None = None,
+        shell: bool = False,
     ) -> None:
         if not prefix:
             msg = "ExecEngine requires a non-empty command prefix"
@@ -569,6 +629,101 @@ class ExecEngine:
             base_conn = ServerConnection.of(tmux_bin="tmux", args=base_conn.args)
         self._conn = base_conn
         self._endpoint = endpoint or f"exec:{shlex.join(self._prefix)}"
+        self._shell = shell
+        self._version: str | None = None
+        self._version_probed = False
+
+    @classmethod
+    def docker(
+        cls,
+        container: str,
+        *,
+        user: str | None = None,
+        connection: ServerConnection | None = None,
+        endpoint: str | None = None,
+        shell: bool = False,
+    ) -> Self:
+        """Build an engine targeting a container via ``docker exec -i``.
+
+        ``TmuxRequest.env`` and ``cwd`` apply to the local ``docker`` client.
+        """
+        validated = _validate_transport_target(container, "container")
+        prefix = ["docker", "exec", "-i"]
+        if user is not None:
+            prefix += ["-u", user]
+        return cls(
+            [*prefix, validated],
+            connection=connection,
+            endpoint=endpoint,
+            shell=shell,
+        )
+
+    @classmethod
+    def kubectl(
+        cls,
+        pod: str,
+        *,
+        namespace: str | None = None,
+        container: str | None = None,
+        connection: ServerConnection | None = None,
+        endpoint: str | None = None,
+        shell: bool = False,
+    ) -> Self:
+        """Build an engine targeting a Kubernetes pod via ``kubectl exec -i``.
+
+        ``TmuxRequest.env`` and ``cwd`` apply to the local ``kubectl`` client.
+        """
+        validated = _validate_transport_target(pod, "pod")
+        prefix = ["kubectl", "exec", "-i"]
+        if namespace is not None:
+            prefix += ["-n", namespace]
+        if container is not None:
+            prefix += ["-c", container]
+        return cls(
+            [*prefix, validated, "--"],
+            connection=connection,
+            endpoint=endpoint,
+            shell=shell,
+        )
+
+    @classmethod
+    def ssh(
+        cls,
+        host: str,
+        *,
+        options: Sequence[str] = (),
+        connection: ServerConnection | None = None,
+        endpoint: str | None = None,
+        shell: bool = True,
+    ) -> Self:
+        """Build an engine targeting a remote host via ``ssh`` (``shell=True``).
+
+        ``TmuxRequest.env`` and ``cwd`` apply to the local ``ssh`` client.
+        """
+        validated = _validate_transport_target(host, "host")
+        return cls(
+            ["ssh", *options, validated],
+            connection=connection,
+            endpoint=endpoint,
+            shell=shell,
+        )
+
+    @classmethod
+    def sandbox(
+        cls,
+        prefix: Sequence[str],
+        *,
+        connection: ServerConnection | None = None,
+        endpoint: str | None = None,
+        shell: bool = False,
+    ) -> Self:
+        """Build an engine running ``tmux`` inside a sandbox exec wrapper."""
+        return cls(
+            prefix,
+            connection=connection,
+            endpoint=endpoint,
+            shell=shell,
+        )
 
     @property
     def endpoint(self) -> str:
@@ -579,6 +734,11 @@ class ExecEngine:
     def prefix(self) -> tuple[str, ...]:
         """Wrapper command prefix."""
         return self._prefix
+
+    @property
+    def shell(self) -> bool:
+        """Whether remote ``tmux`` argv is joined into a shell-quoted command."""
+        return self._shell
 
     @property
     def connection(self) -> ServerConnection:
@@ -592,17 +752,49 @@ class ExecEngine:
             if connection.tmux_bin is not None
             else ServerConnection.of(tmux_bin="tmux", args=connection.args)
         )
-        return ExecEngine(self._prefix, target, endpoint=self._endpoint)
+        rebound = ExecEngine(
+            self._prefix,
+            target,
+            endpoint=self._endpoint,
+            shell=self._shell,
+        )
+        rebound._version = self._version
+        rebound._version_probed = self._version_probed
+        return rebound
+
+    def _format_full_argv(self, tmux_argv: Sequence[str]) -> tuple[str, ...]:
+        if self._shell:
+            return (*self._prefix, shlex.join(tmux_argv))
+        return (*self._prefix, *tmux_argv)
 
     def command_line(self, request: TmuxRequest) -> tuple[str, ...]:
         """Render wrapper prefix followed by remote ``tmux`` argv."""
         tmux_argv, _marker = _prepare_argv_and_guard(self._conn, request)
-        return (*self._prefix, *tmux_argv)
+        return self._format_full_argv(tmux_argv)
+
+    def tmux_version(self) -> str | None:
+        """Probe ``tmux -V`` once through the transport prefix."""
+        if not self._version_probed:
+            self._version_probed = True
+            probe = (self._conn.tmux_bin or "tmux", "-V")
+            full_argv = self._format_full_argv(probe)
+            probe_req = TmuxRequest.from_args("-V", timeout=30.0)
+            try:
+                result = _run_popen_request(full_argv, probe_req, None, None)
+            except (exc.LibTmuxException, exc.TmuxCommandTimeout, OSError):
+                return None
+            if result.returncode == 0 and result.stdout:
+                first_line = result.stdout.splitlines()[0].decode(
+                    "utf-8",
+                    errors="replace",
+                )
+                self._version = extract_version_token(first_line) or None
+        return self._version
 
     def execute(self, request: TmuxRequest) -> TmuxResult:
         """Execute *request* through the wrapper prefix."""
         tmux_argv, guard_marker = _prepare_argv_and_guard(self._conn, request)
-        full_argv = (*self._prefix, *tmux_argv)
+        full_argv = self._format_full_argv(tmux_argv)
         return _run_popen_request(
             full_argv, request, guard_marker, _build_process_env(request)
         )
@@ -618,7 +810,9 @@ class ExecEngine:
         try:
             process = subprocess.Popen(
                 full_argv,
-                stdin=subprocess.PIPE,
+                stdin=(
+                    subprocess.PIPE if request.stdin is not None else subprocess.DEVNULL
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=proc_env,
@@ -627,9 +821,7 @@ class ExecEngine:
         except OSError as error:
             raise_if_unusable_tmux(error)
             raise
-        if request.stdin is not None and process.stdin is not None:
-            process.stdin.write(request.stdin)
-            process.stdin.close()
+        _feed_spawned_stdin(process, request.stdin)
         return ClientProcess(argv=full_argv, process=process)
 
 
@@ -675,10 +867,12 @@ class ControlModeEngine:
         self._selector: selectors.BaseSelector | None = None
         self._parser = ControlModeParser()
         self._version_checked = False
-        self.unsolicited_frames: list[ControlFrame] = []
-        self.notifications: list[
+        self.unsolicited_frames: collections.deque[ControlFrame] = collections.deque(
+            maxlen=1024
+        )
+        self.notifications: collections.deque[
             SubscriptionChanged | PaneOutput | ControlNotification
-        ] = []
+        ] = collections.deque(maxlen=1024)
 
     @property
     def endpoint(self) -> None:
@@ -809,7 +1003,15 @@ class ControlModeEngine:
             probe.stdout.splitlines()[0].decode("ascii", errors="replace").strip()
         )
 
-        argv = self._conn.argv("-u", "-C", "attach-session", "-t", first_session)
+        argv = self._conn.argv(
+            "-u",
+            "-C",
+            "attach-session",
+            "-f",
+            "no-output,no-detach-on-destroy",
+            "-t",
+            first_session,
+        )
         try:
             proc = subprocess.Popen(
                 argv,
