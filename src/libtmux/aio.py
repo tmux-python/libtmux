@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import secrets
 import subprocess
 import typing as t
 from collections.abc import Mapping, Sequence
@@ -20,11 +22,16 @@ from libtmux._internal.daemon_guard import (
     DaemonGuard,
     is_daemon_guard_refusal,
 )
+from libtmux._internal.env import check_socket_path_length, socket_path_from_env
 from libtmux._internal.invocation import (
     raise_if_unusable_tmux,
     validate_timeout,
 )
-from libtmux._internal.protocols import HasConnection
+from libtmux._internal.protocols import HasConnection, SupportsTmuxVersion
+from libtmux._internal.support.capabilities import (
+    extract_version_token,
+    normalize_version_for_loose,
+)
 from libtmux._internal.types import StrPath
 from libtmux.common import CmdArg, _command_output_lines, _resolve_timeout
 from libtmux.engine import (
@@ -66,6 +73,27 @@ async def _reap_async_process(process: asyncio.subprocess.Process) -> None:
     if isinstance(transport, asyncio.BaseTransport):
         transport.close()
     await process.wait()
+
+
+async def _cancel_and_reap(
+    process: asyncio.subprocess.Process,
+    comm_task: asyncio.Task[tuple[bytes, bytes]],
+) -> None:
+    """Cancel *comm_task* and finish reaping *process* even under repeated cancels."""
+    comm_task.cancel()
+    reap_task = asyncio.create_task(_reap_async_process(process))
+    extra_cancel: asyncio.CancelledError | None = None
+    try:
+        while not reap_task.done():
+            try:
+                await asyncio.shield(reap_task)
+            except asyncio.CancelledError as err:
+                extra_cancel = err
+    finally:
+        with contextlib.suppress(BaseException):
+            await comm_task
+    if extra_cancel is not None:
+        raise extra_cancel
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,17 +264,11 @@ class AsyncSubprocessEngine:
             else:
                 stdout_bytes, stderr_bytes = await comm_task
         except TimeoutError:
-            comm_task.cancel()
-            await _reap_async_process(process)
-            with contextlib.suppress(BaseException):
-                await comm_task
+            await _cancel_and_reap(process, comm_task)
             assert request.timeout is not None
             raise exc.TmuxCommandTimeout(argv, request.timeout) from None
         except BaseException:
-            comm_task.cancel()
-            await _reap_async_process(process)
-            with contextlib.suppress(BaseException):
-                await comm_task
+            await _cancel_and_reap(process, comm_task)
             raise
 
         returncode = process.returncode if process.returncode is not None else -1
@@ -285,6 +307,7 @@ async def adispatch(
     inherit_env: bool = True,
     cwd: StrPath | None = None,
     daemon_guard: DaemonGuard | None = None,
+    _check_socket_path: bool = False,
 ) -> AsyncCommandResult:
     """Execute one tmux command over an :class:`~libtmux.engine.AsyncTmuxEngine`."""
     request = TmuxRequest.from_args(
@@ -296,6 +319,7 @@ async def adispatch(
         inherit_env=inherit_env,
         cwd=cwd,
         daemon_guard=daemon_guard,
+        _check_socket_path=_check_socket_path,
     )
     raw = await engine.execute(request)
     return AsyncCommandResult.from_raw(raw, subcommand=request.subcommand)
@@ -306,12 +330,17 @@ async def adispatch_batch(
     commands: Sequence[Sequence[CmdArg] | TmuxRequest],
     *,
     timeout: float | None = None,
+    _check_socket_path: bool = False,
 ) -> list[AsyncCommandResult]:
     """Apply the timeout to command vectors. Explicit requests keep their own."""
     requests = [
         item
         if isinstance(item, TmuxRequest)
-        else TmuxRequest.from_args(*item, timeout=timeout)
+        else TmuxRequest.from_args(
+            *item,
+            timeout=timeout,
+            _check_socket_path=_check_socket_path,
+        )
         for item in commands
     ]
     if isinstance(engine, _SupportsAsyncBatchExecution):
@@ -363,6 +392,8 @@ class AsyncServer:
         timeout: float | None = None,
     ) -> None:
         self._timeout = validate_timeout(timeout)
+        if socket_path is not None:
+            check_socket_path_length(socket_path)
         self.socket_name = socket_name
         self.socket_path = socket_path
         self.config_file = config_file
@@ -370,8 +401,22 @@ class AsyncServer:
         self.tmux_bin = tmux_bin
         self._engine = engine
         self._default_engine: AsyncSubprocessEngine | None = None
+        self._version_lock = asyncio.Lock()
+        self._cached_tmux_version: str | _UnsetType | None = _UNSET
         if engine is not None and isinstance(engine, HasConnection):
             _ = self.engine
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> t.Self:
+        """Return an :class:`AsyncServer` bound to the socket named by ``$TMUX``.
+
+        Examples
+        --------
+        >>> from libtmux.aio import AsyncServer
+        >>> AsyncServer.from_env({"TMUX": "/tmp/tmux-1000/work,123,0"}).socket_path
+        '/tmp/tmux-1000/work'
+        """
+        return cls(socket_path=socket_path_from_env(env))
 
     @property
     def timeout(self) -> float | None:
@@ -450,6 +495,7 @@ class AsyncServer:
             inherit_env=inherit_env,
             cwd=cwd,
             daemon_guard=daemon_guard,
+            _check_socket_path=True,
         )
 
     async def cmd_batch(
@@ -457,7 +503,12 @@ class AsyncServer:
         commands: Sequence[Sequence[CmdArg] | TmuxRequest],
     ) -> list[AsyncCommandResult]:
         """Apply the server timeout to vectors. Explicit requests keep their own."""
-        return await adispatch_batch(self.engine, commands, timeout=self._timeout)
+        return await adispatch_batch(
+            self.engine,
+            commands,
+            timeout=self._timeout,
+            _check_socket_path=True,
+        )
 
     async def is_alive(self) -> bool:
         """Return ``True`` when ``list-sessions`` exits zero."""
@@ -480,18 +531,78 @@ class AsyncServer:
                 stderr="\n".join(res.stderr),
             )
 
+    async def _resolve_tmux_version(self) -> str | None:
+        if not isinstance(self._cached_tmux_version, _UnsetType):
+            return self._cached_tmux_version
+        async with self._version_lock:
+            if not isinstance(self._cached_tmux_version, _UnsetType):
+                return self._cached_tmux_version
+            engine = self.engine
+            if isinstance(engine, AsyncSubprocessEngine):
+                needs_strip = (
+                    "TMUX" in os.environ and not engine.connection.names_server
+                )
+                clean_env = (
+                    {k: v for k, v in os.environ.items() if k != "TMUX"}
+                    if needs_strip
+                    else None
+                )
+                marker = f"__libtmux_cap_{secrets.token_hex(6)}_"
+                probe = await engine.execute(
+                    TmuxRequest(
+                        commands=(
+                            (
+                                "run-shell",
+                                "-C",
+                                f"{marker}#{{version}}/#{{pid}}/#{{start_time}}",
+                            ),
+                        ),
+                        client_args=("-u", "-N"),
+                        env=clean_env,
+                        timeout=self._timeout if self._timeout is not None else 5.0,
+                    )
+                )
+                stderr_text = probe.stderr.decode("utf-8", errors="replace")
+                prefix = f"unknown command: {marker}"
+                for raw_line in stderr_text.splitlines():
+                    idx = raw_line.find(prefix)
+                    if idx != -1:
+                        parts = raw_line[idx + len(prefix) :].strip().split("/")
+                        if len(parts) == 3 and parts[0]:
+                            self._cached_tmux_version = parts[0]
+                            return parts[0]
+                res = await adispatch(engine, "-V", timeout=self._timeout)
+                version = (
+                    extract_version_token(res.stdout[0])
+                    if res.ok and res.stdout
+                    else None
+                )
+                self._cached_tmux_version = version
+                return version
+            if isinstance(engine, SupportsTmuxVersion):
+                version = engine.tmux_version()
+                self._cached_tmux_version = version
+                return version
+            return None
+
     async def list_sessions(
         self,
         *,
-        tmux_version: str = "3.3a",
+        tmux_version: str | None = None,
     ) -> OutputsRaw:
         """Query session dictionaries asynchronously via :mod:`libtmux.neo` formats."""
-        fields, fmt = get_output_format("list-sessions", tmux_version)
+        resolved_ver = tmux_version
+        if resolved_ver is None:
+            probed = await self._resolve_tmux_version()
+            resolved_ver = (
+                normalize_version_for_loose(probed) if probed is not None else "3.3a"
+            )
+        fields, fmt = get_output_format("list-sessions", resolved_ver)
         res = await self.cmd("list-sessions", f"-F{fmt}", client_args=("-u",))
         if res.returncode or res.stderr:
             return []
         return [
-            parse_output(record, "list-sessions", tmux_version)
+            parse_output(record, "list-sessions", resolved_ver)
             for record in _split_records(res.stdout, len(fields))
         ]
 
