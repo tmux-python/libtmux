@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import locale
 import logging
 import os
 import pathlib
 import pickle
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -50,7 +52,7 @@ def test_command_deadline_reaps_only_its_client(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Observe the real child because raising alone does not prove it was reaped."""
-    processes: list[subprocess.Popen[str]] = []
+    processes: list[subprocess.Popen[bytes]] = []
     spawn = subprocess.Popen
 
     def record(
@@ -58,17 +60,11 @@ def test_command_deadline_reaps_only_its_client(
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         process = spawn(
             command,
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         processes.append(process)
         return process
@@ -119,7 +115,7 @@ def test_tmux_cmd_keyboard_interrupt_kills_reaps_and_closes_pipes(
 ) -> None:
     """BaseException during communicate kills with SIGKILL, reaps, and closes pipes."""
     server.new_session(session_name="interrupt-cleanup")
-    processes: list[subprocess.Popen[str]] = []
+    processes: list[subprocess.Popen[bytes]] = []
     spawn = subprocess.Popen
 
     def record(
@@ -127,24 +123,18 @@ def test_tmux_cmd_keyboard_interrupt_kills_reaps_and_closes_pipes(
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         process = spawn(
             command,
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         processes.append(process)
 
         def interrupted_communicate(
-            input: str | None = None,  # noqa: A002
+            input: bytes | None = None,  # noqa: A002
             timeout: float | None = None,
-        ) -> tuple[str, str]:
+        ) -> tuple[bytes, bytes]:
             assert process.poll() is None
             raise KeyboardInterrupt
 
@@ -524,7 +514,7 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
     server.new_session(session_name="sliced-wait")
     spawn = subprocess.Popen
     calls = 0
-    clients: list[subprocess.Popen[str]] = []
+    clients: list[subprocess.Popen[bytes]] = []
 
     def control(*args: str) -> None:
         child = spawn(
@@ -541,25 +531,19 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         process = spawn(
             command,
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         clients.append(process)
         communicate = process.communicate
 
         def sliced(
-            input: str | None = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
+            input: bytes | None = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
             timeout: float | None = None,
-        ) -> tuple[str, str]:
+        ) -> tuple[bytes, bytes]:
             nonlocal calls
             calls += 1
             if calls == 1:
@@ -731,6 +715,56 @@ def test_tmux_cmd_raises_on_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "")
     with pytest.raises(exc.TmuxCommandNotFound):
         tmux_cmd("-V")
+
+
+@pytest.mark.parametrize("through_server", [False, True])
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "exit_code", "stdout_lines", "stderr_lines"),
+    [
+        (b"", b"", 0, [], []),
+        (b"\n", b"\n", 0, [], []),
+        (b"first\r\nlast\r", b"error\r\n\r\n", 7, ["first", "last"], ["error"]),
+        (b"\xff\n", b"\xfe\n", 19, ["\\xff"], ["\\xfe"]),
+    ],
+)
+def test_tmux_cmd_preserves_raw_streams(
+    tmp_path: pathlib.Path,
+    through_server: bool,
+    stdout: bytes,
+    stderr: bytes,
+    exit_code: int,
+    stdout_lines: list[str],
+    stderr_lines: list[str],
+) -> None:
+    """Use a controlled client so both subprocess pipes have exact payloads."""
+    from libtmux.common import _raw_streams
+
+    script = (
+        f"import os; os.write(1, {stdout!r}); os.write(2, {stderr!r}); "
+        f"raise SystemExit({exit_code})"
+    )
+    client = tmp_path / "tmux"
+    client.write_text(
+        f"#!/bin/sh\nexec {shlex.join([sys.executable, '-c', script])}\n",
+        encoding="utf-8",
+    )
+    client.chmod(0o700)
+    if through_server:
+        from libtmux.server import Server
+
+        result = Server(socket_path=tmp_path / "sock", tmux_bin=client).cmd(
+            "display-message"
+        )
+    else:
+        result = tmux_cmd("display-message", tmux_bin=str(client))
+
+    assert _raw_streams(result) == (stdout, stderr)
+    assert result.returncode == exit_code
+    assert result.stdout == stdout_lines
+    assert result.stderr == stderr_lines
+    assert result.process.returncode == exit_code
+    assert isinstance(result.process.stdout, io.BufferedIOBase)
+    assert isinstance(result.process.stderr, io.BufferedIOBase)
 
 
 def test_tmux_cmd_unicode(session: Session) -> None:
@@ -1331,16 +1365,8 @@ def test_tmux_cmd_format_separator_survives_non_utf8_locale(
 ) -> None:
     """FORMAT_SEPARATOR must survive a non-UTF-8 locale round-trip through tmux_cmd.
 
-    Regression test for the encoding bug introduced in commit 1a5e69a2
-    (``tmux_cmd: Remove console_to_str(), use text=True``). When
-    ``subprocess.Popen`` receives ``text=True`` without an explicit
-    ``encoding="utf-8"``, CPython falls back to the process locale encoding. On
-    a ``C`` locale the FORMAT_SEPARATOR character U+241E (UTF-8 bytes
-    ``e2 90 9e``) is decoded as escaped bytes, corrupting every
-    ``parse_output()`` call downstream.
-
-    This test guards the explicit ``encoding="utf-8"`` passed to
-    ``subprocess.Popen`` in ``tmux_cmd.__init__``.
+    The decoded text view reads format output as UTF-8 even when Python runs
+    under a locale with a different encoding.
     """
     from libtmux.formats import FORMAT_SEPARATOR
     from libtmux.neo import get_output_format, parse_output
