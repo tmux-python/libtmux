@@ -31,6 +31,7 @@ from libtmux.common import tmux_cmd
 from libtmux.pane import Pane
 from libtmux.server import Server
 from libtmux.window import Window
+from tests.terminal import attached_terminal
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
@@ -633,6 +634,26 @@ def test_no_server_sessions(server: Server) -> None:
 def test_no_server_attached_sessions(server: Server) -> None:
     """Verify ``Server.attached_sessions`` returns empty list without tmux server."""
     assert server.attached_sessions == []
+
+
+def test_attached_sessions_counts_sessions_once(
+    server: Server, session: Session
+) -> None:
+    """An attached session appears once, even when two clients share it."""
+    server.new_session("detached")
+    session_id = session.session_id
+    assert session_id is not None
+    assert server.attached_sessions == []
+
+    with attached_terminal(server, session):
+        assert [item.session_id for item in server.attached_sessions] == [session_id]
+        with attached_terminal(server, session):
+            assert server.cmd(
+                "display-message", "-p", "-t", session_id, "#{session_attached}"
+            ).stdout == ["2"]
+            assert [item.session_id for item in server.attached_sessions] == [
+                session_id
+            ]
 
 
 def test_no_server_is_alive(server: Server) -> None:
