@@ -167,6 +167,8 @@ fails the test.
 
 The fixtures are original to this repository and use Python's standard
 library and native tmux. Pane captures are text or styled projections.
+The tab case checks the same cursor column across versions. Text capture
+preserves the tab byte as of tmux 3.6.
 The bounded output test holds one sink before reading and verifies that
 a peer's final bytes arrive through EOF. It then releases the held
 sink and checks every byte through the bulk job's immediate exit.
