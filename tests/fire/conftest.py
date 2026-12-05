@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
-import shlex
 import shutil
 import subprocess
 import sys
@@ -16,7 +15,7 @@ import pytest
 
 from libtmux import Server
 
-from .support import Arena, wait_for
+from .support import Arena, existing_server_client, wait_for
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
@@ -38,12 +37,7 @@ def _arena(folder: pathlib.Path, selected: pathlib.Path) -> Generator[Arena]:
         )
         assert version.startswith("tmux "), version
         endpoint = runtime / "server"
-        client = runtime / "tmux"
-        client.write_text(
-            f'#!/bin/sh\nexec {shlex.quote(str(executable))} -N "$@"\n',
-            encoding="utf-8",
-        )
-        client.chmod(0o700)
+        client = existing_server_client(runtime, executable)
         server = Server(
             socket_path=endpoint, config_file=os.devnull, tmux_bin=client, timeout=3
         )
