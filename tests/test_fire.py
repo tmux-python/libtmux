@@ -21,6 +21,8 @@ import pytest
 from libtmux import Format, Server, __version__
 from libtmux.test.retry import retry_until
 
+from .fire.support import existing_server_client
+
 if t.TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -519,13 +521,13 @@ def test_fire_distinguishes_pane_output_and_job_exit(
             server = Server(
                 socket_path=socket,
                 config_file=os.devnull,
-                tmux_bin=executable,
+                tmux_bin=existing_server_client(runtime, executable),
                 timeout=_TIMEOUT,
             )
 
             def native(*args: str) -> bytes:
                 return subprocess.run(
-                    [executable, "-S", str(socket), *args],
+                    [executable, "-N", "-S", str(socket), *args],
                     check=True,
                     capture_output=True,
                     timeout=_TIMEOUT,
