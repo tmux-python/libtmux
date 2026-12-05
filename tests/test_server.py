@@ -14,6 +14,7 @@ import socket
 import stat
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import types
@@ -47,6 +48,131 @@ def test_has_session(server: Server, session: Session) -> None:
     assert session_name is not None
     assert server.has_session(session_name)
     assert not server.has_session("asdf2314324321")
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="requires ASCII filesystem encoding"
+)
+@pytest.mark.parametrize(
+    "operation",
+    ["reuse", "select", "kill", "display", "move", "prefix", "pattern", "missing"],
+)
+def test_named_operations_work_from_ascii_python(
+    server: Server, session: Session, operation: str
+) -> None:
+    """Use the public wrappers against the exact stored name on a private daemon."""
+    worker = server.new_session("café", window_command="exec cat")
+    window = worker.new_window("départ", window_shell="exec cat")
+    assert server.socket_name is not None
+    assert worker.session_id is not None and window.window_id is not None
+    script = textwrap.dedent(
+        r"""
+        import subprocess
+        import sys
+        import warnings
+        from libtmux import Format, Server, Session, exc
+
+        assert sys.getfilesystemencoding() == "ascii"
+        operation, socket, session_id, window_id, survivor = sys.argv[1:]
+        server = Server(socket_name=socket)
+        worker = Session(server=server, session_id=session_id)
+        if operation == "reuse":
+            name = Format("#{session_name}")
+            first = worker.new_window(
+                name, window_shell="exec cat", select_existing=True
+            )
+            second = worker.new_window(
+                name, window_shell="exec cat", select_existing=True
+            )
+            assert first.window_name == "caf\xe9"
+            assert first.window_id == second.window_id
+            names = [window.window_name for window in worker.windows]
+            assert names.count("caf\xe9") == 1
+        elif operation == "select":
+            assert worker.select_window("d\xe9part").window_id == window_id
+            worker.kill_window("d\xe9part")
+            assert all(window.window_id != window_id for window in worker.windows)
+        elif operation == "kill":
+            assert server.has_session("caf\xe9")
+            server.kill_session("caf\xe9", exact=True)
+            assert not server.has_session("caf\xe9")
+            assert server.has_session(survivor)
+        elif operation in ("prefix", "pattern"):
+            worker.rename_session("caf\xe9-worker")
+            target = "caf\xe9" if operation == "prefix" else "caf\xe9-*"
+            with warnings.catch_warnings(record=True) as captured:
+                warnings.simplefilter("always", FutureWarning)
+                server.kill_session(target)
+            assert len(captured) == 1
+            assert "matches by prefix or pattern" in str(captured[0].message)
+            assert not server.has_session("caf\xe9-worker")
+            assert server.has_session(survivor)
+        elif operation == "missing":
+            target = "absent-caf\xe9"
+            exact = ("=" + target).encode("utf-8")
+            native = subprocess.run(
+                ["tmux", f"-L{socket}", "kill-session", "-t", exact],
+                capture_output=True, check=False, timeout=0.5,
+            )
+            assert native.returncode == 1
+            assert native.stderr.startswith(b"can't find session:")
+            try:
+                server.kill_session(target)
+            except exc.LibTmuxException as error:
+                text = native.stderr.removesuffix(b"\n")
+                expected = text.decode("utf-8", "backslashreplace")
+                assert str(error) == "kill-session: " + expected
+            else:
+                raise AssertionError("expected the native missing-session error")
+            assert server.has_session(survivor)
+        elif operation == "display":
+            pane = worker.active_pane
+            assert pane is not None
+            name = "#{session_name}"
+            displayed = pane.display_message("", format_string=name, get_text=True)
+            assert displayed == ["caf\xe9"]
+            win = worker.active_window
+            displayed = win.display_message("", format_string=name, get_text=True)
+            assert displayed == ["caf\xe9"]
+            display = server.display_message(
+                "", format_string="pr\xe9nom", get_text=True
+            )
+            assert display == ["pr\xe9nom"]
+        elif operation == "move":
+            other = server.sessions.get(session_name=survivor)
+            assert other is not None
+            transferred = other.new_window(
+                target_window="caf\xe9:9", window_shell="exec cat"
+            )
+            assert transferred.session.session_id == session_id
+            donor = other.new_window("move-source", window_shell="exec cat")
+            donor_id = donor.window_id
+            donor.move_window("10", session="caf\xe9")
+            assert worker.windows.get(window_id=donor_id).window_index == "10"
+        """
+    )
+    assert session.session_name is not None
+    outcome = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8=0",
+            "-c",
+            script,
+            operation,
+            server.socket_name,
+            worker.session_id,
+            window.window_id,
+            session.session_name,
+        ],
+        capture_output=True,
+        env={**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
+        check=False,
+        timeout=1,
+    )
+    assert outcome.returncode == 0, outcome.stderr.decode(
+        "utf-8", errors="backslashreplace"
+    )
 
 
 def test_socket_name(server: Server) -> None:
@@ -3021,3 +3147,13 @@ def test_custom_wildcard_server_cmd_rejects_server_timeout_configuration(
     scoped_sess = TmuxSession(server=stock_timed, session_id="$1")
     with pytest.raises(NotImplementedError, match="explicit timeout"):
         scoped_sess.cmd("display-message", "-p", "hi")
+
+
+def test_set_buffer_preserves_utf8_and_trailing_semicolon_under_ascii_locale(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Server.set_buffer keeps UTF-8 and trailing ';' under LC_ALL=C."""
+    monkeypatch.setenv("LC_ALL", "C")
+    session.server.set_buffer("héllo;", buffer_name="buf;")
+    assert session.server.show_buffer(buffer_name="buf;") == "héllo;"
