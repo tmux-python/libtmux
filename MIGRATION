@@ -102,16 +102,11 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
-### Upcoming Default Behavior Changes
-
-| Method | Current Default | Planned Default | Warns Since | Migration |
-|--------|-----------------|-----------------|-------------|-----------|
-| `{Session, Window, Pane}.__exit__()` on looked-up or reused handles | Kills the object (`_(FutureWarning)_` on `__enter__`) | Leaves unowned objects running (`kill_on_exit=None` follows `handle.created`) | 0.72.0 | Pass `kill_on_exit=True` to keep teardown, or `kill_on_exit=False` to preserve now |
-
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
 |--------|-------------|-------------|-------|
+| `{Session, Window, Pane}.__exit__()` on looked-up or reused handles | Kills the object | Leaves unowned objects running (`kill_on_exit=None` follows `handle.created`) | 0.73.0 |
 | `Server.__exit__()` (`with Server()`) | Kills the server | Leaves the server running (`kill_on_exit=False`) | 0.69.0 (2026-11-27) |
 | `Session.new_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
 | `Window.split_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
@@ -123,6 +118,50 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.73.0: Context-manager exit preserves unowned handles (#804, #925)
+
+### `{Session, Window, Pane}.__exit__()` kills only created handles unless `kill_on_exit=True` (#804, #925)
+
+Following the 0.72.0 `FutureWarning` (#959), {class}`~libtmux.Session`,
+{class}`~libtmux.Window`, and {class}`~libtmux.Pane` leave unowned handles
+(`created == False`) running when a `with` block exits and `kill_on_exit` is
+`None`. Newly created handles (`Server.new_session()`, fresh
+`Session.new_window()`, `Window.split()`, `Pane.split()`, `Pane.new_pane()`)
+continue to tear down on exit unless `kill_on_exit=False`.
+
+**Who is affected:** test suites or cleanup scripts that wrapped a looked-up
+handle (`server.sessions.get(...)`, `from_session_id()`, `from_env()`) or a
+reused `Session.new_window(..., select_existing=True)` handle in `with` to
+destroy it on exit. Pass `kill_on_exit=True` or call `.kill()` explicitly.
+
+**Before:**
+
+```python
+# Previously destroyed a looked-up session on exit:
+with server.sessions.get(session_name="disposable") as target:
+    target.new_window(window_name="probe")
+```
+
+**After:**
+
+```python
+>>> target_src = server.new_session(session_name="mig-disposable")
+>>> borrowed = server.sessions.get(session_id=target_src.session_id)
+>>> with borrowed:
+...     _ = borrowed.new_window(window_name="probe")
+>>> target_src in server.sessions
+True
+>>> explicit_teardown = Session.from_session_id(
+...     server=server,
+...     session_id=target_src.session_id,
+...     kill_on_exit=True,
+... )
+>>> with explicit_teardown:
+...     assert explicit_teardown in server.sessions
+>>> target_src in server.sessions
+False
+```
 
 ## libtmux 0.72.0: Context-manager ownership warning on unowned handles (#959)
 

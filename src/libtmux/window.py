@@ -254,16 +254,6 @@ class Window(
         :class:`Window`
             The window instance
         """
-        if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Window currently kills it on "
-                "exit; a future release will leave looked-up and reused "
-                "handles running unless kill_on_exit=True. Pass "
-                "kill_on_exit=True to keep teardown, or kill_on_exit=False "
-                "to preserve the window now.",
-                FutureWarning,
-                stacklevel=2,
-            )
         return self
 
     def __exit__(
@@ -272,7 +262,7 @@ class Window(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the window unless ``kill_on_exit=False``.
+        """Exit the context, killing the window when owned or ``kill_on_exit=True``.
 
         Parameters
         ----------
@@ -283,7 +273,7 @@ class Window(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        should_kill = True if self.kill_on_exit is None else self.kill_on_exit
+        should_kill = self._created if self.kill_on_exit is None else self.kill_on_exit
         if (
             should_kill
             and self.window_id is not None
