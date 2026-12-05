@@ -37,6 +37,7 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_unusable_tmux,
+    _raw_streams,
     _resolve_timeout,
     _validate_timeout,
     get_version,
@@ -45,7 +46,7 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import OptionScope
-from libtmux.formats import Format
+from libtmux.formats import Format, _session_lookup_format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import fetch_objs, get_output_format, parse_output
 from libtmux.pane import Pane
@@ -1158,7 +1159,9 @@ class Server(
         return self.sessions.filter(session_attached__noeq="1")
 
     def has_session(self, target_session: str, exact: bool = True) -> bool:
-        """Return True if session exists.
+        """Check whether tmux resolves a session target.
+
+        Use :meth:`has_session_strict` when a negative answer must confirm absence.
 
         Parameters
         ----------
@@ -1184,6 +1187,71 @@ class Server(
         proc = self.cmd("has-session", target=target_session)
 
         return bool(not proc.returncode)
+
+    def has_session_strict(self, session_name: str) -> bool:
+        """Check whether the responding tmux server has this literal session name.
+
+        A successful reply returns ``True`` for an exact match and ``False``
+        for a missing name, including when the server has no sessions. The
+        comparison uses the name as stored by tmux. For example, ``"$1"``
+        refers to a session named ``"$1"``. The result describes the daemon
+        that answered this call and can change immediately afterward.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.BadSessionName`
+            When the name contains a null byte or cannot be encoded as UTF-8.
+        :exc:`~libtmux.exc.TmuxSessionLookupError`
+            When the client reports a failure or the reply is malformed.
+            A command override that returns only decoded lines also raises.
+            A name near tmux's command size limit can exceed it when quoted.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the command exceeds :attr:`timeout`.
+        :exc:`~libtmux.exc.TmuxCommandNotFound`
+            When the client executable cannot be found or executed.
+        :exc:`~libtmux.exc.SocketPathTooLong`
+            When the socket path cannot fit in a UNIX socket address.
+        OSError
+            When the operating system rejects the client launch for another reason.
+
+        Examples
+        --------
+        >>> _ = server.new_session("worker-live")
+        >>> server.has_session_strict("worker-live")
+        True
+        >>> server.has_session_strict("worker")
+        False
+        """
+        if "\0" in session_name:
+            raise exc.BadSessionName(reason="contains a null byte")
+
+        try:
+            session_name.encode("utf-8", errors="surrogateescape")
+        except UnicodeEncodeError as error:
+            raise exc.BadSessionName(reason="cannot be encoded as UTF-8") from error
+
+        format_arg = _format_text(_session_lookup_format(session_name))
+        proc = self.cmd("display-message", "-p", "-F", format_arg)
+        streams = _raw_streams(proc)
+        if proc.returncode == 0 and streams in ((b"0\n", b""), (b"1\n", b"")):
+            return streams == (b"1\n", b"")
+
+        if proc.stderr:
+            diagnostic = "\n".join(proc.stderr)
+        elif proc.returncode != 0:
+            diagnostic = f"tmux exited with status {proc.returncode}"
+        elif streams is None:
+            diagnostic = "command did not return raw session lookup output"
+        else:
+            diagnostic = "unexpected session lookup reply"
+        message = f"{self!r} ({diagnostic})"
+        raise exc.TmuxSessionLookupError(
+            message,
+            argv=proc.cmd,
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+        )
 
     def kill(self) -> None:
         """Kill tmux server.
