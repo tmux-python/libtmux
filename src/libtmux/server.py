@@ -7,6 +7,7 @@ libtmux.server
 
 from __future__ import annotations
 
+import contextvars
 import inspect
 import logging
 import os
@@ -19,11 +20,10 @@ import warnings
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.env import (
+    DEFAULT_SOCKET_NAME,
     TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
-    inherited_tmux_socket_path,
-    resolve_ambient_socket_path,
     resolve_socket_path,
     socket_path_from_env,
 )
@@ -72,6 +72,10 @@ if t.TYPE_CHECKING:
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+_CHILD_ENV: contextvars.ContextVar[t.Mapping[str, str] | None] = contextvars.ContextVar(
+    "libtmux_child_env", default=None
+)
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -675,27 +679,6 @@ class Server(
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
-        else:
-            inherited = inherited_tmux_socket_path()
-            if inherited is not None:
-                default_socket = resolve_socket_path()
-                normalized = (
-                    inherited.parent.resolve()
-                    if inherited.parent.exists()
-                    else inherited.parent
-                ) / inherited.name
-                if normalized != default_socket:
-                    warnings.warn(
-                        "Server() without socket_name or socket_path "
-                        f"currently follows $TMUX ({inherited}) instead of "
-                        f"the default server ({default_socket}); a future "
-                        "release will target the default server. Use "
-                        "Server.from_env() to connect to $TMUX, or "
-                        "Server(socket_name='default') to target the default "
-                        "server now.",
-                        FutureWarning,
-                        stacklevel=2,
-                    )
 
         if config_file:
             self.config_file = config_file
@@ -980,15 +963,16 @@ class Server(
         Returns
         -------
         list[str]
-            ``["-S<path>"]``, ``["-L<name>"]``, or ``[]`` for a bare server,
-            which leaves tmux to pick the socket itself -- ``$TMUX`` inside a
-            pane, and a path under ``$TMUX_TMPDIR`` outside one.
+            ``["-S<path>"]``, ``["-L<name>"]``, or ``["-Ldefault"]`` when
+            neither ``socket_name`` nor ``socket_path`` is set, bypassing any
+            inherited ``$TMUX`` socket in favour of the ``default`` server
+            under ``$TMUX_TMPDIR``.
 
         Raises
         ------
         :exc:`~libtmux.exc.SocketPathTooLong`
-            When the socket path -- given, or resolved from ``socket_name`` --
-            cannot fit in a UNIX socket address.
+            When the socket path -- given, or resolved from ``socket_name`` or
+            ``default`` -- cannot fit in a UNIX socket address.
 
         Examples
         --------
@@ -999,10 +983,11 @@ class Server(
         >>> TmuxServer(socket_path="/tmp/short/sock")._socket_args()
         ['-S/tmp/short/sock']
 
-        A bare server names no socket, and tmux falls back to its own default:
+        A bare server targets tmux's ``default`` socket explicitly so an
+        inherited ``$TMUX`` cannot redirect it:
 
         >>> TmuxServer()._socket_args()
-        []
+        ['-Ldefault']
 
         A path too long to bind is refused here, before tmux is spawned:
 
@@ -1018,7 +1003,8 @@ class Server(
 
         if self.socket_path:
             check_socket_path_length(self.socket_path)
-        elif self.socket_name:
+            return [f"-S{self.socket_path}"]
+        if self.socket_name:
             # ``-L`` sends tmux to ``$TMUX_TMPDIR`` whatever ``$TMUX`` says, so
             # the name resolves against the directory even inside a pane.
             check_socket_path_length(
@@ -1027,22 +1013,13 @@ class Server(
                 env_var=TMUX_TMPDIR if tmpdir else None,
                 env_value=tmpdir,
             )
-        else:
-            # A bare client prefers the pane's own socket and only computes a
-            # path under ``$TMUX_TMPDIR`` when there is no pane to inherit.
-            inside_pane = bool(os.environ.get(TMUX))
-            check_socket_path_length(
-                resolve_ambient_socket_path(),
-                env_var=TMUX_TMPDIR if tmpdir and not inside_pane else None,
-                env_value=None if inside_pane else tmpdir,
-            )
-
-        args: list[str] = []
-        if self.socket_path:
-            args.append(f"-S{self.socket_path}")
-        if self.socket_name:
-            args.append(f"-L{self.socket_name}")
-        return args
+            return [f"-L{self.socket_name}"]
+        check_socket_path_length(
+            resolve_socket_path(),
+            env_var=TMUX_TMPDIR if tmpdir else None,
+            env_value=tmpdir,
+        )
+        return [f"-L{DEFAULT_SOCKET_NAME}"]
 
     def cmd(
         self,
@@ -1161,6 +1138,7 @@ class Server(
             *cmd_args,
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
+            env=_CHILD_ENV.get(),
         )
 
     @property
@@ -3273,10 +3251,12 @@ class Server(
             ),
         )
 
-        env = os.environ.get("TMUX")
-
-        if env:
-            del os.environ["TMUX"]
+        child_env = (
+            {k: v for k, v in os.environ.items() if k != TMUX}
+            if TMUX in os.environ
+            else None
+        )
+        token = _CHILD_ENV.set(child_env)
 
         try:
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
@@ -3340,8 +3320,7 @@ class Server(
             session_stdout = proc.stdout[0]
 
         finally:
-            if env:
-                os.environ["TMUX"] = env
+            _CHILD_ENV.reset(token)
 
         session_data = parse_output(session_stdout, "list-sessions", tmux_version)
 
@@ -3662,11 +3641,9 @@ class Server(
     def __repr__(self) -> str:
         """Representation of :class:`Server` object.
 
-        A server given neither ``socket_name`` nor ``socket_path`` talks to
-        whichever socket a bare tmux client would: ``$TMUX`` when it runs
-        inside a pane, and the path resolved from ``$TMUX_TMPDIR`` otherwise.
-        That is the path shown, so the repr names the server the object will
-        actually reach.
+        A server given neither ``socket_name`` nor ``socket_path`` targets
+        tmux's ``default`` socket under ``$TMUX_TMPDIR``, ignoring any
+        inherited ``$TMUX``. Use :meth:`Server.from_env` to resolve ``$TMUX``.
 
         Examples
         --------
@@ -3677,7 +3654,7 @@ class Server(
         >>> Server(socket_path="/run/user/1000/tmux-1000/demo")
         Server(socket_path=/run/user/1000/tmux-1000/demo)
 
-        Outside a pane the socket directory is the one ``$TMUX_TMPDIR`` names:
+        ``$TMUX_TMPDIR`` picks the directory for the ``default`` socket:
 
         >>> with monkeypatch.context() as m:
         ...     m.delenv("TMUX", raising=False)
@@ -3685,20 +3662,22 @@ class Server(
         ...     Server()
         Server(socket_path=/usr/tmux-.../default)
 
-        Inside one, ``$TMUX`` names the socket outright and the directory is
-        not consulted:
+        Inside a pane, a bare ``Server()`` still addresses ``default``, while
+        :meth:`Server.from_env` addresses ``$TMUX``:
 
         >>> with monkeypatch.context() as m:
         ...     m.setenv("TMUX", "/tmp/tmux-1000/inherited,8421,0")
         ...     m.setenv("TMUX_TMPDIR", "/usr")
-        ...     Server()
+        ...     print(Server())
+        ...     print(Server.from_env())
+        Server(socket_path=/usr/tmux-.../default)
         Server(socket_path=/tmp/tmux-1000/inherited)
         """
         if self.socket_name is not None:
             return f"{self.__class__.__name__}(socket_name={self.socket_name})"
         if self.socket_path is not None:
             return f"{self.__class__.__name__}(socket_path={self.socket_path})"
-        return f"{self.__class__.__name__}(socket_path={resolve_ambient_socket_path()})"
+        return f"{self.__class__.__name__}(socket_path={resolve_socket_path()})"
 
     #
     # Legacy: Redundant stuff we want to remove
