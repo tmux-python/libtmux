@@ -13,6 +13,14 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Fixes
+
+#### Check key sends before pressing Enter (#948)
+
+{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise
+{exc}`~libtmux.exc.LibTmuxException` when the tmux client exits non-zero with
+empty stderr, and a failed text send stops before sending `Enter`.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
