@@ -71,6 +71,15 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### Read session identity from the creation reply (#951)
+
+{meth}`~libtmux.Server.new_session` returns the tmux session ID and working
+directory from the creation reply when the path contains a line feed or an
+`after-new-session` hook prints. A non-zero client exit raises
+{exc}`~libtmux.exc.LibTmuxException` without repeating creation.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
