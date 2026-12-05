@@ -12,8 +12,9 @@ Review the complete change against `<base>`, including untracked files. Report a
 | --- | --- | --- | --- |
 | Domain hierarchy | `server.py`, `session.py`, `window.py`, `pane.py`, `client.py`, `options.py`, `hooks.py`, `neo.py` | Object identity, target formatting, tmux option/hook/pane operations, lenient list accessors (`Server.sessions`), and refresh invariants | CLI presentation (`tmuxp` config schemas) or MCP tool schemas (`libtmux-mcp`) |
 | Query and format schema | `formats.py`, `_internal/query_list.py`, `_internal/dataclasses.py` | Format-string constants, `QueryList` filtering, and lookup predicates (`filter`, `get`) | Subprocess spawning or tmux daemon lifecycle |
-| Transport and wire | `common.py`, `_internal/env.py`, `_internal/control_mode.py` | `cmd()` execution, environment scrubbing, tmux version parsing, and `-C` control-mode client lifecycle | Hardcoded caller workflows or silent `sleep()` retries |
-| Test fixtures and helpers | `pytest_plugin.py`, `test/*` | Isolated `tmux -L <socket> -f /dev/null` server, session, window, and pane lifecycles | Leaking sockets or mutating the user's live tmux server |
+| Transport and wire | `engine.py`, `common.py`, `_internal/connection.py`, `_internal/invocation.py`, `_internal/daemon_guard.py`, `_internal/protocols.py`, `_internal/constants.py`, `_internal/instrumentation.py`, `_internal/env.py`, `_internal/control_mode.py` | Raw-byte `TmuxRequest`/`TmuxResult` execution (`SubprocessEngine`, `ExecEngine`, `ControlModeEngine`), `imsg` argv and `AF_UNIX` socket-path wire validation, `DaemonGuard` `(pid, start_time)` fences, `cmd()` text projection, environment scrubbing, and `-C` control-mode client lifecycle | Domain object refresh, hardcoded caller workflows, or silent `sleep()` retries |
+| Capabilities and version gates | `capabilities.py`, `_internal/support/capabilities.py`, `capabilities.json` | Connected-daemon `#{version}`, `pid`, and `start_time` probing (`Server.capabilities()`), feature and workaround release intervals, and the generated `capabilities.json` manifest | Ad-hoc `tmux -V` comparisons in domain callers or subprocess spawning outside `TmuxEngine` |
+| Test fixtures and helpers | `pytest_plugin.py`, `test/*` | Isolated `tmux -L <socket> -f /dev/null` server, session, window, and pane lifecycles, plus `FakeEngine` and `RecordingEngine` (`test/fake_engine.py`) | Leaking sockets or mutating the user's live tmux server |
 
 ### Changing the map
 
@@ -21,8 +22,8 @@ Do not `BLOCK` against `<base>:REVIEW.md`'s prior owner row when a pull request 
 
 ### Adapters and format leaks
 
-- **Adapter versus duplicated rule**: Boundary modules (`pytest_plugin.py`, `neo.py`, downstream CLI or MCP adapters) translate fixtures, dataclasses, and presentation. Block when an outer caller re-implements tmux target resolution, version parsing, or option coercion that `Server`, `Session`, `Window`, `Pane`, or `options.py` already owns, or imports cross-package `_internal` symbols.
-- **Zero-import format leaks**: Check dependency direction even when imports stay clean. Block core modules (`server.py`, `session.py`, `window.py`, `pane.py`, `common.py`) that parse test-framework or snapshot container formats (`.ambr`), branch on `PYTEST_CURRENT_TEST`, or store test-only fields on domain objects.
+- **Adapter versus duplicated rule**: Boundary modules (`pytest_plugin.py`, `neo.py`, downstream CLI or MCP adapters) translate fixtures, dataclasses, and presentation. Block when an outer caller re-implements tmux target resolution, `imsg`/socket-path wire validation, version/capability probing, or option coercion that `Server`, `Session`, `Window`, `Pane`, `engine.py`, `capabilities.py`, or `options.py` already owns, or imports cross-package `_internal` symbols.
+- **Zero-import format leaks**: Check dependency direction even when imports stay clean. Block core modules (`server.py`, `session.py`, `window.py`, `pane.py`, `common.py`, `engine.py`, `capabilities.py`) that parse test-framework or snapshot container formats (`.ambr`), import `libtmux.test`, branch on `PYTEST_CURRENT_TEST`, or store test-only fields on domain objects.
 
 ### Rejected here
 
@@ -35,7 +36,7 @@ Do not `BLOCK` against `<base>:REVIEW.md`'s prior owner row when a pull request 
 ## 2. Regression baseline and decision
 
 1. For bug fixes and behavioral changes, reproduce the failure on `<base>` (or on `<pre_fix_head>` when fixing a defect introduced earlier in the same open pull request) against an isolated `tmux -L` test server, and record the `tmux -V` version tested.
-2. Verify the production-only revert check fails the new test inside the real owner call (for behavioral changes), then run `uv run ruff check . .github/scripts`, `uv run ruff format . .github/scripts --check`, `uv run ty check`, `uv run pytest`, and the shared `libtmux/.github/actions/check-workarounds` action, which CI runs.
+2. Verify the production-only revert check fails the new test inside the real owner call (for behavioral changes), then run `uv run ruff check .`, `uv run ruff format . --check`, `uv run ty check`, `uv run pytest`, and the shared `libtmux/.github/actions/check-workarounds` action, which CI runs.
 3. Emit `BLOCK` or `NO FINDINGS` (plus optional non-blocking `NOTE` items). Before emitting `BLOCK` on placement, state the strongest boundary-adapter or ownership-transfer counter-case and why it fails, and name a concrete test, command, or code observation that would prove the finding wrong.
 
 ## 3. Verdict
