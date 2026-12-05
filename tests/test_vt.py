@@ -591,13 +591,12 @@ def test_vt_interactive_picker_lifecycle(
     """Interactive TUI lifecycle: attach, navigate, paste, resize, and exit."""
     from libvt.input import Key, Paste
     from libvt.modes import DecMode
-    from libvt.testing import serialize_vt_snapshot, vt_screen
+    from libvt.testing import vt_screen
 
     scrubs = [
         (r"(?<=Filter:) +PID=\d+", "        PID=<PID>"),
         (r"(?<=Filter: work) +PID=\d+", "         PID=<PID>"),
     ]
-    filtered_scrubs = [(r"(?<=Filter: work) +PID=\d+", "   PID=<PID>")]
     win = session.new_window(
         window_name="vt-picker",
         window_shell=(
@@ -608,6 +607,7 @@ def test_vt_interactive_picker_lifecycle(
     assert pane is not None
     retry_until(lambda: "BOOT_GATE" in "\n".join(pane.capture_pane()))
     win.resize(height=6, width=28)
+    capture_reports_paste = has_gte_version("3.7", tmux_bin=session.server.tmux_bin)
 
     async def _exercise() -> None:
         async with vt_observer(history_lines=0) as observer:
@@ -646,27 +646,32 @@ def test_vt_interactive_picker_lifecycle(
             )
             assert filtered_frame[2, 2].style.reverse is True
             assert DecMode.BRACKETED_PASTE in filtered_frame.modes
-            observed_serialized = serialize_vt_snapshot(
-                filtered_frame,
-                scrubbers=filtered_scrubs,
+            captured = pane.capture_vt(history_lines=0)
+            paste_flag = captured.metadata.get("bracketed_paste_flag")
+            assert (paste_flag == "1") is capture_reports_paste
+            assert ("bracketed_paste_flag" in captured.fidelity.unavailable) is (
+                not capture_reports_paste
             )
-            captured_serialized = serialize_vt_snapshot(
-                pane.capture_vt(history_lines=0).frame,
-                scrubbers=filtered_scrubs,
+            assert (
+                DecMode.BRACKETED_PASTE in captured.frame.modes
+            ) is capture_reports_paste
+
+            captured_frame = captured.frame
+            assert (captured_frame.rows, captured_frame.cols) == (
+                filtered_frame.rows,
+                filtered_frame.cols,
             )
-            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
-                assert observed_serialized == captured_serialized
-            else:
-                # tmux < 3.7 lacks #{bracket_paste_flag}; live observation retains
-                # ?2004h while capture_vt matches geometry, cursor, cells, and styles.
-                assert (
-                    observed_serialized.replace(
-                        "modes=[BRACKETED_PASTE]",
-                        "modes=[]",
-                        1,
-                    )
-                    == captured_serialized
-                )
+            assert captured_frame.buffer_kind == filtered_frame.buffer_kind
+            assert captured_frame.cursor is not None
+            assert filtered_frame.cursor is not None
+            assert captured_frame.cursor.row == filtered_frame.cursor.row
+            assert captured_frame.cursor.col == filtered_frame.cursor.col
+            assert captured_frame.cursor.visible == filtered_frame.cursor.visible
+            expected_modes = filtered_frame.modes
+            if not capture_reports_paste:
+                expected_modes = expected_modes - {DecMode.BRACKETED_PASTE}
+            assert captured_frame.modes == expected_modes
+            assert tuple(captured_frame[:]) == tuple(filtered_frame[:])
 
             win.resize(height=6, width=34)
             resized_frame = await handle.wait_until(
@@ -681,7 +686,7 @@ def test_vt_interactive_picker_lifecycle(
                 resized_frame.cursor.visible,
             ) == (5, 33, False)
             assert resized_frame[2, 2].style.reverse is True
-            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+            if capture_reports_paste:
                 assert DecMode.BRACKETED_PASTE in resized_frame.modes
             else:
                 # Native resize recapture on tmux < 3.7 omits #{bracket_paste_flag}.
@@ -703,5 +708,13 @@ def test_vt_interactive_picker_lifecycle(
             assert finish_frame.cursor.visible is True
             assert DecMode.BRACKETED_PASTE not in finish_frame.modes
             assert "selected=worker" in finish_frame.text
+            restored = pane.capture_vt(history_lines=0)
+            assert ("bracketed_paste_flag" in restored.fidelity.unavailable) is (
+                not capture_reports_paste
+            )
+            assert (restored.metadata.get("bracketed_paste_flag") == "0") is (
+                capture_reports_paste
+            )
+            assert DecMode.BRACKETED_PASTE not in restored.frame.modes
 
     asyncio.run(_exercise())
