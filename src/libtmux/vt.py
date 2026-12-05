@@ -13,11 +13,11 @@ minor releases.
 from __future__ import annotations
 
 import asyncio
-import collections
 import collections.abc
 import contextlib
 import importlib
 import logging
+import os
 import shutil
 import sys
 import time
@@ -513,19 +513,10 @@ def _silence_orphan_future(fut: asyncio.Future[_FutureT]) -> None:
 
 
 @dataclass(slots=True)
-class _HandshakeOp:
-    pane_id: str
-    is_resync: bool
-    future: asyncio.Future[TmuxCaptureResult] | None
-
-
-@dataclass(slots=True)
 class _CommandOp:
+    marker: bytes
     command_line: str
     future: asyncio.Future[TmuxCommandBlock] | None
-
-
-_ControlOp: t.TypeAlias = _HandshakeOp | _CommandOp
 
 
 class VtSessionObserver:
@@ -579,8 +570,9 @@ class VtSessionObserver:
         self._parser: TmuxControlParser | None = None
         self._handles: dict[str, VtPaneHandle] = {}
         self._attach_future: asyncio.Future[None] | None = None
-        self._active_op: _ControlOp | None = None
-        self._op_queue: collections.deque[_ControlOp] = collections.deque()
+        self._active_command: _CommandOp | None = None
+        self._pending_commands: dict[bytes, _CommandOp] = {}
+        self._pane_futures: dict[str, list[asyncio.Future[TmuxCaptureResult]]] = {}
         self._close_error: exc.LibTmuxException | None = None
         self._attached: bool = False
         self._closed: bool = False
@@ -669,19 +661,52 @@ class VtSessionObserver:
         self._closed = True
         if self._attach_future is not None and not self._attach_future.done():
             self._attach_future.set_exception(self._close_error)
-        pending: list[_ControlOp] = []
-        if self._active_op is not None:
-            pending.append(self._active_op)
-            self._active_op = None
-        while self._op_queue:
-            pending.append(self._op_queue.popleft())
-        for op in pending:
-            if isinstance(op, _HandshakeOp) and not op.is_resync:
-                h = self._handles.get(op.pane_id)
-                if h is not None and h.sync.terminal is None:
-                    self._handles.pop(op.pane_id, None)
+        if self._active_command is not None:
+            if (
+                self._active_command.future is not None
+                and not self._active_command.future.done()
+            ):
+                self._active_command.future.set_exception(self._close_error)
+            self._active_command = None
+        pending_cmds = list(self._pending_commands.values())
+        self._pending_commands.clear()
+        for op in pending_cmds:
             if op.future is not None and not op.future.done():
                 op.future.set_exception(self._close_error)
+        pane_futs = list(self._pane_futures.items())
+        self._pane_futures.clear()
+        for pane_id, futures in pane_futs:
+            handle = self._handles.get(pane_id)
+            if handle is not None and handle.sync.terminal is None:
+                self._handles.pop(pane_id, None)
+            for fut in futures:
+                if not fut.done():
+                    fut.set_exception(self._close_error)
+
+    def _resolve_pane_futures(self, pane_id: str, result: TmuxCaptureResult) -> None:
+        futures = self._pane_futures.pop(pane_id, ())
+        for fut in futures:
+            if not fut.done():
+                fut.set_result(result)
+
+    def _fail_pane_futures(self, pane_id: str, error: exc.LibTmuxException) -> None:
+        futures = self._pane_futures.pop(pane_id, ())
+        for fut in futures:
+            if not fut.done():
+                fut.set_exception(error)
+
+    def _discard_pane_future(
+        self,
+        pane_id: str,
+        fut: asyncio.Future[TmuxCaptureResult],
+    ) -> None:
+        futures = self._pane_futures.get(pane_id)
+        if futures is None:
+            return
+        with contextlib.suppress(ValueError):
+            futures.remove(fut)
+        if not futures:
+            self._pane_futures.pop(pane_id, None)
 
     async def aclose(self) -> None:
         """Shut down the ``tmux -C`` subprocess and wake any waiting callers."""
@@ -751,52 +776,22 @@ class VtSessionObserver:
             self._fail_pending_ops(err)
             raise err from error
 
-    async def _kick_next_op(self) -> None:
-        from libvt.contrib.tmux.control import TmuxAttachPhase
-
-        while (
-            self._attached
-            and not self._closed
-            and self._active_op is None
-            and self._op_queue
-        ):
-            op = self._op_queue.popleft()
-            if isinstance(op, _CommandOp):
-                self._active_op = op
-                try:
-                    await self._write_line(op.command_line)
-                except exc.LibTmuxException as error:
-                    self._active_op = None
-                    if op.future is not None and not op.future.done():
-                        op.future.set_exception(error)
-                    continue
-                return
-
-            handle = self._handles.get(op.pane_id)
-            if handle is None:
-                if op.future is not None and not op.future.done():
-                    op.future.set_exception(
-                        exc.LibTmuxException(f"Pane {op.pane_id} is no longer watched")
-                    )
-                continue
-            if not op.is_resync and handle.sync.phase == TmuxAttachPhase.LIVE:
-                if op.future is not None and not op.future.done():
-                    op.future.set_result(handle.capture_result)
-                continue
-            self._active_op = op
-            cmd_line = (
-                handle.sync.resync() if op.is_resync else handle.sync.begin_attach()
-            )
-            try:
-                await self._write_line(cmd_line)
-            except exc.LibTmuxException as error:
-                self._active_op = None
-                if not op.is_resync and handle.sync.terminal is None:
-                    self._handles.pop(op.pane_id, None)
-                if op.future is not None and not op.future.done():
-                    op.future.set_exception(error)
-                continue
-            return
+    async def _send_command(
+        self,
+        command_line: str,
+        *,
+        future: asyncio.Future[TmuxCommandBlock] | None,
+    ) -> None:
+        self._raise_if_closed()
+        marker_str = f"__LIBTMUX_CMD_{os.urandom(16).hex()}__"
+        marker = marker_str.encode("ascii")
+        op = _CommandOp(marker=marker, command_line=command_line, future=future)
+        self._pending_commands[marker] = op
+        try:
+            await self._write_line(f"display-message -p {marker_str}\n{command_line}")
+        except exc.LibTmuxException:
+            self._pending_commands.pop(marker, None)
+            raise
 
     async def _execute_command(
         self,
@@ -810,53 +805,9 @@ class VtSessionObserver:
         loop = asyncio.get_running_loop()
         fut = asyncio.Future[TmuxCommandBlock](loop=loop)
         fut.add_done_callback(_silence_orphan_future)
-        self._op_queue.append(_CommandOp(command_line=command_line, future=fut))
-        await self._kick_next_op()
+        await self._send_command(command_line, future=fut)
         async with asyncio.timeout(timeout):
             return await asyncio.shield(fut)
-
-    async def _enqueue_handshake(
-        self,
-        pane_id: str,
-        *,
-        is_resync: bool,
-        background: bool = False,
-    ) -> asyncio.Future[TmuxCaptureResult] | None:
-        from libvt.contrib.tmux.capture import TmuxCaptureResult
-
-        loop = asyncio.get_running_loop()
-        if (
-            isinstance(self._active_op, _HandshakeOp)
-            and self._active_op.pane_id == pane_id
-            and self._active_op.is_resync == is_resync
-        ):
-            if not background and self._active_op.future is None:
-                fut = asyncio.Future[TmuxCaptureResult](loop=loop)
-                fut.add_done_callback(_silence_orphan_future)
-                self._active_op.future = fut
-            return self._active_op.future
-
-        for queued in self._op_queue:
-            if (
-                isinstance(queued, _HandshakeOp)
-                and queued.pane_id == pane_id
-                and queued.is_resync == is_resync
-            ):
-                if not background and queued.future is None:
-                    fut = asyncio.Future[TmuxCaptureResult](loop=loop)
-                    fut.add_done_callback(_silence_orphan_future)
-                    queued.future = fut
-                return queued.future
-
-        fut_opt: asyncio.Future[TmuxCaptureResult] | None = None
-        if not background:
-            fut_opt = asyncio.Future[TmuxCaptureResult](loop=loop)
-            fut_opt.add_done_callback(_silence_orphan_future)
-        self._op_queue.append(
-            _HandshakeOp(pane_id=pane_id, is_resync=is_resync, future=fut_opt)
-        )
-        await self._kick_next_op()
-        return fut_opt
 
     async def watch_pane(
         self,
@@ -887,6 +838,7 @@ class VtSessionObserver:
         :class:`VtPaneHandle`
             Live-synchronized handle whose ``terminal`` updates automatically.
         """
+        from libvt.contrib.tmux.capture import TmuxCaptureResult
         from libvt.contrib.tmux.control import TmuxAttachPhase, TmuxPaneSync
 
         self._raise_if_closed()
@@ -899,6 +851,7 @@ class VtSessionObserver:
         if handle is not None and handle.sync.phase == TmuxAttachPhase.LIVE:
             return handle
 
+        start_batch = False
         if handle is None:
             eff_hist = self.history_lines if history_lines is None else history_lines
             eff_sb = self.scrollback if scrollback is None else scrollback
@@ -913,11 +866,40 @@ class VtSessionObserver:
             )
             handle = VtPaneHandle(self, pane_id, sync)
             self._handles[pane_id] = handle
+            start_batch = True
+        elif handle.sync.phase not in (
+            TmuxAttachPhase.PAUSING,
+            TmuxAttachPhase.CAPTURING,
+            TmuxAttachPhase.CHECKING_SCOPE,
+        ):
+            start_batch = True
 
-        fut = await self._enqueue_handshake(pane_id, is_resync=False)
-        assert fut is not None
-        async with asyncio.timeout(timeout):
-            await asyncio.shield(fut)
+        loop = asyncio.get_running_loop()
+        fut = asyncio.Future[TmuxCaptureResult](loop=loop)
+        fut.add_done_callback(_silence_orphan_future)
+        self._pane_futures.setdefault(pane_id, []).append(fut)
+        if start_batch:
+            try:
+                cmd = handle.sync.begin_attach()
+            except Exception as error:
+                self._discard_pane_future(pane_id, fut)
+                if handle.sync.terminal is None:
+                    self._handles.pop(pane_id, None)
+                msg = str(error)
+                raise exc.LibTmuxException(msg) from error
+            try:
+                await self._write_line(cmd)
+            except BaseException:
+                self._discard_pane_future(pane_id, fut)
+                if handle.sync.terminal is None:
+                    self._handles.pop(pane_id, None)
+                raise
+        try:
+            async with asyncio.timeout(timeout):
+                await asyncio.shield(fut)
+        finally:
+            if not fut.done():
+                self._discard_pane_future(pane_id, fut)
         return handle
 
     async def _resync_pane(
@@ -926,21 +908,39 @@ class VtSessionObserver:
         *,
         timeout: float = 5.0,
     ) -> TmuxCaptureResult:
+        from libvt.contrib.tmux.capture import TmuxCaptureResult
+
         self._raise_if_closed()
         handle = self._handles.get(pane_id)
         if handle is None:
             msg = f"Pane {pane_id} is not watched by this observer"
             raise KeyError(msg)
-        fut = await self._enqueue_handshake(pane_id, is_resync=True)
-        assert fut is not None
-        async with asyncio.timeout(timeout):
-            return await asyncio.shield(fut)
+        loop = asyncio.get_running_loop()
+        fut = asyncio.Future[TmuxCaptureResult](loop=loop)
+        fut.add_done_callback(_silence_orphan_future)
+        self._pane_futures.setdefault(pane_id, []).append(fut)
+        try:
+            cmd = handle.sync.resync()
+        except Exception as error:
+            self._discard_pane_future(pane_id, fut)
+            msg = str(error)
+            raise exc.LibTmuxException(msg) from error
+        try:
+            await self._write_line(cmd)
+        except BaseException:
+            self._discard_pane_future(pane_id, fut)
+            raise
+        try:
+            async with asyncio.timeout(timeout):
+                return await asyncio.shield(fut)
+        finally:
+            if not fut.done():
+                self._discard_pane_future(pane_id, fut)
 
     async def _dispatch_event(self, event: TmuxControlEvent) -> None:
         from libvt.contrib.tmux.control import (
             TmuxAttachPhase,
             TmuxCommandBlock,
-            TmuxContinue,
             TmuxExit,
             TmuxExtendedOutput,
             TmuxOutput,
@@ -953,16 +953,6 @@ class VtSessionObserver:
             self._fail_pending_ops(exc.LibTmuxException(reason))
             return
 
-        if isinstance(event, TmuxContinue):
-            handle = self._handles.get(event.pane_id)
-            if handle is not None and handle.sync.phase == TmuxAttachPhase.PAUSED:
-                await self._enqueue_handshake(
-                    event.pane_id,
-                    is_resync=True,
-                    background=True,
-                )
-            return
-
         if isinstance(event, TmuxCommandBlock):
             if not self._attached:
                 self._attached = True
@@ -973,89 +963,79 @@ class VtSessionObserver:
                     return
                 if self._attach_future is not None and not self._attach_future.done():
                     self._attach_future.set_result(None)
-                await self._kick_next_op()
                 return
 
             if event.flags != 1:
                 return
 
-            active_op = self._active_op
-            if active_op is None:
-                return
-
-            if isinstance(active_op, _CommandOp):
-                self._active_op = None
+            if self._active_command is not None:
+                cmd_op = self._active_command
+                self._active_command = None
                 if event.is_error:
                     msg = (
                         b"\n".join(event.lines).decode("utf-8", errors="replace")
                         or "tmux -C command failed"
                     )
-                    if active_op.future is not None and not active_op.future.done():
-                        active_op.future.set_exception(exc.LibTmuxException(msg))
-                elif active_op.future is not None and not active_op.future.done():
-                    active_op.future.set_result(event)
-                await self._kick_next_op()
+                    if cmd_op.future is not None and not cmd_op.future.done():
+                        cmd_op.future.set_exception(exc.LibTmuxException(msg))
+                elif cmd_op.future is not None and not cmd_op.future.done():
+                    cmd_op.future.set_result(event)
                 return
 
-            active_handle = self._handles.get(active_op.pane_id)
-            if active_handle is None:
-                self._active_op = None
-                if active_op.future is not None and not active_op.future.done():
-                    active_op.future.set_exception(
-                        exc.LibTmuxException(
-                            f"Pane {active_op.pane_id} is no longer watched"
-                        )
-                    )
-                await self._kick_next_op()
+            if (
+                not event.is_error
+                and not event.truncated
+                and len(event.lines) == 1
+                and event.lines[0] in self._pending_commands
+            ):
+                self._active_command = self._pending_commands.pop(event.lines[0])
                 return
-
-            needs_continue = active_handle.sync.phase in (
-                TmuxAttachPhase.PAUSING,
-                TmuxAttachPhase.CAPTURING,
-            )
-            try:
-                follow_up = active_handle.sync.handle_event(event)
-            except Exception as error:
-                err = exc.LibTmuxException(str(error))
-                if not event.is_error:
-                    # Non-%error ProtocolError (such as a truncated capture block)
-                    # leaves trailing batch replies in flight; close the pipe so
-                    # subsequent operations cannot consume misaligned blocks.
-                    self._fail_pending_ops(err)
-                    if self._proc is not None and self._proc.stdin is not None:
-                        self._proc.stdin.close()
-                    return
-                self._active_op = None
-                if not active_op.is_resync and active_handle.sync.terminal is None:
-                    self._handles.pop(active_op.pane_id, None)
-                if needs_continue:
-                    resume_cmd = f"refresh-client -A '{active_op.pane_id}:continue'"
-                    self._op_queue.appendleft(
-                        _CommandOp(command_line=resume_cmd, future=None)
-                    )
-                if active_op.future is not None and not active_op.future.done():
-                    active_op.future.set_exception(err)
-                await self._kick_next_op()
-                return
-
-            if follow_up is not None:
-                await self._write_line(follow_up)
-            if active_handle.sync.phase == TmuxAttachPhase.LIVE:
-                self._active_op = None
-                if active_op.future is not None and not active_op.future.done():
-                    active_op.future.set_result(active_handle.capture_result)
-                await self._kick_next_op()
-            return
 
         if isinstance(event, (TmuxOutput, TmuxExtendedOutput)):
             out_handle = self._handles.get(event.pane_id)
             if out_handle is not None:
                 out_handle.recorder.record(event.data)
 
-        for handle in list(self._handles.values()):
-            follow_up = handle.sync.handle_event(event)
+        follow_ups: list[str] = []
+        resume_panes: list[str] = []
+        for pane_id, handle in list(self._handles.items()):
+            prev_phase = handle.sync.phase
+            try:
+                follow_up = handle.sync.handle_event(event)
+            except Exception as error:
+                err = exc.LibTmuxException(str(error))
+                if handle.sync.terminal is None:
+                    self._handles.pop(pane_id, None)
+                self._fail_pane_futures(pane_id, err)
+                if prev_phase == TmuxAttachPhase.CAPTURING:
+                    resume_panes.append(pane_id)
+                continue
+
             if follow_up is not None:
-                await self._write_line(follow_up)
+                follow_ups.append(follow_up)
+
+            phase = handle.sync.phase
+            if phase == TmuxAttachPhase.LIVE and pane_id in self._pane_futures:
+                self._resolve_pane_futures(pane_id, handle.capture_result)
+            elif phase == TmuxAttachPhase.OUT_OF_SCOPE:
+                if handle.sync.terminal is None:
+                    self._handles.pop(pane_id, None)
+                if pane_id in self._pane_futures:
+                    self._fail_pane_futures(
+                        pane_id,
+                        exc.LibTmuxException(
+                            f"Pane {pane_id} is outside observer session "
+                            f"{self.session.session_id}"
+                        ),
+                    )
+
+        for cmd in follow_ups:
+            await self._write_line(cmd)
+        for pane_id in resume_panes:
+            await self._send_command(
+                f"refresh-client -A '{pane_id}:continue'",
+                future=None,
+            )
 
     async def _drain_stderr(self) -> None:
         proc = self._proc
