@@ -12,7 +12,8 @@
       "since": "3.7",
       "handling": "refuse",
       "apis": [
-        "libtmux.engine.ControlModeEngine"
+        "libtmux.engine.ControlModeEngine",
+        "libtmux.engine.ControlClient"
       ],
       "commands": [
         {

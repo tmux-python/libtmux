@@ -19,4 +19,5 @@ See {ref}`engines` for the guide and runnable patterns.
 ```{eval-rst}
 .. automodule:: libtmux.engine
    :members:
+   :imported-members:
 ```

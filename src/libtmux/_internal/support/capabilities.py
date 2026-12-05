@@ -256,7 +256,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         since="3.7",
         handling="refuse",
         error="libtmux.exc.VersionTooLow",
-        apis=("libtmux.engine.ControlModeEngine",),
+        apis=("libtmux.engine.ControlModeEngine", "libtmux.engine.ControlClient"),
         commands=(Command("attach-session", ("-C",)),),
     ),
     Capability(

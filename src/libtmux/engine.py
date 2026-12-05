@@ -17,12 +17,19 @@ from dataclasses import dataclass, field
 from libtmux import exc
 from libtmux._internal.connection import ServerConnection, check_socket_args
 from libtmux._internal.control_mode import (
+    Continue,
+    ControlEvent,
     ControlFrame,
     ControlModeParser,
     ControlNotification,
+    ControlStreamNotification,
+    Exit,
+    LayoutChange,
     PaneOutput,
+    Pause,
     SubscriptionChanged,
     render_control_command,
+    unescape_control_output,
 )
 from libtmux._internal.daemon_guard import (
     DaemonGuard,
@@ -51,13 +58,25 @@ if t.TYPE_CHECKING:
 
 __all__ = (
     "AsyncTmuxEngine",
+    "Continue",
+    "ControlClient",
+    "ControlEvent",
+    "ControlFrame",
     "ControlModeEngine",
+    "ControlModeParser",
+    "ControlNotification",
     "DaemonGuard",
     "ExecEngine",
+    "Exit",
+    "LayoutChange",
+    "PaneOutput",
+    "Pause",
     "SubprocessEngine",
+    "SubscriptionChanged",
     "TmuxEngine",
     "TmuxRequest",
     "TmuxResult",
+    "unescape_control_output",
 )
 
 _CONTROL_MODE_SUBCOMMANDS: t.Final[frozenset[str]] = frozenset(
@@ -870,9 +889,9 @@ class ControlModeEngine:
         self.unsolicited_frames: collections.deque[ControlFrame] = collections.deque(
             maxlen=1024
         )
-        self.notifications: collections.deque[
-            SubscriptionChanged | PaneOutput | ControlNotification
-        ] = collections.deque(maxlen=1024)
+        self.notifications: collections.deque[ControlStreamNotification] = (
+            collections.deque(maxlen=1024)
+        )
 
     @property
     def endpoint(self) -> None:
@@ -1250,4 +1269,452 @@ class ControlModeEngine:
         exc_tb: types.TracebackType | None,
     ) -> None:
         """Close the persistent control client on context exit."""
+        self.close()
+
+
+class ControlClient:
+    r"""Stateful ``tmux -u -C`` session client for subscriptions and live events.
+
+    Spawns ``tmux -u -C attach-session`` on ``tmux >= 3.7``, drains the initial
+    unsolicited attach guard (``flags == 0``), matches only solicited
+    (``flags == 1``) ``%begin`` / ``%end`` / ``%error`` frames to
+    :meth:`run_command` callers so asynchronous ``after-*`` hooks never corrupt
+    command replies, and streams ``%subscription-changed``, ``%output``,
+    ``%layout-change``, ``%pause``, ``%continue``, and ``%exit`` notifications.
+
+    Parameters
+    ----------
+    server : ServerConnectionTarget
+        Target :class:`~libtmux.Server`.
+    session : str or object, optional
+        Session ID (e.g. ``"$0"``) or :class:`~libtmux.Session` to attach;
+        defaults to the first live session on *server*.
+    default_timeout : float
+        Default timeout in seconds for control commands and waits.
+    max_events : int
+        Maximum queued notifications retained between :meth:`poll_events`
+        drains (default ``4096``); older notifications drop when full.
+
+    Examples
+    --------
+    >>> from libtmux.engine import ControlClient
+    >>> if server.capabilities().supports("control-mode"):
+    ...     with ControlClient(server, session) as ctl:
+    ...         frame = ctl.run_command("display-message", "-p", "#{session_name}")
+    ...         ok = frame.ok and len(frame.lines) == 1
+    ... else:
+    ...     ok = True
+    >>> ok
+    True
+    """
+
+    def __init__(
+        self,
+        server: ServerConnectionTarget,
+        session: object | None = None,
+        *,
+        default_timeout: float = 10.0,
+        max_events: int = 4096,
+    ) -> None:
+        validated_default = validate_timeout(default_timeout)
+        if validated_default is None:
+            msg = "default_timeout must be a positive finite number of seconds"
+            raise ValueError(msg)
+        if (
+            isinstance(max_events, bool)
+            or not isinstance(max_events, int)
+            or max_events <= 0
+        ):
+            msg = "max_events must be a positive integer"
+            raise ValueError(msg)
+        engine: object = getattr(server, "engine", None)
+        connection: object = None
+        if isinstance(engine, TmuxEngine) and engine.endpoint is None:
+            connection = getattr(engine, "connection", None)
+        if not isinstance(connection, ServerConnection):
+            connection = ServerConnection.from_server(server)
+        self._conn = connection
+        self._probe_engine = SubprocessEngine(self._conn)
+        if session is None:
+            self._session_target: str | None = None
+        elif isinstance(session, str):
+            self._session_target = session
+        else:
+            sid = getattr(session, "session_id", None)
+            if not isinstance(sid, str) or not sid:
+                msg = "session must be a session_id string, Session, or None"
+                raise TypeError(msg)
+            self._session_target = sid
+        self._default_timeout: float = validated_default
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._selector: selectors.BaseSelector | None = None
+        self._parser = ControlModeParser()
+        self.unsolicited_frames: collections.deque[ControlFrame] = collections.deque(
+            maxlen=1024
+        )
+        self._replies: list[ControlFrame] = []
+        self._events: collections.deque[ControlStreamNotification] = collections.deque(
+            maxlen=max_events
+        )
+
+    @property
+    def connection(self) -> ServerConnection:
+        """Underlying :class:`~libtmux._internal.connection.ServerConnection`."""
+        return self._conn
+
+    def open(self, *, timeout: float | None = None) -> Self:
+        """Spawn and synchronize the ``tmux -u -C`` client if not already open."""
+        effective = (
+            self._default_timeout
+            if timeout is None
+            else (validate_timeout(timeout) or self._default_timeout)
+        )
+        with self._lock:
+            self._ensure_open_locked(effective)
+        return self
+
+    def _ensure_open_locked(self, timeout: float) -> subprocess.Popen[bytes]:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        self._close_locked()
+
+        from libtmux._internal.support.capabilities import (
+            capability_since,
+            probe_daemon_identity,
+            supports_interval,
+        )
+
+        min_ver = capability_since("control-mode")
+        identity = probe_daemon_identity(self._probe_engine)
+        version = (
+            identity.version if identity is not None else self._conn.tmux_version()
+        )
+        if version is not None and not supports_interval(version, since=min_ver):
+            msg = (
+                f"ControlClient requires connected tmux {min_ver} or newer "
+                f"(observed {version})"
+            )
+            raise exc.VersionTooLow(msg)
+
+        client_env = dict(os.environ)
+        check_socket_args(self._conn.args, env=client_env)
+
+        target_session = self._session_target
+        if target_session is None:
+            probe = self._probe_engine.execute(
+                TmuxRequest(
+                    commands=(("list-sessions", "-F", "#{session_id}"),),
+                    client_args=("-u",),
+                    env=client_env,
+                    inherit_env=False,
+                )
+            )
+            if probe.returncode != 0 or not probe.stdout.strip():
+                msg = (
+                    probe.stderr.decode("utf-8", errors="replace").strip()
+                    or "no live session to attach control client"
+                )
+                raise exc.TmuxTransportError(msg)
+            target_session = (
+                probe.stdout.splitlines()[0].decode("ascii", errors="replace").strip()
+            )
+
+        argv = self._conn.argv("-u", "-C", "attach-session", "-t", target_session)
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=client_env,
+            )
+        except OSError as error:
+            raise_if_unusable_tmux(error)
+            raise
+
+        sel = selectors.DefaultSelector()
+        assert proc.stdout is not None
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        self._proc = proc
+        self._selector = sel
+        self._parser = ControlModeParser()
+
+        # Synchronize past the initial unsolicited attach block (flags == 0).
+        ping_line = render_control_command((("display-message", "-p", ""),))
+        frame = self._send_one_locked(ping_line, timeout=timeout, timeout_argv=argv)
+        if not frame.ok:
+            self._close_locked(force=True)
+            msg = (
+                frame.payload.decode("utf-8", errors="replace").strip()
+                or "failed to attach control client"
+            )
+            raise exc.TmuxTransportError(msg)
+        return proc
+
+    def _send_one_locked(
+        self,
+        wire_line: bytes,
+        *,
+        timeout: float,
+        timeout_argv: Sequence[str],
+    ) -> ControlFrame:
+        assert self._proc is not None
+        assert self._proc.stdin is not None
+        assert self._selector is not None
+
+        try:
+            try:
+                self._proc.stdin.write(wire_line)
+                self._proc.stdin.flush()
+            except BrokenPipeError as err:
+                msg = "tmux control-mode stdin pipe closed unexpectedly"
+                raise exc.TmuxTransportError(msg) from err
+            return self._collect_one_reply_locked(timeout, timeout_argv)
+        except BaseException:
+            with contextlib.suppress(BaseException):
+                self._close_locked(force=True)
+            raise
+
+    def _collect_one_reply_locked(
+        self,
+        timeout: float,
+        timeout_argv: Sequence[str],
+    ) -> ControlFrame:
+        assert self._selector is not None
+        deadline = time.monotonic() + timeout
+        while not self._replies:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise exc.TmuxCommandTimeout(timeout_argv, timeout)
+            ready = self._selector.select(remaining)
+            if not ready:
+                continue
+            for key, _ in ready:
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    msg = "tmux control-mode client exited before completing reply"
+                    raise exc.TmuxTransportError(msg)
+                for ev in self._parser.feed_bytes(chunk):
+                    if isinstance(ev, ControlFrame):
+                        if ev.is_command_reply:
+                            self._replies.append(ev)
+                        else:
+                            self.unsolicited_frames.append(ev)
+                    else:
+                        self._events.append(ev)
+        return self._replies.pop(0)
+
+    def run_command(
+        self,
+        *args: str,
+        timeout: float | None = None,
+    ) -> ControlFrame:
+        """Submit one structured command over ``tmux -u -C`` and return its frame."""
+        if not args or all(not token.strip() for token in args):
+            msg = "control-mode command cannot be empty"
+            raise ValueError(msg)
+        wire_line = render_control_command((tuple(args),))
+        effective = (
+            self._default_timeout
+            if timeout is None
+            else (validate_timeout(timeout) or self._default_timeout)
+        )
+        with self._lock:
+            self._ensure_open_locked(effective)
+            return self._send_one_locked(
+                wire_line,
+                timeout=effective,
+                timeout_argv=self._conn.argv(*args),
+            )
+
+    def subscribe(
+        self,
+        name: str,
+        target: str,
+        format_string: str,
+        *,
+        timeout: float | None = None,
+    ) -> ControlFrame:
+        """Register a ``refresh-client -B name:target:format`` subscription."""
+        if not name or ":" in name:
+            msg = "subscription name must be non-empty and cannot contain ':'"
+            raise ValueError(msg)
+        if ":" in target:
+            msg = "subscription target cannot contain ':'"
+            raise ValueError(msg)
+        spec = f"{name}:{target}:{format_string}"
+        return self.run_command("refresh-client", "-B", spec, timeout=timeout)
+
+    def unsubscribe(
+        self,
+        name: str,
+        *,
+        timeout: float | None = None,
+    ) -> ControlFrame:
+        """Remove a registered subscription via ``refresh-client -B name``."""
+        if not name or ":" in name:
+            msg = "subscription name must be non-empty and cannot contain ':'"
+            raise ValueError(msg)
+        return self.run_command("refresh-client", "-B", name, timeout=timeout)
+
+    def set_client_flags(
+        self,
+        *flags: str,
+        timeout: float | None = None,
+    ) -> ControlFrame:
+        """Update control-client flags via ``refresh-client -f``."""
+        if not flags:
+            msg = "set_client_flags() requires at least one flag"
+            raise ValueError(msg)
+        return self.run_command(
+            "refresh-client", "-f", ",".join(flags), timeout=timeout
+        )
+
+    def set_pane_output(
+        self,
+        pane_id: str,
+        action: t.Literal["on", "off", "pause", "continue"],
+        *,
+        timeout: float | None = None,
+    ) -> ControlFrame:
+        """Control pane output delivery via ``refresh-client -A pane:action``."""
+        if action not in ("on", "off", "pause", "continue"):
+            msg = f"invalid pane output action: {action!r}"
+            raise ValueError(msg)
+        return self.run_command(
+            "refresh-client",
+            "-A",
+            f"{pane_id}:{action}",
+            timeout=timeout,
+        )
+
+    def poll_events(self, timeout: float = 0.0) -> list[ControlStreamNotification]:
+        """Drain queued notifications, optionally polling the pipe up to *timeout*."""
+        if timeout < 0:
+            msg = "timeout must be >= 0"
+            raise ValueError(msg)
+        with self._lock:
+            if self._selector is not None and self._proc is not None:
+                deadline = time.monotonic() + timeout
+                while True:
+                    remaining = max(0.0, deadline - time.monotonic())
+                    ready = self._selector.select(remaining)
+                    if not ready:
+                        break
+                    eof = False
+                    for key, _ in ready:
+                        chunk = os.read(key.fd, 65536)
+                        if not chunk:
+                            eof = True
+                            break
+                        for ev in self._parser.feed_bytes(chunk):
+                            if isinstance(ev, ControlFrame):
+                                self.unsolicited_frames.append(ev)
+                            else:
+                                self._events.append(ev)
+                    if eof or timeout == 0.0:
+                        break
+            drained = list(self._events)
+            self._events.clear()
+            return drained
+
+    def wait_for_subscription(
+        self,
+        name: str,
+        *,
+        predicate: t.Callable[[SubscriptionChanged], bool] | None = None,
+        timeout: float | None = None,
+    ) -> SubscriptionChanged:
+        """Wait until a matching ``%subscription-changed`` event arrives."""
+        effective = (
+            self._default_timeout
+            if timeout is None
+            else (validate_timeout(timeout) or self._default_timeout)
+        )
+        deadline = time.monotonic() + effective
+        with self._lock:
+            self._ensure_open_locked(effective)
+            while True:
+                for idx, ev in enumerate(self._events):
+                    if (
+                        isinstance(ev, SubscriptionChanged)
+                        and ev.name == name
+                        and (predicate is None or predicate(ev))
+                    ):
+                        del self._events[idx]
+                        return ev
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise exc.TmuxCommandTimeout(
+                        self._conn.argv("refresh-client", "-B", name),
+                        effective,
+                    )
+                assert self._selector is not None
+                ready = self._selector.select(remaining)
+                if not ready:
+                    continue
+                for key, _ in ready:
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        msg = (
+                            "tmux control-mode client exited while waiting for "
+                            f"subscription {name!r}"
+                        )
+                        raise exc.TmuxTransportError(msg)
+                    for ev in self._parser.feed_bytes(chunk):
+                        if isinstance(ev, ControlFrame):
+                            self.unsolicited_frames.append(ev)
+                        else:
+                            self._events.append(ev)
+
+    def close(self) -> None:
+        """Detach and reap the ``tmux -u -C`` client subprocess."""
+        with self._lock:
+            self._close_locked()
+
+    def _close_locked(self, *, force: bool = False) -> None:
+        selector, self._selector = self._selector, None
+        proc, self._proc = self._proc, None
+        if selector is not None:
+            with contextlib.suppress(Exception):
+                selector.close()
+        if proc is None:
+            return
+        try:
+            if force:
+                proc.kill()
+                proc.wait()
+                return
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    proc.stdin.write(b"\n")
+                    proc.stdin.close()
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+        finally:
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    with contextlib.suppress(OSError):
+                        pipe.close()
+
+    def __enter__(self) -> Self:
+        """Attach and synchronize the control client."""
+        return self.open()
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> None:
+        """Detach and reap the control client on exit."""
         self.close()

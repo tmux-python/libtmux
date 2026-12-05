@@ -33,6 +33,12 @@ _OUTPUT_RE: t.Final[re.Pattern[bytes]] = re.compile(rb"^%output (%\d+) (.*)$")
 _EXTENDED_OUTPUT_RE: t.Final[re.Pattern[bytes]] = re.compile(
     rb"^%extended-output (%\d+) (\d+)(?: [^:]*)? : (.*)$"
 )
+_LAYOUT_CHANGE_RE: t.Final[re.Pattern[bytes]] = re.compile(
+    rb"^%layout-change (@\d+) (\S+) (\S+) (\S*)$"
+)
+_PAUSE_RE: t.Final[re.Pattern[bytes]] = re.compile(rb"^%pause (%\d+)$")
+_CONTINUE_RE: t.Final[re.Pattern[bytes]] = re.compile(rb"^%continue (%\d+)$")
+_EXIT_RE: t.Final[re.Pattern[bytes]] = re.compile(rb"^%exit(?: (.*))?$")
 
 
 def unescape_control_output(payload: bytes | str) -> bytes:
@@ -60,7 +66,10 @@ def _quote_control_token(token: str) -> str:
         return "".join(f"\\{byte:03o}" for byte in token.encode("utf-8"))
     if token == "":
         return "''"
-    return shlex.quote(token)
+    quoted = shlex.quote(token)
+    if quoted == token and token.startswith("%"):
+        return f"'{token}'"
+    return quoted
 
 
 def render_control_command(commands: tuple[tuple[str, ...], ...]) -> bytes:
@@ -151,7 +160,7 @@ class SubscriptionChanged:
     pane_id : str or None
         Pane ID (e.g. ``"%0"``), or ``None`` for session/window subscriptions.
     value : bytes
-        Raw evaluated format bytes after `` : ``.
+        Raw evaluated format bytes after the ``:`` separator.
     """
 
     name: str
@@ -182,13 +191,44 @@ class PaneOutput:
 
 
 @dataclass(frozen=True, slots=True)
+class LayoutChange:
+    """Parsed ``%layout-change`` notification for an attached session's window."""
+
+    window_id: str
+    layout: str
+    visible_layout: str
+    raw_flags: str
+
+
+@dataclass(frozen=True, slots=True)
+class Pause:
+    """Parsed ``%pause`` flow-control notification for a pane."""
+
+    pane_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Continue:
+    """Parsed ``%continue`` flow-control notification for a pane."""
+
+    pane_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Exit:
+    """Parsed ``%exit`` notification emitted before control-client detach."""
+
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ControlNotification:
     """Generic ``%...`` control notification line outside a guard block.
 
     Attributes
     ----------
     kind : str
-        Notification name without leading ``%`` (e.g. ``"pause"``, ``"exit"``).
+        Notification name without leading ``%`` (e.g. ``"sessions-changed"``).
     raw : bytes
         Full raw notification line without trailing newline.
     """
@@ -197,9 +237,17 @@ class ControlNotification:
     raw: bytes
 
 
-ControlEvent: t.TypeAlias = (
-    ControlFrame | SubscriptionChanged | PaneOutput | ControlNotification
+ControlStreamNotification: t.TypeAlias = (
+    SubscriptionChanged
+    | PaneOutput
+    | LayoutChange
+    | Pause
+    | Continue
+    | Exit
+    | ControlNotification
 )
+
+ControlEvent: t.TypeAlias = ControlFrame | ControlStreamNotification
 
 
 class ControlModeParser:
@@ -228,6 +276,10 @@ class ControlModeParser:
         self._active_guard: tuple[int, int, int] | None = None
         self._guard_crlf = False
         self._guard_lines: list[bytes] = []
+
+    def feed_bytes(self, chunk: bytes) -> list[ControlEvent]:
+        """Consume raw *chunk* bytes and return completed frames and notifications."""
+        return self.feed(chunk)
 
     def feed(self, chunk: bytes) -> list[ControlEvent]:
         """Consume *chunk* and return completed frames and notifications."""
@@ -309,6 +361,33 @@ class ControlModeParser:
                 pane_id=pane_b.decode("ascii"),
                 data=unescape_control_output(payload_b),
                 age_ms=int(age_b),
+            )
+
+        layout_match = _LAYOUT_CHANGE_RE.match(line)
+        if layout_match is not None:
+            wid_b, layout_b, vis_b, flags_b = layout_match.groups()
+            return LayoutChange(
+                window_id=wid_b.decode("ascii"),
+                layout=layout_b.decode("ascii", errors="replace"),
+                visible_layout=vis_b.decode("ascii", errors="replace"),
+                raw_flags=flags_b.decode("ascii", errors="replace"),
+            )
+
+        pause_match = _PAUSE_RE.match(line)
+        if pause_match is not None:
+            return Pause(pane_id=pause_match.group(1).decode("ascii"))
+
+        cont_match = _CONTINUE_RE.match(line)
+        if cont_match is not None:
+            return Continue(pane_id=cont_match.group(1).decode("ascii"))
+
+        exit_match = _EXIT_RE.match(line)
+        if exit_match is not None:
+            reason_b = exit_match.group(1)
+            return Exit(
+                reason=None
+                if reason_b is None
+                else reason_b.decode("utf-8", errors="replace"),
             )
 
         if line.startswith(b"%"):

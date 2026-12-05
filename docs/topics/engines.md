@@ -144,6 +144,33 @@ it can represent in the control protocol. Other names and native CLI escapes
 use the subprocess engine. A server can configure an alias with one of the
 selected names. The command that alias runs may have an empty control reply.
 
+For live format subscriptions (`refresh-client -B` / `%subscription-changed`),
+pane output notifications, and flow control (`refresh-client -f` / `-A`), open
+{class}`~libtmux.engine.ControlClient` directly on tmux 3.7+:
+
+```python
+>>> from libtmux.engine import ControlClient
+>>> if session.server.capabilities().supports("control-mode"):
+...     with ControlClient(session.server, session) as ctl:
+...         _ = ctl.subscribe("wname", str(session.active_window.window_id), "#{window_name}")
+...         _ = session.active_window.rename_window("sub-demo")
+...         ev = ctl.wait_for_subscription(
+...             "wname",
+...             predicate=lambda item: item.value == b"sub-demo",
+...         )
+...         matched = ev.value == b"sub-demo"
+... else:
+...     matched = True
+>>> matched
+True
+```
+
+`ControlClient` is synchronous (`threading.Lock` and `selectors`) and retains
+at most `max_events` (default `4096`) unpolled notifications so active pane
+output cannot grow memory without bound. Call `ctl.set_client_flags("no-output")`
+when only format subscriptions are needed, or wrap blocking waits with
+`asyncio.to_thread()` inside an event loop.
+
 ## Capabilities and generation fences
 
 {meth}`Server.capabilities() <libtmux.Server.capabilities>` queries the

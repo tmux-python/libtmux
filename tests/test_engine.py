@@ -50,13 +50,25 @@ def test_engine_public_surface_and_zero_eager_imports() -> None:
 
     expected = {
         "AsyncTmuxEngine",
+        "Continue",
+        "ControlClient",
+        "ControlEvent",
+        "ControlFrame",
         "ControlModeEngine",
+        "ControlModeParser",
+        "ControlNotification",
         "DaemonGuard",
         "ExecEngine",
+        "Exit",
+        "LayoutChange",
+        "PaneOutput",
+        "Pause",
         "SubprocessEngine",
+        "SubscriptionChanged",
         "TmuxEngine",
         "TmuxRequest",
         "TmuxResult",
+        "unescape_control_output",
     }
     assert set(engine_mod.__all__) == expected
 
@@ -994,3 +1006,160 @@ def test_server_kill_wait_polls_until_daemon_exits(
     srv.kill(wait=True)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def test_control_mode_parser_events_and_guard_isolation() -> None:
+    """ControlModeParser decodes notifications, split UTF-8, and nested %begin."""
+    from libtmux.engine import (
+        Continue,
+        ControlFrame,
+        ControlModeParser,
+        Exit,
+        LayoutChange,
+        PaneOutput,
+        Pause,
+        SubscriptionChanged,
+    )
+
+    parser = ControlModeParser()
+    wire = (
+        b"%begin 1700 1 0\nhook-line\n%end 1700 1 0\n"
+        b"%begin 1700 2 1\n%begin 9999 99 1\npayload\n%end 1700 2 1\n"
+        b"%subscription-changed prog $1 @2 0 %3 : build-ok\n"
+        b"%output %3 hi\\012\\134\n"
+        b"%extended-output %3 42 : ext\\012\n"
+        b"%layout-change @2 abcd,80x24,0,0,1 abcd,80x24,0,0,1 *\n"
+        b"%pause %3\n"
+        b"%continue %3\n"
+        b"%exit client detached\n"
+    )
+    # Feed byte-by-byte to exercise chunk-boundary reassembly.
+    events = [
+        ev for idx in range(len(wire)) for ev in parser.feed_bytes(wire[idx : idx + 1])
+    ]
+    assert events == [
+        ControlFrame(timestamp=1700, number=1, flags=0, ok=True, lines=(b"hook-line",)),
+        ControlFrame(
+            timestamp=1700,
+            number=2,
+            flags=1,
+            ok=True,
+            lines=(b"%begin 9999 99 1", b"payload"),
+        ),
+        SubscriptionChanged(
+            name="prog",
+            session_id="$1",
+            window_id="@2",
+            window_index=0,
+            pane_id="%3",
+            value=b"build-ok",
+        ),
+        PaneOutput(pane_id="%3", data=b"hi\n\\"),
+        PaneOutput(pane_id="%3", data=b"ext\n", age_ms=42),
+        LayoutChange(
+            window_id="@2",
+            layout="abcd,80x24,0,0,1",
+            visible_layout="abcd,80x24,0,0,1",
+            raw_flags="*",
+        ),
+        Pause(pane_id="%3"),
+        Continue(pane_id="%3"),
+        Exit(reason="client detached"),
+    ]
+
+
+def test_control_client_subscriptions_and_hook_safe_guards(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ControlClient isolates after-* hooks, streams subscriptions, and guards <3.7."""
+    from libtmux.engine import ControlClient, LayoutChange
+
+    server = session.server
+    if not has_gte_version("3.7", tmux_bin=server.tmux_bin):
+        with pytest.raises(exc.VersionTooLow, match="ControlClient requires"):
+            ControlClient(server, session).open()
+        return
+
+    monkeypatch.setenv("LC_ALL", "C")
+    win = session.new_window(window_name="ctl-init")
+    pane = win.active_pane
+    assert pane is not None and pane.pane_id is not None
+
+    # Install an after-set-option hook that prints output asynchronously (flags == 0).
+    server.cmd(
+        "set-hook",
+        "-g",
+        "after-set-option",
+        'display-message -p "HOOK_NOISE"',
+    )
+    try:
+        with ControlClient(server, session) as ctl:
+            with pytest.raises(ValueError, match="cannot be empty"):
+                ctl.run_command()
+            with pytest.raises(ValueError, match="cannot be empty"):
+                ctl.run_command("   ")
+
+            # Literal %begin inside output + UTF-8 under LC_ALL=C + hook noise.
+            reply = ctl.run_command(
+                "display-message",
+                "-p",
+                "-l",
+                "%begin 1 1 1 — café",
+            )
+            assert reply.ok and reply.is_command_reply
+            assert reply.lines == ("%begin 1 1 1 — café".encode(),)
+
+            opt_reply = ctl.run_command("set-option", "-g", "@ctl_hook_probe", "val")
+            assert opt_reply.ok
+            assert opt_reply.lines == ()
+
+            # Subscribe to pane user option / window name transitions.
+            assert win.window_id is not None
+            sub_reply = ctl.subscribe(
+                "win_title",
+                win.window_id,
+                "#{window_name}",
+            )
+            assert sub_reply.ok
+
+            win.rename_window("ctl-updated-✓")
+            changed = ctl.wait_for_subscription(
+                "win_title",
+                predicate=lambda ev: ev.value == "ctl-updated-✓".encode(),
+                timeout=5.0,
+            )
+            assert changed.window_id == win.window_id
+            assert changed.session_id == session.session_id
+
+            assert ctl.unsubscribe("win_title").ok
+            assert ctl.set_client_flags("pause-after=5").ok
+            assert ctl.set_pane_output(pane.pane_id, "pause").ok
+            assert ctl.set_pane_output(pane.pane_id, "continue").ok
+
+            assert ctl.run_command(
+                "split-window",
+                "-d",
+                "-t",
+                win.window_id,
+                "exec /bin/cat",
+            ).ok
+            events = ctl.poll_events(timeout=0.5)
+            assert any(isinstance(ev, LayoutChange) for ev in events)
+
+            # Hook blocks were isolated into unsolicited_frames, never into replies.
+            assert any(not frame.is_command_reply for frame in ctl.unsolicited_frames)
+
+        with pytest.raises(ValueError, match="max_events"):
+            ControlClient(server, session, max_events=0)
+
+        with ControlClient(server, session, max_events=8) as bounded_ctl:
+            for idx in range(20):
+                pane.send_keys(f"echo burst-{idx}", enter=True)
+            # Trigger pipe read without draining poll_events() first.
+            assert bounded_ctl.run_command("display-message", "-p", "sync").ok
+            drained = bounded_ctl.poll_events(timeout=0.2)
+            assert len(drained) <= 8
+    finally:
+        server.cmd("set-hook", "-gu", "after-set-option")
+        win.kill()
