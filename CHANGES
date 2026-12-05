@@ -71,6 +71,14 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### Use UTF-8 for typed tmux text (#953)
+
+Typed session and window names, environment values, and internal format strings
+retain Unicode when Python starts with an ASCII filesystem codec, while literal
+filesystem paths preserve their native bytes.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
