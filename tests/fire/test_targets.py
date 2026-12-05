@@ -76,6 +76,7 @@ def test_fire_exact_has_session_refuses_fallback(
     """Ask for an exact name even when a prefix or pattern could resolve."""
     fire.session(actual_name)
     fire.session("peer")
+    assert fire.public.has_session(actual_name, exact=True) is True
     assert fire.public.has_session(selector, exact=True) is False
     assert fire.public.has_session(selector, exact=False) is matches
     assert set(
@@ -216,14 +217,17 @@ def test_fire_select_pane_uses_its_window(
         "bottom-left": bottom_left,
         "bottom-right": bottom_right,
     }
+    top_left.select()
+    panes[start].select()
+
     rival = session.new_window(
         window_name="current", window_shell=worker("idle"), attach=True
     )
     rival_pane = active_pane(rival)
     rival_pane.split(shell=worker("idle"), attach=False)
-
-    top_left.select()
-    panes[start].select()
+    assert session.session_id is not None and rival.window_id is not None
+    session_target = f"{session.session_id}:"
+    assert fire.display(session_target, "#{window_id}") == rival.window_id
     target = pane_id(panes[end])
     index = fire.display(target, "#{pane_index}")
     argument: str | int = selector
@@ -239,6 +243,7 @@ def test_fire_select_pane_uses_its_window(
     assert selected is not None and pane_id(selected) == target
     assert fire.display(target, "#{pane_active}") == "1"
     assert fire.display(pane_id(rival_pane), "#{pane_active}") == "1"
+    assert fire.display(session_target, "#{window_id}") == rival.window_id
 
 
 @pytest.mark.parametrize("selector", ["int", "digits", "window-id", "window-handle"])
