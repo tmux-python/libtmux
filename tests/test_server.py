@@ -8,6 +8,7 @@ import functools
 import logging
 import os
 import pathlib
+import shlex
 import shutil
 import signal
 import socket
@@ -855,13 +856,174 @@ def test_new_session(server: Server) -> None:
     assert server.has_session("test_new_session")
 
 
-def test_new_session_returns_populated_session(server: Server) -> None:
-    """Server.new_session returns Session populated from -P output."""
-    session = server.new_session(session_name="test_populated")
-    assert session.session_id is not None
-    assert session.session_name == "test_populated"
-    assert session.window_id is not None
-    assert session.pane_id is not None
+def _native_session_path(worker: Session, workdir: pathlib.Path) -> str:
+    """Read the native field with its original line endings."""
+    assert worker.session_id is not None
+    server = worker.server
+    assert server.socket_name is not None
+    output = subprocess.check_output(
+        [
+            server.tmux_bin or "tmux",
+            "-u",
+            "-L",
+            server.socket_name,
+            "display-message",
+            "-p",
+            "-t",
+            worker.session_id,
+            "#{session_path}",
+        ],
+        timeout=1,
+    )
+    requested = os.fsencode(workdir) + b"\n"
+    # tmux 3.4, 3.5 and 3.5a print CR as backslash and r.
+    assert output in (requested, requested.replace(b"\r", rb"\r"))
+    return os.fsdecode(output.removesuffix(b"\n"))
+
+
+@pytest.mark.parametrize(
+    "directory",
+    ["week", "week\nnotes", "week\rnotes", "week\r\nnotes", "week␞|!p!enotes"],
+    ids=["plain", "lf", "cr", "crlf", "literal-separator"],
+)
+def test_new_session_returns_populated_session(
+    directory: str,
+    server: Server,
+    session: Session,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Check the native path and exact pane cwd when a creation hook prints."""
+    from libtmux.formats import FORMAT_SEPARATOR
+
+    workdir = tmp_path.resolve() / directory
+    workdir.mkdir()
+    if "\r" in directory:
+        workdir.with_name(directory.replace("\r", r"\r")).mkdir()
+    cwd_file = tmp_path / "pane-cwd"
+    signal_cwd = shlex.join([server.tmux_bin or "tmux", "wait-for", "-S", "cwd-ready"])
+    window_command = (
+        f"pwd -P > {shlex.quote(str(cwd_file))} && {signal_cwd}; exec /bin/cat"
+    )
+    hook = server.cmd(
+        "set-hook", "-g", "after-new-session", "display-message -p hook-output|extra"
+    )
+    assert hook.returncode == 0, hook.stderr
+    with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+        worker = server.new_session(
+            "worker", start_directory=workdir, window_command=window_command
+        )
+
+    commands = [
+        subcommand
+        for record in caplog.records
+        if record.name == "libtmux.common"
+        and record.msg == "tmux command dispatched"
+        and (subcommand := getattr(record, "tmux_subcommand", None)) is not None
+    ]
+    assert commands == ["has-session", "new-session"]
+    assert any(
+        "hook-output|extra" in getattr(record, "tmux_stdout", ())
+        for record in caplog.records
+    )
+    server.wait_for("cwd-ready", timeout=1)
+    assert cwd_file.read_bytes() == os.fsencode(workdir) + b"\n"
+    native_path = _native_session_path(worker, workdir)
+    assert worker.session_path == native_path
+    assert worker.session_name == "worker"
+    assert worker.window_id is not None
+    assert worker.pane_id is not None
+    native = server.cmd("list-sessions", "-F", "#{session_id} #{session_name}")
+    assert native.stdout.count(f"{worker.session_id} worker") == 1
+    assert f"{session.session_id} {session.session_name}" in native.stdout
+    if FORMAT_SEPARATOR not in native_path:
+        listed = server.sessions.get(session_id=worker.session_id)
+        assert listed is not None
+        assert listed.session_path == native_path.replace("\r\n", "\n").replace(
+            "\r", "\n"
+        )
+
+
+def test_new_session_rejects_a_creation_reply_with_nonzero_status(
+    server: Server,
+    session: Session,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client forwards a real creation reply and then reports failure."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    native = shlex.quote(binary)
+    client = tmp_path / "tmux"
+    client.write_text(
+        "#!/bin/sh\n"
+        'for argument in "$@"; do\n'
+        '  if [ "$argument" = new-session ]; then\n'
+        f'    {native} "$@" || exit "$?"\n'
+        "    exit 41\n"
+        "  fi\n"
+        "done\n"
+        f'exec {native} "$@"\n',
+    )
+    client.chmod(0o700)
+    monkeypatch.setattr(server, "tmux_bin", str(client))
+    with (
+        caplog.at_level(logging.DEBUG, logger="libtmux.common"),
+        pytest.raises(exc.LibTmuxException, match=r"status 41.*may have created"),
+    ):
+        server.new_session("status-check", window_command="exec cat")
+
+    assert [
+        subcommand
+        for record in caplog.records
+        if record.name == "libtmux.common"
+        and record.msg == "tmux command dispatched"
+        and (subcommand := getattr(record, "tmux_subcommand", None)) is not None
+    ] == ["has-session", "new-session"]
+    (receipt,) = [
+        record
+        for record in caplog.records
+        if record.name == "libtmux.common"
+        and record.msg == "tmux command completed"
+        and getattr(record, "tmux_subcommand", None) == "new-session"
+    ]
+    assert getattr(receipt, "tmux_exit_code", None) == 41
+    assert getattr(receipt, "tmux_stdout", None)
+    assert getattr(receipt, "tmux_stderr", None) == []
+    result = server.cmd("list-sessions", "-F", "#{session_id} #{session_name}")
+    assert result.returncode == 0
+    (survivor,) = [row for row in result.stdout if row.endswith(" status-check")]
+    native_id, _ = survivor.split(" ", 1)
+    assert native_id.startswith("$")
+    assert f"{session.session_id} {session.session_name}" in result.stdout
+
+
+def test_new_session_preserves_text_only_cmd_override(
+    server: Server, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old override still receives the ordinary command and owns dispatch."""
+    real_cmd = server.cmd
+    recorded: list[str] = []
+
+    def record(
+        command: str, *args: StrPath | int, target: str | int | None = None
+    ) -> tmux_cmd:
+        recorded.append(command)
+        result = real_cmd(command, *args, target=target)
+        return t.cast(
+            "tmux_cmd",
+            types.SimpleNamespace(
+                stdout=result.stdout, stderr=result.stderr, returncode=result.returncode
+            ),
+        )
+
+    workdir = tmp_path.resolve() / "week\nnotes"
+    workdir.mkdir()
+    monkeypatch.setattr(server, "cmd", record)
+    worker = server.new_session("worker", start_directory=workdir)
+    assert recorded == ["has-session", "new-session"]
+    assert worker.session_path == _native_session_path(worker, workdir)
 
 
 def test_sessions_property_hydrates_cross_scope(server: Server) -> None:
