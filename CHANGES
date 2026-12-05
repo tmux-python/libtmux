@@ -71,6 +71,14 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### List sessions with attached clients (#949)
+
+{attr}`~libtmux.Server.attached_sessions` returns a
+{class}`~libtmux._internal.query_list.QueryList` containing each session with
+at least one attached client once, while omitting detached sessions.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
