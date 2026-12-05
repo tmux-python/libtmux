@@ -7,6 +7,7 @@ libtmux.common
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import logging
 import pathlib
@@ -28,7 +29,7 @@ from libtmux._internal.support.capabilities import (
 )
 from libtmux.engine import DaemonGuard, SubprocessEngine, TmuxEngine, TmuxRequest
 
-from . import exc
+from . import commands as _commands, exc
 from ._compat import _UNSET, LooseVersion, _UnsetType
 from ._internal.log_context import (
     LOG_OUTPUT_LINE_LIMIT,
@@ -80,6 +81,55 @@ class CmdMixin:
         raise NotImplementedError
 
 
+def _resolve_environment_spec(
+    owner: EnvironmentMixin,
+    spec: _commands.CommandSpec,
+) -> _commands.CommandSpec:
+    if owner._add_option is None and hasattr(owner, "session_id"):
+        return dataclasses.replace(spec, scope="session", target="session_id")
+    return spec
+
+
+def _environment_target_prefix(owner: EnvironmentMixin) -> tuple[str, ...]:
+    if owner._add_option:
+        return (owner._add_option,)
+    return ()
+
+
+def _set_environment_argv(
+    owner: EnvironmentMixin,
+    name: str,
+    value: str,
+    *,
+    expand_formats: bool | None = None,
+    hidden: bool | None = None,
+    expand_format: bool | None = None,
+) -> tuple[str, ...]:
+    args: list[str] = list(_environment_target_prefix(owner))
+    if expand_format is not None:
+        warnings.warn(
+            "expand_format is deprecated in favor of expand_formats",
+            category=DeprecationWarning,
+            stacklevel=2,
+        )
+        if expand_formats is None:
+            expand_formats = expand_format
+    if expand_formats:
+        args.append("-F")
+    if hidden:
+        args.append("-h")
+    args.extend(("--", name, str(value)))
+    return tuple(args)
+
+
+def _unset_environment_argv(owner: EnvironmentMixin, name: str) -> tuple[str, ...]:
+    return (*_environment_target_prefix(owner), "-u", "--", name)
+
+
+def _remove_environment_argv(owner: EnvironmentMixin, name: str) -> tuple[str, ...]:
+    return (*_environment_target_prefix(owner), "-r", "--", name)
+
+
 class EnvironmentMixin(CmdMixin):
     """Mixin for manager session and server level environment variables in tmux."""
 
@@ -88,6 +138,16 @@ class EnvironmentMixin(CmdMixin):
     def __init__(self, add_option: str | None = None) -> None:
         self._add_option = add_option
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="set-environment",
+            scope="server",
+            safety="mutate",
+            returns="none",
+        ),
+        build_argv=_set_environment_argv,
+        resolve_spec=_resolve_environment_spec,
+    )
     def set_environment(
         self,
         name: str,
@@ -153,6 +213,16 @@ class EnvironmentMixin(CmdMixin):
             msg = f"tmux set-environment stderr: {cmd.stderr}"
             raise ValueError(msg)
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="set-environment",
+            scope="server",
+            safety="mutate",
+            returns="none",
+        ),
+        build_argv=_unset_environment_argv,
+        resolve_spec=_resolve_environment_spec,
+    )
     def unset_environment(self, name: str) -> None:
         """Unset environment variable ``$ tmux set-environment -u <name>``.
 
@@ -177,6 +247,16 @@ class EnvironmentMixin(CmdMixin):
             msg = f"tmux set-environment stderr: {cmd.stderr}"
             raise ValueError(msg)
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="set-environment",
+            scope="server",
+            safety="mutate",
+            returns="none",
+        ),
+        build_argv=_remove_environment_argv,
+        resolve_spec=_resolve_environment_spec,
+    )
     def remove_environment(self, name: str) -> None:
         """Remove environment variable ``$ tmux set-environment -r <name>``.
 

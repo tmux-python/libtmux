@@ -12,6 +12,7 @@ import logging
 import typing as t
 import warnings
 
+from libtmux import commands as _commands
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
@@ -53,6 +54,44 @@ if t.TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _select_layout_argv(
+    _self: Window,
+    layout: str | None = None,
+    *,
+    spread: bool | None = None,
+    next_layout: bool | None = None,
+    previous_layout: bool | None = None,
+) -> tuple[str, ...]:
+    if layout and any((spread, next_layout, previous_layout)):
+        msg = "Cannot specify both layout and spread/next_layout/previous_layout"
+        raise ValueError(msg)
+    args: list[str] = []
+    if spread:
+        args.append("-E")
+    if next_layout:
+        args.append("-n")
+    if previous_layout:
+        args.append("-p")
+    if layout:
+        args.append(layout)
+    return tuple(args)
+
+
+def _kill_window_argv(
+    _self: Window,
+    all_except: bool | None = None,
+) -> tuple[str, ...]:
+    return ("-a",) if all_except else ()
+
+
+def _rename_window_argv(_self: Window, new_name: str | Format) -> tuple[str, ...]:
+    return ("--", _format_arg(new_name))
+
+
+def _select_window_argv(_self: Window) -> tuple[str, ...]:
+    return ()
 
 
 @dataclasses.dataclass()
@@ -994,6 +1033,16 @@ class Window(
 
         return self.active_pane
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="select-layout",
+            scope="window",
+            target="window_id",
+            returns="self",
+            refresh="after_success",
+        ),
+        build_argv=_select_layout_argv,
+    )
     def select_layout(
         self,
         layout: str | None = None,
@@ -1511,6 +1560,16 @@ class Window(
 
         return None
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="rename-window",
+            scope="window",
+            target="window_id",
+            returns="self",
+            refresh="after_success",
+        ),
+        build_argv=_rename_window_argv,
+    )
     def rename_window(self, new_name: str | Format) -> Window:
         """Rename window.
 
@@ -1550,6 +1609,16 @@ class Window(
 
         return self
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="kill-window",
+            scope="window",
+            safety="destroy",
+            target="window_id",
+            returns="none",
+        ),
+        build_argv=_kill_window_argv,
+    )
     def kill(
         self,
         all_except: bool | None = None,
@@ -1755,6 +1824,16 @@ class Window(
     #
     # Climbers
     #
+    @_commands.command(
+        _commands.CommandSpec(
+            name="select-window",
+            scope="window",
+            target="window_id",
+            returns="self",
+            refresh="after_success",
+        ),
+        build_argv=_select_window_argv,
+    )
     def select(self) -> Window:
         """Select window.
 

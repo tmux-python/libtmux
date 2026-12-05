@@ -12,7 +12,7 @@ import logging
 import typing as t
 import warnings
 
-from libtmux import exc
+from libtmux import commands as _commands, exc
 from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
@@ -52,6 +52,62 @@ if t.TYPE_CHECKING:
     from .window import Window
 
 logger = logging.getLogger(__name__)
+
+
+def _kill_pane_argv(
+    _self: Pane,
+    all_except: bool | None = None,
+) -> tuple[str, ...]:
+    return ("-a",) if all_except else ()
+
+
+def _select_pane_argv(
+    _self: Pane,
+    *,
+    direction: ResizeAdjustmentDirection | None = None,
+    last: bool | None = None,
+    keep_zoom: bool | None = None,
+    mark: bool | None = None,
+    clear_mark: bool | None = None,
+    disable_input: bool | None = None,
+    enable_input: bool | None = None,
+) -> tuple[str, ...]:
+    tmux_args: tuple[str, ...] = ()
+    if direction is not None:
+        tmux_args += (RESIZE_ADJUSTMENT_DIRECTION_FLAG_MAP[direction],)
+    if last:
+        tmux_args += ("-l",)
+    if keep_zoom:
+        tmux_args += ("-Z",)
+    if mark:
+        tmux_args += ("-m",)
+    if clear_mark:
+        tmux_args += ("-M",)
+    if disable_input:
+        tmux_args += ("-d",)
+    if enable_input:
+        tmux_args += ("-e",)
+    return tmux_args
+
+
+def _set_title_argv(_self: Pane, title: str | Format) -> tuple[str, ...]:
+    return ("-T", _format_arg(title))
+
+
+def _clear_history_argv(
+    pane: Pane,
+    *,
+    reset_hyperlinks: bool | None = None,
+) -> tuple[str, ...]:
+    if reset_hyperlinks:
+        if has_gte_version("3.4", tmux_bin=pane.server.tmux_bin):
+            return ("-H",)
+        warnings.warn(
+            "reset_hyperlinks requires tmux 3.4+, ignoring",
+            stacklevel=3,
+        )
+    return ()
+
 
 #: Default for ``send_keys(enter=...)``: Enter unless ``hex_keys`` is set.
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
@@ -1193,6 +1249,16 @@ class Pane(
 
         return None
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="kill-pane",
+            scope="pane",
+            safety="destroy",
+            target="pane_id",
+            returns="none",
+        ),
+        build_argv=_kill_pane_argv,
+    )
     def kill(
         self,
         all_except: bool | None = None,
@@ -1265,6 +1331,16 @@ class Pane(
     additional scoped window info.
     """
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="select-pane",
+            scope="pane",
+            target="pane_id",
+            returns="self",
+            refresh="after_success",
+        ),
+        build_argv=_select_pane_argv,
+    )
     def select(
         self,
         *,
@@ -1813,6 +1889,16 @@ class Pane(
         self.resize(height=height)
         return self
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="select-pane",
+            scope="pane",
+            target="pane_id",
+            returns="self",
+            refresh="after_success",
+        ),
+        build_argv=_set_title_argv,
+    )
     def set_title(self, title: str | Format) -> Pane:
         """Set pane title via ``select-pane -T``.
 
@@ -2750,6 +2836,15 @@ class Pane(
 
         raise_if_stderr(proc, "swap-pane")
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="clear-history",
+            scope="pane",
+            target="pane_id",
+            returns="none",
+        ),
+        build_argv=_clear_history_argv,
+    )
     def clear_history(self, *, reset_hyperlinks: bool | None = None) -> None:
         """Clear pane history buffer via ``$ tmux clear-history``.
 

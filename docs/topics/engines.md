@@ -167,3 +167,38 @@ between inspection and mutation:
 >>> session.server.cmd("display-message", "-p", "ok", daemon_guard=guard).stdout
 ['ok']
 ```
+
+## Normal methods, `cmd()`, and typed command chains
+
+Pick the dispatch layer that matches the operation:
+
+- **Normal wrapper methods** (`window.rename_window("logs")`,
+  `pane.set_title("tail")`) run immediately, validate inputs, and refresh the
+  bound object before returning. Use them for single steps and interactive
+  code.
+- **`cmd()` and `cmd_sequence()`** send arbitrary tmux subcommands or raw
+  argument vectors that libtmux does not wrap yet. `Server.cmd_sequence()`
+  packs complete vectors within tmux's 16,364-byte and 1,000-argument
+  `MSG_COMMAND` limits while keeping literal `;` characters in data tokens.
+- **Typed command descriptors and `Server.chain()`**
+  ({mod}`libtmux.commands`) compose wrapper methods into native `;`-separated
+  tmux command sequences without hand-building `-t` targets or escaping
+  semicolons. tmux stops at the first command that errors without rolling back
+  earlier commands; `CommandChain.run()` stops at the first failed batch
+  without replaying earlier batches, then refreshes `refresh="after_success"`
+  owners once after all batches succeed:
+
+```python
+>>> window = session.active_window
+>>> pane = window.active_pane
+>>> assert pane is not None
+>>> result = (
+...     session.server.chain()
+...     .add(window.rename_window.as_command("logs;"))
+...     .add(pane.set_title.as_command("worker;"))
+...     .add(pane.clear_history.as_command())
+...     .run()
+... )
+>>> window.window_name, pane.pane_title, result.batches
+('logs;', 'worker;', 1)
+```

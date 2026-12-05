@@ -21,7 +21,7 @@ import typing as t
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 
-from libtmux import exc
+from libtmux import commands as _commands, exc
 from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.connection import (
     ServerConnection,
@@ -92,6 +92,67 @@ if t.TYPE_CHECKING:
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+
+def _bind_key_argv(
+    _self: Server,
+    key: str,
+    command: str,
+    *,
+    key_table: str | None = None,
+    note: str | None = None,
+    repeat: bool | None = None,
+) -> tuple[str, ...]:
+    tmux_args: tuple[str, ...] = ()
+    if repeat:
+        tmux_args += ("-r",)
+    if note is not None:
+        tmux_args += ("-N", note)
+    if key_table is not None:
+        tmux_args += ("-T", key_table)
+    return (*tmux_args, "--", key, command)
+
+
+def _unbind_key_argv(
+    _self: Server,
+    key: str | None = None,
+    *,
+    key_table: str | None = None,
+    all_keys: bool | None = None,
+    quiet: bool | None = None,
+) -> tuple[str, ...]:
+    tmux_args: tuple[str, ...] = ()
+    if all_keys:
+        tmux_args += ("-a",)
+    if quiet:
+        tmux_args += ("-q",)
+    if key_table is not None:
+        tmux_args += ("-T", key_table)
+    if key is not None:
+        tmux_args += ("--", key)
+    return tmux_args
+
+
+def _list_keys_argv(
+    server: Server,
+    *,
+    key_table: str | None = None,
+    format_: str | None = None,
+) -> tuple[str, ...]:
+    tmux_args: tuple[str, ...] = ()
+    if key_table is not None:
+        tmux_args += ("-T", key_table)
+    if format_ is not None:
+        if has_gte_version(
+            capability_since("list-keys-format"), tmux_bin=server.tmux_bin
+        ):
+            tmux_args += ("-F", format_)
+        else:
+            warnings.warn(
+                "format requires tmux 3.7+, ignoring",
+                stacklevel=3,
+            )
+    return tmux_args
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -1334,6 +1395,22 @@ class Server(
             self._cached_capabilities = None
             raise
 
+    def _dispatch_sequence_batch(
+        self,
+        batch: tuple[str, ...],
+        *,
+        require_zero_exit: bool = True,
+    ) -> tmux_cmd:
+        command, *args = batch
+        if self._timeout is not None:
+            _ensure_server_cmd_supports_timeout(self)
+        proc = self.cmd(command, *args)
+        if require_zero_exit:
+            _raise_if_command_failed(proc, "command sequence")
+        else:
+            raise_if_stderr(proc, "command sequence")
+        return proc
+
     def cmd_sequence(self, commands: Iterable[Sequence[CmdArg]]) -> None:
         """Execute tmux argument vectors in order.
 
@@ -1365,7 +1442,7 @@ class Server(
         >>> server.getenv("BATCH_FIRST")
         'literal;'
 
-        .. versionadded:: 0.71.0
+        .. versionadded:: 0.74.0
         """
         vectors: list[tuple[str, ...]] = []
         for command in commands:
@@ -1386,10 +1463,23 @@ class Server(
                 )
             )
 
-        for command, *args in pack_command_batches(vectors):
-            if self._timeout is not None:
-                _ensure_server_cmd_supports_timeout(self)
-            _raise_if_command_failed(self.cmd(command, *args), "command sequence")
+        for batch in pack_command_batches(vectors):
+            self._dispatch_sequence_batch(batch, require_zero_exit=True)
+
+    def chain(
+        self,
+        *calls: _commands.CommandCall[object, object],
+    ) -> _commands.CommandChain:
+        """Return a :class:`~libtmux.commands.CommandChain` targeting this server.
+
+        Examples
+        --------
+        >>> window = session.active_window
+        >>> _ = server.chain(window.rename_window.as_command("queued;")).run()
+        >>> window.window_name
+        'queued;'
+        """
+        return _commands.CommandChain(self, *calls)
 
     @property
     def attached_sessions(self) -> list[Session]:
@@ -1812,6 +1902,15 @@ class Server(
 
         raise_if_stderr(proc, "wait-for")
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="bind-key",
+            scope="server",
+            safety="mutate",
+            returns="none",
+        ),
+        build_argv=_bind_key_argv,
+    )
     def bind_key(
         self,
         key: str,
@@ -1847,17 +1946,30 @@ class Server(
             tmux_args += ("-r",)
 
         if note is not None:
-            tmux_args += ("-N", note)
+            tmux_args += ("-N", escape_trailing_separator(note))
 
         if key_table is not None:
-            tmux_args += ("-T", key_table)
+            tmux_args += ("-T", escape_trailing_separator(key_table))
 
-        tmux_args += (key, command)
+        tmux_args += (
+            "--",
+            escape_trailing_separator(key),
+            escape_trailing_separator(command),
+        )
 
         proc = self.cmd("bind-key", *tmux_args)
 
         raise_if_stderr(proc, "bind-key")
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="unbind-key",
+            scope="server",
+            safety="mutate",
+            returns="none",
+        ),
+        build_argv=_unbind_key_argv,
+    )
     def unbind_key(
         self,
         key: str | None = None,
@@ -1893,15 +2005,24 @@ class Server(
             tmux_args += ("-q",)
 
         if key_table is not None:
-            tmux_args += ("-T", key_table)
+            tmux_args += ("-T", escape_trailing_separator(key_table))
 
         if key is not None:
-            tmux_args += (key,)
+            tmux_args += ("--", escape_trailing_separator(key))
 
         proc = self.cmd("unbind-key", *tmux_args)
 
         raise_if_stderr(proc, "unbind-key")
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="list-keys",
+            scope="server",
+            safety="read",
+            returns="stdout",
+        ),
+        build_argv=_list_keys_argv,
+    )
     def list_keys(
         self,
         *,

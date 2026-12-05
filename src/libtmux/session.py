@@ -30,7 +30,7 @@ from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
 from libtmux.window import Window
 
-from . import exc
+from . import commands as _commands, exc
 from ._compat import _UNSET, _UnsetType
 from .common import (
     EnvironmentMixin,
@@ -48,6 +48,31 @@ if t.TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+def _kill_session_argv(
+    session: Session,
+    all_except: bool | None = None,
+    clear: bool | None = None,
+    group: bool | None = None,
+) -> tuple[str, ...]:
+    flags: tuple[str, ...] = ()
+    if all_except:
+        flags += ("-a",)
+    if clear:
+        flags += ("-C",)
+    if group:
+        if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+            flags += ("-g",)
+        else:
+            warnings.warn("group requires tmux 3.7+, ignoring", stacklevel=3)
+    return flags
+
+
+def _rename_session_argv(_self: Session, new_name: str | Format) -> tuple[str, ...]:
+    if isinstance(new_name, str):
+        session_check_name(new_name)
+    return ("--", _format_arg(new_name))
 
 
 @dataclasses.dataclass()
@@ -795,6 +820,16 @@ class Session(
 
         return self
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="kill-session",
+            scope="session",
+            safety="destroy",
+            target="session_id",
+            returns="none",
+        ),
+        build_argv=_kill_session_argv,
+    )
     def kill(
         self,
         all_except: bool | None = None,
@@ -895,6 +930,16 @@ class Session(
 
         return self
 
+    @_commands.command(
+        _commands.CommandSpec(
+            name="rename-session",
+            scope="session",
+            target="session_id",
+            returns="self",
+            refresh="after_success",
+        ),
+        build_argv=_rename_session_argv,
+    )
     def rename_session(self, new_name: str | Format) -> Session:
         """Rename session and return new :class:`Session` object.
 

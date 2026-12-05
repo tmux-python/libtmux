@@ -96,6 +96,12 @@ Base classes and command execution.
 Raw-byte command transports and custom execution backends.
 :::
 
+:::{grid-item-card} Commands
+:link: libtmux.commands
+:link-type: doc
+Typed command descriptors and native tmux command chains.
+:::
+
 :::{grid-item-card} Capabilities
 :link: libtmux.capabilities
 :link-type: doc
@@ -186,6 +192,7 @@ Pane <libtmux.pane>
 Client <libtmux.client>
 Common <libtmux.common>
 Engine <libtmux.engine>
+Commands <libtmux.commands>
 Capabilities <libtmux.capabilities>
 Neo <libtmux.neo>
 Options <libtmux.options>
