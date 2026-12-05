@@ -40,6 +40,36 @@ def wait_for(read: Callable[[], bool], witness: str) -> None:
     assert retry_until(read, seconds=4, interval=0.01, raises=False), witness
 
 
+def read_server_identity(
+    executable: pathlib.Path, socket: pathlib.Path, daemon: subprocess.Popen[bytes]
+) -> bytes:
+    """Wait for the foreground daemon to answer an identity query."""
+    reply: subprocess.CompletedProcess[bytes] | None = None
+
+    def answered() -> bool:
+        nonlocal reply
+        reply = subprocess.run(
+            [
+                executable,
+                "-N",
+                "-S",
+                socket,
+                "display-message",
+                "-p",
+                "#{pid}|#{version}",
+            ],
+            check=False,
+            capture_output=True,
+            timeout=3,
+        )
+        return reply.returncode == 0 or daemon.poll() is not None
+
+    retry_until(answered, seconds=4, interval=0.01, raises=False)
+    assert reply is not None
+    reply.check_returncode()
+    return reply.stdout
+
+
 def worker(mode: str, *arguments: str | pathlib.Path) -> str:
     """Return the command line for a controlled child or byte sink."""
     source = _SINK if mode == "sink" else _WORKER

@@ -15,7 +15,7 @@ import pytest
 
 from libtmux import Server
 
-from .support import Arena, existing_server_client, wait_for
+from .support import Arena, existing_server_client, read_server_identity
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator
@@ -52,10 +52,8 @@ def _arena(folder: pathlib.Path, selected: pathlib.Path) -> Generator[Arena]:
                 stderr=log,
             )
         try:
-            wait_for(endpoint.exists, f"socket at {endpoint}")
-            assert arena.native(
-                "display-message", "-p", "#{pid}|#{version}"
-            ).strip() == (f"{daemon.pid}|{arena.version}".encode())
+            identity = read_server_identity(executable, endpoint, daemon)
+            assert identity.strip() == f"{daemon.pid}|{arena.version}".encode()
             yield arena
         finally:
             log_path = folder / "tmux.log"
