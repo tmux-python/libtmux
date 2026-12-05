@@ -22,6 +22,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _Utf8OutputArg,
     _raise_if_command_failed,
     escape_trailing_separator,
     get_version_str,
@@ -1093,14 +1094,14 @@ class Pane(
                 daemon = daemon or self.server._get_daemon()
                 if daemon.supports("send-keys-copy-mode-options"):
                     operands = ("--", *operands)
-            tmux_args += ("-X", copy_mode_cmd, *operands)
+            tmux_args += ("-X", copy_mode_cmd, *(_format_text(arg) for arg in operands))
         elif keys is not None:
             prefix = (" ",) if suppress_history and not hex_keys else ()
-            tmux_args += ("--", *prefix, *keys)
+            tmux_args += ("--", *prefix, *(_format_text(k) for k in keys))
         elif cmd is not None:
             text = " " + cmd if suppress_history else cmd
             # tmux reads one byte per argument under -H.
-            words = text.split() if hex_keys else [text]
+            words = text.split() if hex_keys else [_format_text(text)]
             tmux_args += ("--", *_key_arguments("cmd", words))
 
         self._send_keys(*tmux_args, daemon=daemon)
@@ -1236,7 +1237,7 @@ class Pane(
         tmux_args: tuple[str, ...] = ()
 
         if get_text:
-            tmux_args += ("-p",)
+            tmux_args += (_Utf8OutputArg("-p"),)
 
         if all_formats:
             tmux_args += ("-a",)
@@ -1272,7 +1273,7 @@ class Pane(
             tmux_args += ("-d", str(delay))
 
         if format_string is not None:
-            tmux_args += ("-F", escape_trailing_separator(format_string))
+            tmux_args += ("-F", escape_trailing_separator(_format_text(format_string)))
 
         if cmd:
             tmux_args += ("--", escape_trailing_separator(_format_text(cmd)))
@@ -1602,8 +1603,6 @@ class Pane(
         (True, True,
         False, True)
         """
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if direction:
@@ -1627,11 +1626,13 @@ class Pane(
         if zoom:
             tmux_args += ("-Z",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", _Utf8OutputArg(f"-F#{{pane_id}}{FORMAT_SEPARATOR}"))
 
         if start_directory:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if not attach:
@@ -1639,7 +1640,7 @@ class Pane(
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if empty:
             if has_gte_version("3.7", tmux_bin=self.server.tmux_bin):
@@ -1802,8 +1803,6 @@ class Pane(
             msg = "new_pane (floating panes) requires tmux 3.7+"
             raise exc.LibTmuxException(msg)
 
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if width is not None:
@@ -1827,11 +1826,13 @@ class Pane(
         if keep:
             tmux_args += ("-k",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", _Utf8OutputArg(f"-F#{{pane_id}}{FORMAT_SEPARATOR}"))
 
         if start_directory:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if not attach:
@@ -1839,7 +1840,7 @@ class Pane(
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if empty:
             tmux_args += ("-E",)
@@ -2082,7 +2083,7 @@ class Pane(
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if no_border:
             tmux_args += ("-B",)
@@ -2166,10 +2167,10 @@ class Pane(
             tmux_args += ("-p",)
 
         if buffer_name is not None:
-            tmux_args += ("-b", buffer_name)
+            tmux_args += ("-b", escape_trailing_separator(_format_text(buffer_name)))
 
         if separator is not None:
-            tmux_args += ("-s", separator)
+            tmux_args += ("-s", escape_trailing_separator(_format_text(separator)))
 
         if no_vis:
             if has_gte_version(
@@ -2544,12 +2545,14 @@ class Pane(
 
         if start_directory is not None:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
