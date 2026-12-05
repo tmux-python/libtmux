@@ -13,6 +13,17 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Documentation
+
+#### Standalone window and pane examples (#815)
+
+Three {doc}`complete programs </topics/examples>` create a window, rename
+a window, and send text to a pane reader. Each checks its result and cleans
+up a private server. The test suite runs the files unchanged, repeats each
+program, and verifies that an unrelated session remains alive. Source
+distributions include the programs, and [ty](https://docs.astral.sh/ty/)
+checks their public API use.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
