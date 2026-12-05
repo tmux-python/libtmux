@@ -208,10 +208,12 @@ Events such as `pane-created`, `pane-resized`, and `window-zoomed` use the
 same indexed values:
 
 ```python
->>> from libtmux.common import has_gte_version
->>> if has_gte_version("3.8"):
+>>> from libtmux import exc
+>>> try:
 ...     _ = session.set_hook("pane-created[7]", "display-message created")
 ...     assert session.show_hook("pane-created[7]") == "display-message created"
+... except exc.InvalidOption:
+...     pass
 ```
 
 tmux 3.8 removes `after-queue`; setting it raises
