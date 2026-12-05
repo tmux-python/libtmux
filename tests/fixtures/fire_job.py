@@ -52,8 +52,12 @@ def _run(directory: pathlib.Path, label: str, status: int, nonce: str) -> int:
     return status
 
 
-def _sink(output: pathlib.Path) -> None:
+def _sink(output: pathlib.Path, *, hold_reader: bool = False) -> None:
     with output.open("wb") as stream:
+        if hold_reader:
+            signal.alarm(60)
+            output.with_suffix(".armed").touch()
+            _wait_for_gate(output.parent, "read")
         while chunk := os.read(0, 4096):
             stream.write(chunk)
             stream.flush()
@@ -66,5 +70,7 @@ if __name__ == "__main__":
             raise SystemExit(_run(pathlib.Path(directory), label, int(status), nonce))
         case ["sink", output]:
             _sink(pathlib.Path(output))
+        case ["sink", output, "hold"]:
+            _sink(pathlib.Path(output), hold_reader=True)
         case _:
             raise SystemExit(2)
