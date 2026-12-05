@@ -71,6 +71,16 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### What's new
+
+#### `FutureWarning` when bare `Server()` follows a non-default `$TMUX` (#961)
+
+Constructing {class}`~libtmux.Server` without `socket_name` or `socket_path`
+emits a {class}`FutureWarning` when `$TMUX` points to a socket other than the
+`default` server. Call {meth}`Server.from_env() <libtmux.Server.from_env>` to
+connect to the enclosing pane's server, or pass `socket_name="default"` to
+target the default server explicitly. See {doc}`migration`.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
