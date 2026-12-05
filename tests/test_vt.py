@@ -616,7 +616,11 @@ def test_vt_interactive_picker_lifecycle(
     from libvt.modes import Mode
     from libvt.testing import serialize_vt_snapshot, vt_screen
 
-    scrubs = [(r"PID=\d+", "PID=<PID>")]
+    scrubs = [
+        (r"(?<=Filter:) +PID=\d+", "        PID=<PID>"),
+        (r"(?<=Filter: work) +PID=\d+", "         PID=<PID>"),
+    ]
+    filtered_scrubs = [(r"(?<=Filter: work) +PID=\d+", "   PID=<PID>")]
     win = session.new_window(
         window_name="vt-picker",
         window_shell=(
@@ -664,9 +668,12 @@ def test_vt_interactive_picker_lifecycle(
             assert Mode.BRACKETED_PASTE in filtered_snap.modes
             observed_serialized = serialize_vt_snapshot(
                 filtered_snap,
-                scrubbers=scrubs,
+                scrubbers=filtered_scrubs,
             )
-            captured_serialized = serialize_vt_snapshot(pane, scrubbers=scrubs)
+            captured_serialized = serialize_vt_snapshot(
+                pane,
+                scrubbers=filtered_scrubs,
+            )
             if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
                 assert observed_serialized == captured_serialized
             else:
@@ -686,10 +693,23 @@ def test_vt_interactive_picker_lifecycle(
                 lambda snap: snap.cols == 34 and snap[0, 33].text == "┐"
             )
             assert resized_snap.cols == 34
+            assert resized_snap.active_is_alt is True
+            assert (
+                resized_snap.cursor.row,
+                resized_snap.cursor.col,
+                resized_snap.cursor.visible,
+            ) == (5, 33, False)
             assert resized_snap[2, 2].style.reverse is True
-            assert vt_screen(resized_snap, scrubbers=scrubs) == vt_snapshot(
-                name="picker_filtered_resized"
-            )
+            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+                assert Mode.BRACKETED_PASTE in resized_snap.modes
+            else:
+                # Native resize recapture on tmux < 3.7 omits #{bracket_paste_flag}.
+                assert Mode.BRACKETED_PASTE not in resized_snap.modes
+            assert vt_screen(
+                resized_snap,
+                region=(0, 6, 0, 34),
+                scrubbers=scrubs,
+            ) == vt_snapshot(name="picker_filtered_resized")
 
             await handle.send_input(KeyEvent("enter"))
             finish_snap = await handle.wait_until(

@@ -595,7 +595,7 @@ dev = [
     { name = "coverage" },
     { name = "gp-libs", specifier = ">=0.0.19" },
     { name = "gp-sphinx", specifier = "==0.1.0a39" },
-    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a4,<0.1" },
+    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a6,<0.1" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -622,7 +622,7 @@ lint = [
 ]
 testing = [
     { name = "gp-libs", specifier = ">=0.0.19" },
-    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a4,<0.1" },
+    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a6,<0.1" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },

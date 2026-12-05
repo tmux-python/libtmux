@@ -1,6 +1,6 @@
 # serializer version: 1
 # name: test_vt_interactive_picker_lifecycle[picker_filtered_resized]
-  size=34x6 cursor=(5,33,vis=False) alt=True modes=[BRACKETED_PASTE]
+  size=34x6 region=True
   ┌──────────────────────────────────┐
   │┌────────────────────────────────┐│
   ││ Filter: work         PID=<PID> ││
