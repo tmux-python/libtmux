@@ -23,6 +23,7 @@ from libtmux._internal.env import (
     TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
+    inherited_tmux_socket_path,
     resolve_ambient_socket_path,
     resolve_socket_path,
     socket_path_from_env,
@@ -710,6 +711,27 @@ class Server(
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
+        else:
+            inherited = inherited_tmux_socket_path()
+            if inherited is not None:
+                default_socket = resolve_socket_path()
+                normalized = (
+                    inherited.parent.resolve()
+                    if inherited.parent.exists()
+                    else inherited.parent
+                ) / inherited.name
+                if normalized != default_socket:
+                    warnings.warn(
+                        "Server() without socket_name or socket_path "
+                        f"currently follows $TMUX ({inherited}) instead of "
+                        f"the default server ({default_socket}); a future "
+                        "release will target the default server. Use "
+                        "Server.from_env() to connect to $TMUX, or "
+                        "Server(socket_name='default') to target the default "
+                        "server now.",
+                        FutureWarning,
+                        stacklevel=2,
+                    )
 
         if config_file:
             self.config_file = config_file
