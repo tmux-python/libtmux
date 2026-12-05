@@ -13,6 +13,123 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### Server executable capture (#771)
+
+{class}`~libtmux.Server` captures an absolute tmux executable path from its
+construction-time `PATH` and working directory. Commands, object queries,
+control clients, health checks, and version probes use that executable and the
+captured child environment. A missing executable stays unresolved until a new
+handle is constructed. The read-only {attr}`~libtmux.Server.tmux_bin` property
+reports the captured path or `None`. Version caches belong to each server
+handle; standalone `get_version()` and `get_version_str()` retain their
+existing cache behavior.
+
+#### Captured server endpoints (#771)
+
+{class}`~libtmux.Server` resolves explicit socket selectors, then
+`LIBTMUX_SOCKET_PATH`, `LIBTMUX_SOCKET_NAME`, `TMUX`, and the default socket.
+It retains the absolute endpoint and client environment for its lifetime.
+Explicit paths must be absolute; passing both selectors raises `ValueError`.
+Socket names reject separators, NUL, `.`, and `..`. Named and default selectors
+require an absolute `TMUX_TMPDIR` when set, and a missing root raises instead
+of falling back to another endpoint. Create a new handle to select a changed
+environment.
+
+Before:
+
+```python
+import libtmux
+
+server = libtmux.Server(socket_path="relative.sock")
+```
+
+After:
+
+```python
+>>> import pathlib
+>>> resolved = Server(socket_path=pathlib.Path("/tmp/libtmux_changes.sock").absolute())
+>>> pathlib.Path(resolved.socket_path).is_absolute()
+True
+```
+
+### What's new
+
+#### Lifecycle discovery and find or create (#771)
+
+{meth}`~libtmux.Server.discover` scans explicit and captured tmux socket
+directories with entry, probe, and time budgets. Results include borrowed
+servers, failed or skipped-path diagnostics, and truncation. Probes do not
+start daemons or write ownership metadata.
+
+{meth}`~libtmux.Server.find_or_create`,
+{meth}`~libtmux.Server.find_or_create_session`,
+{meth}`~libtmux.Session.find_or_create_window`, and
+{meth}`~libtmux.Window.find_or_create_pane` return
+{class}`~libtmux.FoundOrCreated` scopes. A created result owns its resource; a
+reused result leaves it alive. Child lookup matches full names or local pane
+keys and raises on ambiguous matches or command failures. Server creation uses
+a per-call startup nonce before accepting whole-daemon ownership. Known
+receipts retain guarded rollback after client failure, interruption, or failed
+materialization.
+
+Discovery and lifecycle identity checks retain their fields with a `C` client
+locale.
+
+#### Ordinary examples with or without a running server (#771)
+
+{meth}`~libtmux.Server.ensure_running` starts the selected daemon when needed
+and returns the same server handle. It keeps a new daemon alive without a
+bootstrap session and preserves an existing daemon's sessions and
+configuration. The daemon remains available after the handle leaves scope. The
+README's ordinary example creates or reuses a session and window, with test
+endpoint selection and teardown supplied by the external harness.
+
+#### Recovery after failed creation (#771)
+
+Session, window, and pane creation retain the creating daemon's token and
+object ID before decoding snapshots. Failed readback or context entry rolls
+back that resource against the original daemon. Nonzero client results,
+timeouts, and interruptions retain readable creation receipts.
+{exc}`~libtmux.lifecycle.CreationCleanupError` exposes a failed rollback's
+owner for inspection and retry; {exc}`~libtmux.lifecycle.UnknownCreation`
+reports missing or unreadable receipts without claiming that no resource was
+created. Creation reserves `@libtmux_owner_generation`, and an existing
+malformed value fails before the create command.
+
+#### Explicit remote ownership (#771)
+
+Call `.own()` on a server, session, window, or pane to accept destruction
+responsibility. Owners retain the endpoint, daemon token, and object ID, refuse
+replacement daemons, preserve paired body/cleanup failures, and permit retry
+after failed teardown. Adoption reserves the server option
+`@libtmux_owner_generation`; invalid existing values fail acceptance. Session,
+window, and pane contexts use the same ownership behavior. See
+{doc}`topics/context_managers` for complete examples.
+
+`resource.own(timeout=...)` bounds acceptance and cleanup, including time spent
+waiting for another close call. Timed-out clients raise
+{exc}`~libtmux.exc.TmuxCommandTimeout` while bounding output draining and
+reaping to 0.1 additional seconds each, even when another process holds the
+client's output pipes.
+
+#### Client environment isolation and object cleanup (#771)
+
+{class}`~libtmux.Server` accepts `child_environment` overrides and exposes an
+immutable captured mapping. Client launches omit `TMUX` and `TMUX_PANE`
+without changing the host environment. Session, window, and pane scopes target
+object IDs, including after a rename or a move to another parent.
+`BaseExceptionGroup` retains both a body exception and a cleanup exception.
+A failed cleanup can be retried; a prior successful destruction is harmless.
+{func}`~libtmux.test.temporary.temp_window` uses the window scope's cleanup.
+Pytest finalizers retain exact endpoints and report cleanup failures.
+
+{class}`~libtmux.test.environment.EnvironmentVarGuard` restores each key's
+original state after repeated edits, including prior absence and exceptions.
+See {doc}`topics/configuration` for endpoint precedence and the separate
+client and tmux environment APIs.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
