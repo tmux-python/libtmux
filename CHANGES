@@ -61,6 +61,16 @@ spawned tmux client, and {meth}`Server.new_session()
 <libtmux.Server.new_session>` strips `TMUX` from that child mapping instead of
 mutating {data}`os.environ` in the parent process.
 
+### Fixes
+
+#### Retained session sockets across root changes (#954)
+
+{meth}`Server.new_session() <libtmux.Server.new_session>` resolves the named or
+default socket directory once across lookup, replacement, and creation, and
+returned {class}`~libtmux.Session`, {class}`~libtmux.Window`, and
+{class}`~libtmux.Pane` handles retain that socket if `$TMUX_TMPDIR` changes
+later. Failed session creation leaves existing sessions and servers intact.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
