@@ -102,16 +102,11 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
-### Upcoming Default Behavior Changes
-
-| Method | Current Default | Planned Default | Warns Since | Migration |
-|--------|-----------------|-----------------|-------------|-----------|
-| `Server()` without `socket_name` or `socket_path` inside non-default `$TMUX` | Follows `$TMUX` (`_(FutureWarning)_`) | Targets the default server (`-L default`) | 0.72.0 | `Server.from_env()` for `$TMUX`, or `Server(socket_name="default")` |
-
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
 |--------|-------------|-------------|-------|
+| `Server()` without `socket_name` or `socket_path` | Follows `$TMUX` inside a pane | Targets the default server (`-L default`) | 0.73.0 |
 | `Server.__exit__()` (`with Server()`) | Kills the server | Leaves the server running (`kill_on_exit=False`) | 0.69.0 (2026-11-27) |
 | `Session.new_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
 | `Window.split_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
@@ -123,6 +118,50 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.73.0: Bare `Server()` targets the default server (#840)
+
+### Bare `Server()` targets `-L default` instead of following `$TMUX` (#840)
+
+Constructing {class}`~libtmux.Server` without `socket_name` or `socket_path` now
+passes `-L default` so every inventory read, command, and
+{meth}`Server.new_session() <libtmux.Server.new_session>` call addresses the
+`default` tmux server under `$TMUX_TMPDIR` regardless of `$TMUX`. Following the
+0.72.0 `FutureWarning` (#960), `Server()` no longer warns or follows `$TMUX`.
+`Server.new_session()` also passes a `TMUX`-free child environment to the
+spawned client instead of temporarily mutating {data}`os.environ`.
+
+**Who is affected:** code running inside a pane on a non-default server (`tmux
+-L <name>` or `tmux -S <path>`) that relied on bare `Server()` to reach the
+enclosing pane's server. Switch to {meth}`Server.from_env()
+<libtmux.Server.from_env>`.
+
+**Before:**
+
+```python
+from libtmux import Server
+
+# Previously followed `$TMUX` inside a pane; now targets `-L default`:
+server = Server()
+```
+
+**After:**
+
+```python
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd(  # doctest: +HIDE
+...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
+... ).stdout[0]
+>>> with monkeypatch.context() as m:
+...     m.setenv("TMUX", f"{socket_path},1,0")
+...     enclosing = TmuxServer.from_env()
+...     bare = TmuxServer()
+...     bare_args = bare._socket_args()
+>>> enclosing.socket_path == socket_path
+True
+>>> bare_args
+['-Ldefault']
+```
 
 ## libtmux 0.72.0: Bare `Server()` inside a non-default `$TMUX` pane (#960)
 
