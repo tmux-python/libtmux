@@ -95,6 +95,14 @@ cursor absent
 >>> _ = quick_pane.send_vt_input("enter")
 ```
 
+One-shot capture reports bracketed paste through
+`DecMode.BRACKETED_PASTE in captured.frame.modes` (and raw
+`captured.metadata.get("bracketed_paste_flag")`). When tmux omits the state,
+`captured.fidelity.unavailable` includes `bracketed_paste_flag` and
+`DecMode.BRACKETED_PASTE` is absent from `captured.frame.modes`. On those
+servers, attach with {meth}`~libtmux.Pane.observe_vt` before the application
+enables `?2004` to observe the mode change.
+
 ## Page through captured scrollback (`frame.viewport()`)
 
 When `history_lines` retains primary scrollback (`None` for full history or a
