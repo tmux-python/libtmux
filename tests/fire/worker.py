@@ -51,13 +51,15 @@ def _exit_worker(folder: pathlib.Path, token: str, status: str) -> int:
     return int(status)
 
 
-def _write_tail(folder: pathlib.Path) -> None:
+def _write_tail(folder: pathlib.Path, prefix_bytes: int) -> None:
     _wait(folder, "write")
     payload = (folder / "payload").read_bytes()
-    sys.stdout.buffer.write(payload[:1])
-    sys.stdout.buffer.flush()
-    (folder / "writing").touch()
-    sys.stdout.buffer.write(payload[1:])
+    if prefix_bytes:
+        sys.stdout.buffer.write(payload[:prefix_bytes])
+        sys.stdout.buffer.flush()
+        (folder / "prefix-flushed").touch()
+        _wait(folder, "finish")
+    sys.stdout.buffer.write(payload[prefix_bytes:])
     sys.stdout.buffer.flush()
 
 
@@ -77,7 +79,7 @@ def _main() -> int:
         case "exit":
             return _exit_worker(folder, token, sys.argv[4])
         case "write-tail":
-            _write_tail(folder)
+            _write_tail(folder, int(sys.argv[4]))
     return 0
 
 
