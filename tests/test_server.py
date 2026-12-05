@@ -3528,3 +3528,54 @@ def test_custom_wildcard_server_cmd_rejects_server_timeout_configuration(
     scoped_sess = TmuxSession(server=stock_timed, session_id="$1")
     with pytest.raises(NotImplementedError, match="explicit timeout"):
         scoped_sess.cmd("display-message", "-p", "hi")
+
+
+def test_bare_server_warns_on_non_default_inherited_tmux(
+    monkeypatch: pytest.MonkeyPatch,
+    session: Session,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Bare ``Server()`` warns only when ``$TMUX`` changes the target."""
+    socket_path = session.server.cmd(
+        "display-message",
+        "-p",
+        "#{socket_path}",
+    ).stdout[0]
+
+    with monkeypatch.context() as m:
+        m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
+        with pytest.warns(FutureWarning, match=r"Server\.from_env\(\)") as caught:
+            inherited_server = Server()
+
+        assert len(caught) == 1
+        assert socket_path in str(caught[0].message)
+        assert "socket_name='default'" in str(caught[0].message)
+        assert inherited_server._socket_args() == []
+        assert inherited_server.is_alive()
+
+        recwarn.clear()
+        explicit_env_server = Server.from_env()
+        explicit_default = Server(socket_name="default")
+        assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+        assert explicit_env_server.socket_path == socket_path
+        assert explicit_default.socket_name == "default"
+
+
+def test_bare_server_does_not_warn_outside_tmux_or_on_default_socket(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Bare ``Server()`` stays quiet when ``$TMUX`` is unset or names ``default``."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+
+    recwarn.clear()
+    _ = Server()
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+
+    default_sock = tmp_path.resolve() / f"tmux-{os.geteuid()}" / "default"
+    monkeypatch.setenv("TMUX", f"{default_sock},1234,0")
+    recwarn.clear()
+    _ = Server()
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
