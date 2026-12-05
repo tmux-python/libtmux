@@ -39,6 +39,29 @@ def test_send_keys(session: Session) -> None:
     assert "c-a" not in pane_contents, "should not print to pane"
 
 
+def test_send_keys_raises_before_enter_on_quiet_failure(tmp_path: pathlib.Path) -> None:
+    """Report the literal send's exit status before sending Enter."""
+    from libtmux import Pane
+    from libtmux.server import Server
+
+    binary = tmp_path / "tmux"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *"send-keys "*" Enter") : > "$0.entered";;\n'
+        "  *) exit 7;;\n"
+        "esac\n"
+    )
+    binary.chmod(0o700)
+    server = Server(socket_path=tmp_path / "socket", tmux_bin=binary)
+    pane = Pane(server=server, pane_id="%0")
+
+    with pytest.raises(exc.LibTmuxException, match="send-keys: exited with status 7"):
+        pane.send_keys("echo readiness", literal=True)
+
+    assert not binary.with_suffix(".entered").exists()
+
+
 @pytest.mark.parametrize(
     ("text", "literal"),
     [("-n hello", False), ("-n hello", True), ("--help", True)],
