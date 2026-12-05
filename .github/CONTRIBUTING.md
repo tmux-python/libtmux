@@ -132,6 +132,39 @@ Include doctests in the watch loop:
 $ uv run ptw . --now --doctest-modules
 ```
 
+### FIRE reference case
+
+Run the orchestration case against the `tmux` on your `PATH`. Set
+`LIBTMUX_TEST_TMUX` to select a specific executable for the case.
+
+```console
+$ uv run pytest tests/test_fire.py -v
+```
+
+The case sends each job a unique input. The jobs record every byte
+through a delimiter that native tmux queues after both sends.
+The jobs hold at `progress A` and `progress B`, giving the capture
+calls distinct expected rows. They then erase those rows and produce
+identical captures with `done` in the first row. Each phase uses a
+title change to mark the boundary in the byte sink and tmux grid.
+The test checks for sink EOF before releasing either job. It holds
+the pane's PTY slave open read-only while tmux reports the child
+status, then closes the descriptor and checks the retained dead pane.
+A missing status leaves the exit check unresolved.
+
+The case uses public libtmux calls on a foreground tmux server owned
+by the test. The test reaps the server before writing its verdict.
+Find the input receipts, raw pane bytes, native exit samples and
+`evidence.json` in pytest's temporary directory. The test disables
+automatic reruns to preserve the first verdict.
+
+The controls change B's reported status to 0 and withhold it in a
+separate evaluation. The expected outcomes are a failed exit check
+and an indeterminate run, with the screen check passing in both.
+This case covers the output before the title marker. Final bytes at
+exit and stream gaps across reconnects need separate cases.
+[FIRE issue](https://github.com/tmux-python/libtmux/issues/956)
+
 ### Native tmux in CI
 
 The test workflow builds the versions in its existing matrix. Stable
