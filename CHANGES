@@ -47,6 +47,22 @@ True
 
 ### What's new
 
+#### Async commands and recorded replies (#738)
+
+Use {class}`~libtmux.aio.AsyncServer` and
+{class}`~libtmux.aio.AsyncSubprocessEngine` for awaitable commands.
+{func}`~libtmux.aio.adispatch_batch` accepts an ordered set of requests.
+Synchronous imports keep `asyncio` unloaded.
+
+Command vectors in an async batch inherit the server timeout. Explicit
+requests retain their own deadlines. Async command results share the classic
+decoded line view, and async session listings preserve multiline paths.
+
+{class}`~libtmux.test.RecordingEngine` pairs each completed call with its
+reply. JSON tapes preserve binary output and distinguish explicit inputs and
+command options. {class}`~libtmux.test.ReplayEngine` raises
+{exc}`~libtmux.exc.UnscriptedCommand` for an unrecorded request.
+
 #### Pluggable raw-byte command engines (#739)
 
 With {class}`~libtmux.engine.SubprocessEngine`, read `raw_stdout` and

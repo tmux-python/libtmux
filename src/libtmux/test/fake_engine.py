@@ -14,6 +14,7 @@ from libtmux._internal.protocols import (
     SupportsTmuxVersion,
 )
 from libtmux.engine import TmuxEngine, TmuxRequest, TmuxResult
+from libtmux.test.replay import Exchange, SerializedTape, _request_digest
 
 if t.TYPE_CHECKING:
     from libtmux._internal.connection import ServerConnection
@@ -153,6 +154,7 @@ class RecordingEngine:
         self._inner = inner
         self.requests: list[TmuxRequest] = []
         self.results: list[TmuxResult] = []
+        self._exchanges: list[Exchange] = []
         self.batches: list[tuple[TmuxRequest, ...]] = []
 
     @property
@@ -182,6 +184,7 @@ class RecordingEngine:
         clone = RecordingEngine(rebound)
         clone.requests = self.requests
         clone.results = self.results
+        clone._exchanges = self._exchanges
         clone.batches = self.batches
         return clone
 
@@ -208,20 +211,58 @@ class RecordingEngine:
             raise TypeError(msg)
         return self._inner.spawn_client(request)
 
+    def _record(self, request: TmuxRequest, key: str, result: TmuxResult) -> None:
+        self.results.append(result)
+        self._exchanges.append(
+            Exchange(
+                request.commands,
+                TmuxResult(
+                    argv=result.argv,
+                    stdout=result.stdout,
+                    stderr=result.stderr,
+                    returncode=result.returncode,
+                ),
+                key,
+            )
+        )
+
     def execute(self, request: TmuxRequest) -> TmuxResult:
-        """Record *request*, forward to ``inner.execute``, and record result."""
+        """Record the request and pair the returned result with that call."""
+        key = _request_digest(request)
         self.requests.append(request)
         result = self._inner.execute(request)
-        self.results.append(result)
+        self._record(request, key, result)
         return result
 
     def execute_batch(self, requests: t.Sequence[TmuxRequest]) -> list[TmuxResult]:
-        """Record batch and forward to ``inner.execute_batch`` when supported."""
+        """Record completed exchanges from a batch in result order."""
         batch = tuple(requests)
         self.batches.append(batch)
         if isinstance(self._inner, SupportsBatchExecution):
+            keys = [_request_digest(request) for request in batch]
             self.requests.extend(batch)
             results = self._inner.execute_batch(batch)
-            self.results.extend(results)
+            if len(results) != len(batch):
+                msg = "engine returned a different number of results than requests"
+                raise ValueError(msg)
+            for request, key, result in zip(batch, keys, results, strict=True):
+                self._record(request, key, result)
             return results
         return [self.execute(req) for req in batch]
+
+    @property
+    def tape(self) -> tuple[Exchange, ...]:
+        """Completed exchanges, in the order their replies were recorded."""
+        return tuple(self._exchanges)
+
+    def to_dict(self) -> SerializedTape:
+        """Serialize recorded exchanges into a JSON-compatible dictionary."""
+        tmux_ver = (
+            self._inner.tmux_version()
+            if isinstance(self._inner, SupportsTmuxVersion)
+            else None
+        )
+        return {
+            "tmux_version": tmux_ver,
+            "exchanges": [exchange.to_dict() for exchange in self.tape],
+        }
