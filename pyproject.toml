@@ -146,6 +146,7 @@ include = [
   "src",
   "tests",
   "docs",
+  "scripts",
   ".github/scripts",
   "conftest.py",
 ]
@@ -239,6 +240,8 @@ extend-select = [
   "D",
   # Require `from __future__ import annotations` for modern type syntax — https://docs.astral.sh/ruff/rules/future-rewritable-type-annotation/
   "FA100",
+  # Require specific error codes on `# type: ignore[...]` — https://docs.astral.sh/ruff/rules/blanket-type-ignore/
+  "PGH003",
 ]
 ignore = [
   # Avoid trailing-comma rule conflicting with ruff formatter — https://docs.astral.sh/ruff/rules/missing-trailing-comma/

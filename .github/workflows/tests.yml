@@ -89,6 +89,9 @@ jobs:
       - name: Type-check the matrix Python
         run: uv run ty check --python-version "$UV_PYTHON"
 
+      - name: Check declared workarounds
+        run: PYTHONDONTWRITEBYTECODE=1 uv run python -B scripts/check_workarounds.py
+
       - name: Print python versions
         run: |
           python -V
