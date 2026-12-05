@@ -111,16 +111,11 @@ sections below for detailed migration examples and code samples.
 | `libtmux.common` | `has_minimum_version()` | `Server.raise_if_dead()` | 0.72.0 | _(warning)_ |
 | `libtmux.common` | `TMUX_MIN_VERSION` / `TMUX_MAX_VERSION` | Compatibility matrix (`docs/compatibility.md`) | 0.72.0 | _(warning)_ |
 
-### Upcoming Default Behavior Changes
-
-| Method | Current Default | Planned Default | Warns Since | Migration |
-|--------|-----------------|-----------------|-------------|-----------|
-| `Server.sessions`, `attached_sessions`, `windows`, `panes`, `clients`, `is_alive()` on `< 3.3a` daemon | Returns `[]` or `False` (`_(FutureWarning)_`) | Raises `exc.VersionTooLow` | 0.72.0 | Restart older tmux daemons after upgrading to `>= 3.3a`, or call `Server.raise_if_dead()` |
-
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
 |--------|-------------|-------------|-------|
+| `Server.sessions`, `attached_sessions`, `windows`, `panes`, `clients`, `is_alive()` on `< 3.3a` daemon | Returns `[]` or `False` | Raises `exc.VersionTooLow` | 0.73.0 |
 | `Server.__exit__()` (`with Server()`) | Kills the server | Leaves the server running (`kill_on_exit=False`) | 0.69.0 (2026-11-27) |
 | `Session.new_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
 | `Window.split_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
@@ -132,6 +127,49 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.73.0: Lenient `Server` reads raise `VersionTooLow` on `< 3.3a` daemons (#777)
+
+### `Server` and `Window` read accessors raise `VersionTooLow` against `< 3.3a` servers (#777)
+
+Following the 0.72.0 `FutureWarning` (#958),
+{attr}`Server.sessions <libtmux.Server.sessions>`,
+{attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`,
+{attr}`Server.windows <libtmux.Server.windows>`,
+{attr}`Server.panes <libtmux.Server.panes>`,
+{attr}`Server.clients <libtmux.Server.clients>`,
+{meth}`Server.is_alive() <libtmux.Server.is_alive>`, and
+{attr}`Window.linked_sessions <libtmux.Window.linked_sessions>` now raise
+{exc}`~libtmux.exc.VersionTooLow` when connected to a tmux server older than
+`3.3a` instead of returning `[]` or `False`. Missing sockets, stopped daemons,
+and other non-version errors continue returning empty results or `False`.
+
+**Who is affected:** status monitors, shell-completion helpers, and dashboards
+that read `server.sessions` or `server.is_alive()` on machines where an older
+`< 3.3a` daemon is still running in memory after a package upgrade. Restart the
+tmux daemon after saving sessions, or catch
+{exc}`~libtmux.exc.VersionTooLow`.
+
+**Before:**
+
+```python
+# Returned [] (with FutureWarning in 0.72.0) against a 3.2a daemon:
+sessions = server.sessions
+```
+
+**After:**
+
+```python
+>>> from libtmux import exc
+>>> try:
+...     sessions = server.sessions
+...     supported = True
+... except exc.VersionTooLow:
+...     sessions = []
+...     supported = False
+>>> supported
+True
+```
 
 ## libtmux 0.72.0: Connected-daemon version checks and `libtmux.common` version helpers (#958)
 

@@ -15,23 +15,48 @@ Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supporte
 
 ### Breaking changes
 
+#### Lenient `Server` and `Window` reads raise `VersionTooLow` below 3.3a (#966)
+
+{attr}`Server.sessions <libtmux.Server.sessions>`,
+{attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`,
+{attr}`Server.windows <libtmux.Server.windows>`,
+{attr}`Server.panes <libtmux.Server.panes>`,
+{attr}`Server.clients <libtmux.Server.clients>`,
+{meth}`Server.is_alive() <libtmux.Server.is_alive>`, and
+{attr}`Window.linked_sessions <libtmux.Window.linked_sessions>` raise
+{exc}`~libtmux.exc.VersionTooLow` when connected to a tmux server older than
+`3.3a` instead of returning `[]` or `False`. Other list failures continue
+returning empty results. See {doc}`/compatibility` and {doc}`migration`.
+
+Before:
+
+```python
+# Returned [] against a pre-3.3a server:
+sessions = server.sessions
+```
+
+After:
+
+```python
+>>> from libtmux import exc
+>>> try:
+...     sessions = server.sessions
+...     supported = True
+... except exc.VersionTooLow:
+...     sessions = []
+...     supported = False
+>>> supported
+True
+```
+
 #### Commands check the tmux 3.3a minimum against the server (#965)
 
 Commands, {class}`~libtmux.common.tmux_cmd`, and
 {meth}`Server.raise_if_dead() <libtmux.Server.raise_if_dead>` now check the
 release of the connected tmux server rather than `tmux -V` on `PATH`, raising
 {exc}`~libtmux.exc.VersionTooLow` before sending anything to a server older
-than `3.3a` (including `3.3` without its patch letter). Lenient read accessors
-({attr}`Server.sessions <libtmux.Server.sessions>`,
-{attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`,
-{attr}`Server.windows <libtmux.Server.windows>`,
-{attr}`Server.panes <libtmux.Server.panes>`,
-{attr}`Server.clients <libtmux.Server.clients>`,
-{meth}`Server.is_alive() <libtmux.Server.is_alive>`, and
-{attr}`Window.linked_sessions <libtmux.Window.linked_sessions>`) emit a
-{class}`FutureWarning` and return `[]` or `False` ahead of propagating
-{exc}`~libtmux.exc.VersionTooLow` (#777). See {doc}`/compatibility` and
-{doc}`migration`.
+than `3.3a` (including `3.3` without its patch letter). See
+{doc}`/compatibility` and {doc}`migration`.
 
 Before:
 
