@@ -252,15 +252,6 @@ class Pane(
         :class:`Pane`
             The pane instance
         """
-        if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Pane currently kills it on "
-                "exit; a future release will leave looked-up handles running "
-                "unless kill_on_exit=True. Pass kill_on_exit=True to keep "
-                "teardown, or kill_on_exit=False to preserve the pane now.",
-                FutureWarning,
-                stacklevel=2,
-            )
         return self
 
     def __exit__(
@@ -269,7 +260,7 @@ class Pane(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the pane unless ``kill_on_exit=False``.
+        """Exit the context, killing the pane when owned or ``kill_on_exit=True``.
 
         Parameters
         ----------
@@ -280,7 +271,7 @@ class Pane(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        should_kill = True if self.kill_on_exit is None else self.kill_on_exit
+        should_kill = self._created if self.kill_on_exit is None else self.kill_on_exit
         if (
             should_kill
             and self.pane_id is not None
