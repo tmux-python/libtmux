@@ -13,6 +13,16 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### `FutureWarning` when bare `Server()` follows a non-default `$TMUX` (#961)
+
+Constructing {class}`~libtmux.Server` without `socket_name` or `socket_path`
+emits a {class}`FutureWarning` when `$TMUX` points to a socket other than the
+`default` server. Call {meth}`Server.from_env() <libtmux.Server.from_env>` to
+connect to the enclosing pane's server, or pass `socket_name="default"` to
+target the default server explicitly. See {doc}`migration`.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)

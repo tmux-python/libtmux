@@ -39,10 +39,15 @@ mapping you hand `from_env` in tests instead of touching the real
 environment.
 
 tmux reads `TMUX` too — it is how tmux notices you are already inside a
-session and guards against nesting one. {meth}`Server.new_session()
-<libtmux.Server.new_session>` unsets it for the length of that one call
-and restores it afterward, so creating a session from inside a pane works
-without you arranging anything.
+session and guards against nesting one. A bare {class}`~libtmux.Server`
+constructed with neither `socket_name` nor `socket_path` currently follows
+`TMUX` and emits a {class}`FutureWarning` when `TMUX` names a socket other than
+the `default` server; reach for {meth}`Server.from_env()
+<libtmux.Server.from_env>` when you want the enclosing pane's server, or pass
+`socket_name="default"` to target the default server explicitly.
+{meth}`Server.new_session() <libtmux.Server.new_session>` unsets `TMUX` for the
+length of that one call and restores it afterward, so creating a session from
+inside a pane works without you arranging anything.
 
 That leaves the two variables that *are* yours to set, and most people
 set neither. `TMUX_TMPDIR` is tmux's own — the directory it keeps sockets
