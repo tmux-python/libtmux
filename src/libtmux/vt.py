@@ -315,7 +315,7 @@ def capture_window_vt(
     """
     _require_libvt()
     from libvt.config import DEFAULT_LIMITS
-    from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY, tmux_profile
+    from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY
     from libvt.contrib.tmux.window import (
         build_tmux_window_capture_command,
         build_tmux_window_list_command,
@@ -346,18 +346,18 @@ def capture_window_vt(
         tmux_version=ver_str,
         include_saved_primary=include_saved_primary,
         history_lines=history_lines,
+        include_layout=True,
     )
     cap_proc = window.server.cmd(*cap_cmd.argv, timeout=timeout)
     if cap_proc.stderr:
         raise_if_stderr(cap_proc, "capture-pane")
 
-    eff_profile = tmux_profile(ver_str) if profile is None else profile
     eff_policy = TMUX_CAPTURE_POLICY if policy is None else policy
     eff_limits = DEFAULT_LIMITS if limits is None else limits
     return cap_cmd.parse(
         cap_proc.stdout,
         scrollback=scrollback,
-        profile=eff_profile,
+        profile=profile,
         policy=eff_policy,
         limits=eff_limits,
     )
