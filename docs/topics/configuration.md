@@ -40,14 +40,13 @@ environment.
 
 tmux reads `TMUX` too — it is how tmux notices you are already inside a
 session and guards against nesting one. A bare {class}`~libtmux.Server`
-constructed with neither `socket_name` nor `socket_path` currently follows
-`TMUX` and emits a {class}`FutureWarning` when `TMUX` names a socket other than
-the `default` server; reach for {meth}`Server.from_env()
-<libtmux.Server.from_env>` when you want the enclosing pane's server, or pass
-`socket_name="default"` to target the default server explicitly.
-{meth}`Server.new_session() <libtmux.Server.new_session>` unsets `TMUX` for the
-length of that one call and restores it afterward, so creating a session from
-inside a pane works without you arranging anything.
+constructed with neither `socket_name` nor `socket_path` passes `-L default` so
+an inherited `TMUX` never redirects it to another server; reach for
+{meth}`Server.from_env() <libtmux.Server.from_env>` when you want the enclosing
+pane's server instead. {meth}`Server.new_session() <libtmux.Server.new_session>`
+omits `TMUX` from the child client's environment without touching
+{data}`os.environ`, so creating a session from inside a pane works safely across
+threads.
 
 That leaves the two variables that *are* yours to set, and most people
 set neither. `TMUX_TMPDIR` is tmux's own — the directory it keeps sockets
