@@ -21,7 +21,7 @@ import pytest
 from libtmux import Format, Server, __version__
 from libtmux.test.retry import retry_until
 
-from .fire.support import existing_server_client
+from .fire.support import existing_server_client, read_server_identity
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable
@@ -543,13 +543,7 @@ def test_fire_distinguishes_pane_output_and_job_exit(
             try:
                 owned_pid = str(daemon.pid)
                 evidence.bind("server_identity", owned_pid)
-                started = _wait_for(
-                    lambda: socket.exists() or daemon.poll() is not None, bool
-                )
-                assert started and socket.exists(), (
-                    "The private tmux socket did not open."
-                )
-                server_sample = native("display-message", "-p", "#{pid}|#{version}")
+                server_sample = read_server_identity(executable, socket, daemon)
                 pid, separator, daemon_version = (
                     server_sample.decode("ascii", errors="backslashreplace")
                     .strip()
