@@ -28,6 +28,7 @@ from libtmux._internal.env import (
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.support import versions
 from libtmux._internal.support.capabilities import capability_since
 from libtmux._internal.types import StrPath
 from libtmux.client import Client
@@ -36,11 +37,8 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
-    _raise_if_unusable_tmux,
     _resolve_timeout,
     _validate_timeout,
-    get_version,
-    has_gte_version,
     raise_if_stderr,
     tmux_cmd,
 )
@@ -86,12 +84,32 @@ def _is_daemon_not_up_error(stderr_text: str) -> bool:
     )
 
 
+def _warn_unsupported_daemon_read(
+    accessor: str,
+    error: exc.VersionTooLow,
+    *,
+    stacklevel: int = 3,
+) -> None:
+    """Emit ``FutureWarning`` when a lenient read reaches a ``< 3.3a`` daemon."""
+    warnings.warn(
+        f"{accessor} connected to an unsupported tmux server ({error}) and "
+        "currently returns an empty/false result; a future release will raise "
+        "VersionTooLow. Restart the tmux server after upgrading tmux to 3.3a "
+        "or newer, or call Server.raise_if_dead() to surface VersionTooLow "
+        "now.",
+        FutureWarning,
+        stacklevel=stacklevel,
+    )
+
+
 def _fetch_or_empty(
     server: Server,
     list_cmd: ListCmd,
     list_extra_args: ListExtraArgs = None,
     # Match `fetch_objs(filter=...)` keyword name — https://docs.astral.sh/ruff/rules/builtin-argument-shadowing/
     filter: str | Format | None = None,  # noqa: A002
+    *,
+    accessor: str = "Server",
 ) -> OutputsRaw:
     """Wrap :func:`fetch_objs`: treat a not-yet-started server as empty.
 
@@ -109,6 +127,9 @@ def _fetch_or_empty(
         )
     except exc.TmuxCommandTimeout:
         raise
+    except exc.VersionTooLow as error:
+        _warn_unsupported_daemon_read(accessor, error, stacklevel=4)
+        return []
     except exc.LibTmuxException as e:
         if e.args and _is_daemon_not_up_error(str(e.args[0])):
             return []
@@ -658,6 +679,7 @@ class Server(
             _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
+        self._version_cache = versions.VersionCache()
         self._windows: list[WindowDict] = []
         self._panes: list[PaneDict] = []
 
@@ -870,6 +892,9 @@ class Server(
         """
         try:
             res = self.cmd("list-sessions")
+        except exc.VersionTooLow as error:
+            _warn_unsupported_daemon_read("Server.is_alive()", error)
+            return False
         except Exception:
             return False
         return res.returncode == 0
@@ -908,29 +933,39 @@ class Server(
             Honours :attr:`timeout` and raises
             :exc:`~libtmux.exc.TmuxCommandTimeout` when the probe times out.
         """
-        resolved = self.tmux_bin or shutil.which("tmux")
-        if resolved is None:
+        result = self.cmd("list-sessions")
+        if result.returncode:
+            raise subprocess.CalledProcessError(
+                result.returncode,
+                result.cmd,
+                output="\n".join(result.stdout),
+                stderr="\n".join(result.stderr),
+            )
+
+    def _version_endpoint(self) -> tuple[str, list[str]]:
+        binary = self.tmux_bin or shutil.which("tmux")
+        if binary is None:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
+        # Selectors come from _socket_args(), which measures the socket path
+        # and joins each flag to its value ("-Lname"). Commands are cached
+        # under the flag and value apart, so split them to share one entry.
+        selectors: list[str] = []
+        for arg in self._socket_args():
+            selectors.extend((arg[:2], arg[2:]))
+        return binary, selectors
 
-        cmd_args: list[str] = [*self._socket_args(), "list-sessions"]
-        if self.config_file:
-            cmd_args.insert(0, f"-f{self.config_file}")
+    def _get_version(self) -> str:
+        binary, selectors = self._version_endpoint()
+        if versions.active_deadline() is None and self._timeout is not None:
+            with versions.deadline_scope([binary, *selectors], self._timeout):
+                return versions.endpoint_version(
+                    binary, selectors, cache=self._version_cache
+                )
+        return versions.endpoint_version(binary, selectors, cache=self._version_cache)
 
-        list_cmd = [resolved, *cmd_args]
-        try:
-            subprocess.check_call(
-                list_cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=self._timeout,
-            )
-        except subprocess.TimeoutExpired:
-            assert self._timeout is not None
-            raise exc.TmuxCommandTimeout(list_cmd, self._timeout) from None
-        except OSError as error:
-            _raise_if_unusable_tmux(error)
-            raise
+    def _has_gte_version(self, minimum: str) -> bool:
+        return versions.is_at_least(self._get_version(), minimum)
 
     #
     # Command
@@ -1139,6 +1174,7 @@ class Server(
             *cmd_args,
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
+            _version_cache=self._version_cache,
         )
 
     @property
@@ -1188,6 +1224,8 @@ class Server(
     def kill(self) -> None:
         """Kill tmux server.
 
+        An absent endpoint returns without dispatching or starting a daemon.
+
         >>> svr = Server(socket_name="testing")
         >>> svr
         Server(socket_name=testing)
@@ -1203,7 +1241,15 @@ class Server(
         >>> svr.is_alive()
         False
         """
+        # Liveness is read afresh; the kill then reuses the version that read checked.
+        self._version_cache.clear()
+        binary, selectors = self._version_endpoint()
+        version = versions.live_version(binary, selectors)
+        if version is None:
+            return
+        self._version_cache.put(binary, selectors, version)
         proc = self.cmd("kill-server")
+        self._version_cache.clear()
         if proc.stderr:
             stderr_text = " ".join(str(line) for line in proc.stderr)
             if _is_daemon_not_up_error(stderr_text):
@@ -1351,7 +1397,7 @@ class Server(
 
         Raises
         ------
-        :exc:`~libtmux.exc.VersionTooLow`
+        libtmux.exc.VersionTooLow
             On tmux 3.3a and 3.4, for a shell command run without
             *background*, *as_tmux_command* or *target_pane*. Those releases
             send its output to the pane's copy mode instead of returning it.
@@ -1363,9 +1409,7 @@ class Server(
         """
         captures_output = not (background or as_tmux_command or target_pane)
         output_since = capability_since("run-shell-output-in-copy-mode")
-        if captures_output and not has_gte_version(
-            output_since, tmux_bin=self.tmux_bin
-        ):
+        if captures_output and not self._has_gte_version(output_since):
             # tmux 3.3a and 3.4 send a foreground run-shell's output to the
             # pane's copy mode, not back to the caller.
             msg = f"run_shell output requires tmux {output_since}+"
@@ -1386,17 +1430,14 @@ class Server(
             tmux_args += ("-t", target_pane)
 
         if cwd is not None:
-            expands_cwd = has_gte_version(
+            expands_cwd = self._has_gte_version(
                 capability_since("run-shell-start-directory-format"),
-                tmux_bin=self.tmux_bin,
             )
             if isinstance(cwd, Format) and not expands_cwd:
                 # Before 3.8, tmux uses run-shell -c as given, without expanding it.
                 msg = "cwd=Format(...) requires tmux 3.8+"
                 raise exc.LibTmuxException(msg)
-            if not has_gte_version(
-                capability_since("run-shell-start-directory"), tmux_bin=self.tmux_bin
-            ):
+            if not self._has_gte_version(capability_since("run-shell-start-directory")):
                 warnings.warn(
                     "cwd requires tmux 3.4+, ignoring",
                     stacklevel=2,
@@ -1409,9 +1450,7 @@ class Server(
                 tmux_args += ("-c", str(cwd))
 
         if show_stderr:
-            if has_gte_version(
-                capability_since("run-shell-show-stderr"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("run-shell-show-stderr")):
                 tmux_args += ("-E",)
             else:
                 warnings.warn(
@@ -1422,9 +1461,7 @@ class Server(
         tmux_args += ("--", _format_text(command))
 
         if args:
-            if has_gte_version(
-                capability_since("run-shell-args"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("run-shell-args")):
                 tmux_args += tuple(args)
             else:
                 warnings.warn(
@@ -1659,9 +1696,7 @@ class Server(
             tmux_args += ("-T", key_table)
 
         if format_ is not None:
-            if has_gte_version(
-                capability_since("list-keys-format"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("list-keys-format")):
                 tmux_args += ("-F", format_)
             else:
                 warnings.warn(
@@ -1815,7 +1850,7 @@ class Server(
             tmux_args += ("-t", target_client)
 
         if request_clipboard:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -2005,8 +2040,8 @@ class Server(
         works on 3.3+ but the ``send-keys -K -c <client>`` round-trip
         used here is unreliable on 3.3a:
 
-        >>> from libtmux.common import has_gte_version
-        >>> if has_gte_version("3.4"):
+        >>> from libtmux._internal.support import is_at_least, server_version
+        >>> if is_at_least(server_version(server), "3.4"):
         ...     with control_mode() as ctl:
         ...         server.confirm_before(
         ...             'set -g @cf_test yes',
@@ -2025,7 +2060,7 @@ class Server(
             tmux_args += ("-p", prompt)
 
         if confirm_key is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-c", confirm_key)
             else:
                 warnings.warn(
@@ -2034,7 +2069,7 @@ class Server(
                 )
 
         if default_yes:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-y",)
             else:
                 warnings.warn(
@@ -2115,8 +2150,8 @@ class Server(
         on 3.3+ but the ``send-keys -K -c <client>`` round-trip used
         here is unreliable on 3.3a:
 
-        >>> from libtmux.common import has_gte_version
-        >>> if has_gte_version("3.4"):
+        >>> from libtmux._internal.support import is_at_least, server_version
+        >>> if is_at_least(server_version(server), "3.4"):
         ...     with control_mode() as ctl:
         ...         server.command_prompt(
         ...             "set -g @cp_test '%1'",
@@ -2156,7 +2191,7 @@ class Server(
             tmux_args += ("-F",)
 
         if literal:
-            if has_gte_version("3.6", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.6"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -2165,7 +2200,7 @@ class Server(
                 )
 
         if bspace_exit:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-e",)
             else:
                 warnings.warn(
@@ -2174,7 +2209,7 @@ class Server(
                 )
 
         if no_freeze:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-C",)
             else:
                 warnings.warn(
@@ -2293,7 +2328,7 @@ class Server(
             tmux_args += ("-y", str(y))
 
         if starting_choice is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-C", str(starting_choice))
             else:
                 warnings.warn(
@@ -2302,7 +2337,7 @@ class Server(
                 )
 
         if border_lines is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-b", escape_trailing_separator(border_lines))
             else:
                 warnings.warn(
@@ -2311,7 +2346,7 @@ class Server(
                 )
 
         if style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-s", escape_trailing_separator(style))
             else:
                 warnings.warn(
@@ -2320,7 +2355,7 @@ class Server(
                 )
 
         if border_style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-S", escape_trailing_separator(border_style))
             else:
                 warnings.warn(
@@ -2329,7 +2364,7 @@ class Server(
                 )
 
         if selected_style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-H", escape_trailing_separator(selected_style))
             else:
                 warnings.warn(
@@ -2338,7 +2373,7 @@ class Server(
                 )
 
         if mouse:
-            if has_gte_version("3.5", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.5"):
                 tmux_args += ("-M",)
             else:
                 warnings.warn(
@@ -2572,7 +2607,7 @@ class Server(
             tmux_args += ("-v",)
 
         if no_expand:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -3257,7 +3292,7 @@ class Server(
             del os.environ["TMUX"]
 
         try:
-            tmux_version = str(get_version(tmux_bin=self.tmux_bin))
+            tmux_version = self._get_version()
             _fields, format_string = get_output_format("list-sessions", tmux_version)
 
             tmux_args: tuple[str | int, ...] = (
@@ -3352,9 +3387,11 @@ class Server(
         tmux's ``list-sessions`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no sessions" from "tmux unreachable",
-        call :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A
-        swallowed failure is logged once at ``ERROR`` on ``libtmux.server``; see
+        is configured. Unsupported tmux reports emit :exc:`FutureWarning` and
+        return an empty list ahead of raising :exc:`~libtmux.exc.VersionTooLow`.
+        To distinguish "no sessions" from "tmux unreachable", call
+        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A swallowed
+        failure is logged once at ``ERROR`` on ``libtmux.server``; see
         :ref:`logging`.
         """
         try:
@@ -3364,6 +3401,9 @@ class Server(
             ]
         except exc.TmuxCommandTimeout:
             raise
+        except exc.VersionTooLow as error:
+            _warn_unsupported_daemon_read("Server.sessions", error)
+            return QueryList([])
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-sessions", error)
             return QueryList([])
@@ -3383,6 +3423,7 @@ class Server(
                 server=self,
                 list_cmd="list-windows",
                 list_extra_args=("-a",),
+                accessor="Server.windows",
             )
         ]
 
@@ -3402,6 +3443,7 @@ class Server(
                 server=self,
                 list_cmd="list-panes",
                 list_extra_args=("-a",),
+                accessor="Server.panes",
             )
         ]
 
@@ -3419,10 +3461,11 @@ class Server(
         tmux's ``list-clients`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no clients attached" from "tmux
-        unreachable", call :meth:`Server.is_alive` or
-        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
-        ``ERROR`` on ``libtmux.server``.
+        is configured. Unsupported tmux reports emit :exc:`FutureWarning` and
+        return an empty list ahead of raising :exc:`~libtmux.exc.VersionTooLow`.
+        To distinguish "no clients attached" from "tmux unreachable", call
+        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A swallowed
+        failure is logged once at ``ERROR`` on ``libtmux.server``.
 
         Returns
         -------
@@ -3442,6 +3485,9 @@ class Server(
             ]
         except exc.TmuxCommandTimeout:
             raise
+        except exc.VersionTooLow as error:
+            _warn_unsupported_daemon_read("Server.clients", error)
+            return QueryList([])
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-clients", error)
             return QueryList([])
@@ -3502,6 +3548,7 @@ class Server(
                 server=self,
                 list_cmd="list-sessions",
                 filter=filter,
+                accessor="Server.search_sessions()",
             )
         ]
         return QueryList(sessions)
@@ -3559,6 +3606,7 @@ class Server(
                 list_cmd="list-windows",
                 list_extra_args=("-a",),
                 filter=filter,
+                accessor="Server.search_windows()",
             )
         ]
 
@@ -3620,6 +3668,7 @@ class Server(
                 list_cmd="list-panes",
                 list_extra_args=("-a",),
                 filter=filter,
+                accessor="Server.search_panes()",
             )
         ]
 
