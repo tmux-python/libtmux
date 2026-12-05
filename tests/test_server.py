@@ -2534,7 +2534,7 @@ def test_wait_for_deadline_reaps_only_its_client(
 ) -> None:
     """A missing signal expires with TmuxCommandTimeout and leaves server alive."""
     server.new_session(session_name="bounded-wait", window_command="cat")
-    processes: list[subprocess.Popen[str]] = []
+    processes: list[subprocess.Popen[bytes]] = []
     spawn = subprocess.Popen
 
     def record(
@@ -2542,17 +2542,11 @@ def test_wait_for_deadline_reaps_only_its_client(
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         process = spawn(
             command,
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         processes.append(process)
         return process
@@ -2659,34 +2653,25 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
     """A same-invocation readiness signal precedes the native blocking wait."""
     server.new_session(session_name="registered-wait", window_command="cat")
     spawn = subprocess.Popen
-    clients: list[subprocess.Popen[str]] = []
+    clients: list[subprocess.Popen[bytes]] = []
 
     def record(
         command: list[str],
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         if command[-2:] != ["wait-for", "registered-main"]:
             return spawn(
                 command,
                 stdout=stdout,
                 stderr=stderr,
-                text=text,
-                encoding=encoding,
-                errors=errors,
             )
         prefix = command[:-2]
         client = spawn(
             [*prefix, "wait-for", "-S", "registered-armed", ";", *command[-2:]],
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         clients.append(client)
         try:
@@ -2725,21 +2710,19 @@ def test_wait_for_deadline_closes_a_pipe_held_after_client_exit(
 ) -> None:
     """A pipe holder cannot turn expiry cleanup into an unbounded post-kill drain."""
     spawn = subprocess.Popen
-    clients: list[subprocess.Popen[str]] = []
+    clients: list[subprocess.Popen[bytes]] = []
     holders: list[subprocess.Popen[bytes]] = []
 
-    def record(*_args: object, **_kwargs: object) -> subprocess.Popen[str]:
+    def record(*_args: object, **_kwargs: object) -> subprocess.Popen[bytes]:
         read_fd, write_fd = os.pipe()
         try:
             client = spawn(
                 [sys.executable, "-c", "import time; time.sleep(5)"],
                 stdout=write_fd,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
             )
             clients.append(client)
-            client.stdout = os.fdopen(read_fd, encoding="utf-8")
+            client.stdout = os.fdopen(read_fd, "rb")
             holders.append(spawn(["cat"], stdin=subprocess.PIPE, stdout=write_fd))
         finally:
             os.close(write_fd)
