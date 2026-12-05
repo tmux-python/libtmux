@@ -315,7 +315,11 @@ def _format_path_arg(value: StrPath | Format) -> str:
     return _literal(str(pathlib.Path(value).expanduser()))
 
 
-def _format_text(value: str | Format) -> str:
+class _TmuxTextArg(str):
+    """A tmux text or format argument encoded as UTF-8 regardless of locale."""
+
+
+def _format_text(value: str | Format) -> _TmuxTextArg:
     """Render an argument tmux always expands: both forms reach tmux as written.
 
     >>> _format_text("#{pane_id}")
@@ -324,8 +328,8 @@ def _format_text(value: str | Format) -> str:
     '#{pane_id}-50#{a:37}'
     """
     if isinstance(value, Format):
-        return value.template
-    return value
+        return _TmuxTextArg(value.template)
+    return _TmuxTextArg(value)
 
 
 def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
@@ -427,8 +431,20 @@ def escape_trailing_separator(value: str) -> str:
     'abc\\\\;'
     """
     if value.endswith(";"):
-        return f"{value[:-1]}\\;"
+        escaped = f"{value[:-1]}\\;"
+        if isinstance(value, _TmuxTextArg):
+            return _TmuxTextArg(escaped)
+        return escaped
     return value
+
+
+def _decode_command_output(output: bytes) -> str:
+    """Project subprocess bytes into the historical text view."""
+    return (
+        output.decode("utf-8", errors="backslashreplace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
 
 
 class tmux_cmd:
@@ -504,6 +520,8 @@ class tmux_cmd:
     returncode: int | None
     stdout: list[str]
     stderr: list[str]
+    _raw_stdout: bytes
+    _raw_stderr: bytes
 
     def __init__(
         self,
@@ -525,14 +543,25 @@ class tmux_cmd:
         if log_extra is not None:
             logger.debug("tmux command dispatched", extra=log_extra)
 
+        argv: list[str] | list[str | bytes] = cmd
+        if sys.getfilesystemencoding() != "utf-8" and any(
+            isinstance(c, _TmuxTextArg) for c in args
+        ):
+            argv = [
+                resolved or "tmux",
+                *(
+                    c.encode("utf-8", "surrogateescape")
+                    if isinstance(c, _TmuxTextArg)
+                    else str(c)
+                    for c in args
+                ),
+            ]
+
         try:
             self.process = subprocess.Popen(
-                cmd,
+                argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="backslashreplace",
             )
         except OSError as error:
             _raise_if_unusable_tmux(error)
@@ -578,13 +607,15 @@ class tmux_cmd:
             raise
 
         self.returncode = returncode
+        self._raw_stdout = stdout
+        self._raw_stderr = stderr
 
-        stdout_split = stdout.split("\n")
+        stdout_split = _decode_command_output(stdout).split("\n")
         # remove trailing newlines from stdout
         while stdout_split and stdout_split[-1] == "":
             stdout_split.pop()
 
-        stderr_split = stderr.split("\n")
+        stderr_split = _decode_command_output(stderr).split("\n")
         self.stderr = list(filter(None, stderr_split))  # filter empty values
 
         if "has-session" in cmd and len(self.stderr) and not stdout_split:
@@ -607,6 +638,19 @@ class tmux_cmd:
                     "tmux_stderr_len": len(self.stderr),
                 },
             )
+
+
+def _raw_streams(result: object) -> tuple[bytes, bytes] | None:
+    """Return the byte streams when a command result supplies both."""
+    stdout = getattr(result, "_raw_stdout", None)
+    if not isinstance(stdout, bytes):
+        stdout = getattr(result, "raw_stdout", None)
+    stderr = getattr(result, "_raw_stderr", None)
+    if not isinstance(stderr, bytes):
+        stderr = getattr(result, "raw_stderr", None)
+    if isinstance(stdout, bytes) and isinstance(stderr, bytes):
+        return stdout, stderr
+    return None
 
 
 class _TmuxVersionUnavailable(Exception):
