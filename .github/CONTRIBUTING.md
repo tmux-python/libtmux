@@ -174,22 +174,26 @@ Run the orchestration case against the `tmux` on your `PATH`. Set
 $ uv run pytest tests/test_fire.py -v
 ```
 
-The case sends each job a unique input. The jobs record every byte
-through a delimiter that native tmux queues after both sends.
-The jobs hold at `progress A` and `progress B`, giving the capture
-calls distinct expected rows. They then erase those rows and produce
-identical captures with `done` in the first row. Each phase uses a
-title change to mark the boundary in the byte sink and tmux grid.
+The case checks each pane's native geometry against 24 columns and
+5 rows. Each job records its input through a delimiter that native
+tmux queues after both sends. The distinct `progress A` and
+`progress B` rows establish public capture routing. After the erase,
+the public calls check only the first-row value `done`. Native
+captures establish equality of the full final screens. Each phase
+uses a title change to mark the boundary in the byte sink and tmux
+grid.
 The test checks for sink EOF before releasing either job. It holds
 the pane's PTY slave open read-only while tmux reports the child
 status, then closes the descriptor and checks the retained dead pane.
-A missing status leaves the exit check unresolved.
+A missing or malformed status leaves that exit check unresolved.
 
 The case uses public libtmux calls on a foreground tmux server owned
-by the test. The test reaps the server before writing its verdict.
-Find the input receipts, raw pane bytes, native exit samples and
-`evidence.json` in pytest's temporary directory. The test disables
-automatic reruns to preserve the first verdict.
+by the test. The test reaps the server before writing its verdict and
+records whether cleanup required SIGKILL. Find the input receipts,
+raw pane bytes, exit samples and `evidence.json` in pytest's
+temporary directory. The report names the expected value and its
+observation source even when that observation is unavailable.
+Automatic reruns are disabled.
 
 The controls change B's reported status to 0 and withhold it in a
 separate evaluation. The expected outcomes are a failed exit check
