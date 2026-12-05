@@ -288,6 +288,48 @@ def socket_path_from_env(env: t.Mapping[str, str] | None = None) -> str:
     return parts[0]
 
 
+def inherited_tmux_socket_path(
+    env: t.Mapping[str, str] | None = None,
+) -> pathlib.Path | None:
+    """Return the socket path a bare tmux client inherits from ``$TMUX``.
+
+    tmux reads ``$TMUX`` up to the first comma when ``$TMUX`` is non-empty and
+    does not begin with ``,``; :func:`socket_path_from_env` preserves commas in
+    socket paths for well-formed ``"<socket_path>,<server_pid>,<session_id>"``
+    values. Returns ``None`` when ``$TMUX`` is unset, empty, or starts with a
+    comma.
+
+    Parameters
+    ----------
+    env : :class:`typing.Mapping`, optional
+        Environment to read. Defaults to :data:`os.environ`.
+
+    Returns
+    -------
+    :class:`pathlib.Path` or None
+        Inherited socket path, or ``None`` when ``$TMUX`` selects none.
+
+    Examples
+    --------
+    >>> from libtmux._internal.env import inherited_tmux_socket_path
+    >>> inherited_tmux_socket_path({}) is None
+    True
+
+    >>> inherited_tmux_socket_path({"TMUX": "/tmp/tmux-1000/work,8421,0"})
+    PosixPath('/tmp/tmux-1000/work')
+
+    >>> inherited_tmux_socket_path({"TMUX": ",8421,0"}) is None
+    True
+    """
+    raw = resolve_env(env).get(TMUX, "")
+    if not raw or raw.startswith(","):
+        return None
+    try:
+        return pathlib.Path(socket_path_from_env(env))
+    except exc.NotInsideTmux:
+        return pathlib.Path(raw.partition(",")[0])
+
+
 def resolve_ambient_socket_path(env: t.Mapping[str, str] | None = None) -> pathlib.Path:
     """Resolve the socket a *bare* tmux invocation talks to, in tmux's own order.
 

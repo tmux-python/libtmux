@@ -102,6 +102,12 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
+### Upcoming Default Behavior Changes
+
+| Method | Current Default | Planned Default | Warns Since | Migration |
+|--------|-----------------|-----------------|-------------|-----------|
+| `Server()` without `socket_name` or `socket_path` inside non-default `$TMUX` | Follows `$TMUX` (`_(FutureWarning)_`) | Targets the default server (`-L default`) | 0.72.0 | `Server.from_env()` for `$TMUX`, or `Server(socket_name="default")` |
+
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
@@ -117,6 +123,50 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.72.0: Bare `Server()` inside a non-default `$TMUX` pane (#960)
+
+### Bare `Server()` warns before switching from `$TMUX` to the default server (#840, #960)
+
+Constructing {class}`~libtmux.Server` with neither `socket_name` nor
+`socket_path` while `$TMUX` points to a socket other than the `default` server
+now emits a `FutureWarning`. It still connects to `$TMUX` in this release so
+existing callers continue running, and a future release will route bare
+`Server()` to the `default` server (`-L default`). Outside tmux, or inside a
+pane on the `default` server, `Server()` emits no warning.
+
+**Who is affected:** scripts, CLI tools, and test helpers running inside
+`tmux -L <name>` or `tmux -S <path>` panes that call `Server()` without
+`socket_name` or `socket_path`. Call
+{meth}`Server.from_env() <libtmux.Server.from_env>` to connect to the enclosing
+pane's server, or pass `socket_name="default"` to address the default server
+explicitly.
+
+**Before:**
+
+```python
+from libtmux import Server
+
+# Inside a `tmux -L work` pane, implicitly followed `$TMUX`:
+server = Server()
+```
+
+**After:**
+
+```python
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd(  # doctest: +HIDE
+...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
+... ).stdout[0]
+>>> with monkeypatch.context() as m:
+...     m.setenv("TMUX", f"{socket_path},1,0")
+...     enclosing = TmuxServer.from_env()
+...     default_srv = TmuxServer(socket_name="default")
+>>> enclosing.socket_path == socket_path
+True
+>>> default_srv.socket_name
+'default'
+```
 
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
