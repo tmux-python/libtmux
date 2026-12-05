@@ -38,6 +38,7 @@ from libtmux.common import (
     _literal,
     _raise_if_unusable_tmux,
     _resolve_timeout,
+    _Utf8OutputArg,
     _validate_timeout,
     get_version,
     has_gte_version,
@@ -1131,7 +1132,7 @@ class Server(
                 raise exc.UnknownColorOption
 
         cmd_args: list[StrPath | int] = (
-            ["-t", str(target), *args] if target is not None else [*args]
+            ["-t", target, *args] if target is not None else [*args]
         )
 
         return tmux_cmd(
@@ -1181,7 +1182,10 @@ class Server(
         if exact:
             target_session = f"={target_session}"
 
-        proc = self.cmd("has-session", target=target_session)
+        proc = self.cmd(
+            "has-session",
+            target=escape_trailing_separator(_format_text(target_session)),
+        )
 
         return bool(not proc.returncode)
 
@@ -1229,15 +1233,14 @@ class Server(
         ``exact=None`` behaves like ``False`` and warns only when the bare name
         has no exact match but tmux would still resolve it.
         """
-        if isinstance(target_session, int) or target_session.startswith(("$", "=")):
+        if isinstance(target_session, int):
             return target_session
-        if exact:
-            return f"={target_session}"
-        if exact is False:
-            return target_session
-        if self.has_session(target_session, exact=True):
-            return f"={target_session}"
-        if self.has_session(target_session, exact=False):
+
+        if target_session.startswith(("$", "=")) or exact is False:
+            target = target_session
+        elif exact or self.has_session(target_session, exact=True):
+            target = f"={target_session}"
+        elif self.has_session(target_session, exact=False):
             warnings.warn(
                 f"session target {target_session!r} matches by prefix or "
                 "pattern; a future release matches names exactly. Pass "
@@ -1245,8 +1248,11 @@ class Server(
                 FutureWarning,
                 stacklevel=3,
             )
-            return target_session
-        return f"={target_session}"
+            target = target_session
+        else:
+            target = f"={target_session}"
+
+        return _format_text(target)
 
     def kill_session(
         self,
@@ -1403,7 +1409,9 @@ class Server(
                 )
             elif expands_cwd:
                 # From 3.8, tmux expands run-shell -c as a format.
-                start = cwd.template if isinstance(cwd, Format) else _literal(str(cwd))
+                start = (
+                    _format_text(cwd) if isinstance(cwd, Format) else _literal(str(cwd))
+                )
                 tmux_args += ("-c", start)
             else:
                 tmux_args += ("-c", str(cwd))
@@ -2563,7 +2571,7 @@ class Server(
         tmux_args: tuple[str, ...] = ()
 
         if get_text:
-            tmux_args += ("-p",)
+            tmux_args += (_Utf8OutputArg("-p"),)
 
         if all_formats:
             tmux_args += ("-a",)
@@ -2590,7 +2598,7 @@ class Server(
             tmux_args += ("-d", str(delay))
 
         if format_string is not None:
-            tmux_args += ("-F", escape_trailing_separator(format_string))
+            tmux_args += ("-F", escape_trailing_separator(_format_text(format_string)))
 
         if cmd:
             tmux_args += ("--", escape_trailing_separator(_format_text(cmd)))
@@ -2697,9 +2705,9 @@ class Server(
             tmux_args += ("-a",)
 
         if buffer_name is not None:
-            tmux_args += ("-b", buffer_name)
+            tmux_args += ("-b", escape_trailing_separator(_format_text(buffer_name)))
 
-        tmux_args += ("--", data)
+        tmux_args += ("--", escape_trailing_separator(_format_text(data)))
 
         proc = self.cmd("set-buffer", *tmux_args)
 
@@ -2727,9 +2735,9 @@ class Server(
         tmux_args: tuple[str, ...] = ()
 
         if buffer_name is not None:
-            tmux_args += ("-b", buffer_name)
+            tmux_args += ("-b", escape_trailing_separator(_format_text(buffer_name)))
 
-        proc = self.cmd("show-buffer", *tmux_args)
+        proc = self.cmd(_Utf8OutputArg("show-buffer"), *tmux_args)
 
         raise_if_stderr(proc, "show-buffer")
 
@@ -2752,7 +2760,7 @@ class Server(
         tmux_args: tuple[str, ...] = ()
 
         if buffer_name is not None:
-            tmux_args += ("-b", buffer_name)
+            tmux_args += ("-b", escape_trailing_separator(_format_text(buffer_name)))
 
         proc = self.cmd("delete-buffer", *tmux_args)
 
@@ -2791,11 +2799,11 @@ class Server(
             tmux_args += ("-a",)
 
         if buffer_name is not None:
-            tmux_args += ("-b", buffer_name)
+            tmux_args += ("-b", escape_trailing_separator(_format_text(buffer_name)))
 
         destination = pathlib.Path(path).expanduser()
         # tmux expands the path as a format; keep it literal.
-        tmux_args += (_literal(str(destination)),)
+        tmux_args += (escape_trailing_separator(_literal(str(destination))),)
 
         # tmux creates the file world-readable under the usual umask. Create
         # it first so a new file is owner-only; "-" is tmux's stdout.
@@ -2843,9 +2851,9 @@ class Server(
         tmux_args: tuple[str, ...] = ()
 
         if buffer_name is not None:
-            tmux_args += ("-b", buffer_name)
+            tmux_args += ("-b", escape_trailing_separator(_format_text(buffer_name)))
 
-        tmux_args += (_format_path_arg(path),)
+        tmux_args += (escape_trailing_separator(_format_path_arg(path)),)
 
         proc = self.cmd("load-buffer", *tmux_args)
 
@@ -2924,12 +2932,12 @@ class Server(
         tmux_args: tuple[str, ...] = ()
 
         if format_string is not None:
-            tmux_args += ("-F", escape_trailing_separator(format_string))
+            tmux_args += ("-F", escape_trailing_separator(_format_text(format_string)))
 
         if filter is not None:
-            tmux_args += ("-f", _format_text(filter))
+            tmux_args += ("-f", escape_trailing_separator(_format_text(filter)))
 
-        proc = self.cmd("list-buffers", *tmux_args)
+        proc = self.cmd(_Utf8OutputArg("list-buffers"), *tmux_args)
 
         raise_if_stderr(proc, "list-buffers")
 
@@ -3226,7 +3234,12 @@ class Server(
 
             if self.has_session(session_name):
                 if kill_session:
-                    proc = self.cmd("kill-session", target=f"={session_name}")
+                    proc = self.cmd(
+                        "kill-session",
+                        target=escape_trailing_separator(
+                            _format_text(session_name, prefix="=")
+                        ),
+                    )
                     raise_if_stderr(proc, "kill-session")
                     logger.info(
                         "existing session killed",
@@ -3260,10 +3273,10 @@ class Server(
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
             _fields, format_string = get_output_format("list-sessions", tmux_version)
 
-            tmux_args: tuple[str | int, ...] = (
-                "-P",
-                f"-F{format_string}",
-            )
+            reply_format = _format_text(format_string, prefix="-F")
+            if not attach:
+                reply_format = _Utf8OutputArg(reply_format)
+            tmux_args: tuple[str | int, ...] = ("-P", reply_format)
 
             if detach_others:
                 tmux_args += ("-D",)
@@ -3276,7 +3289,7 @@ class Server(
 
             if session_name is not None:
                 tmux_args += (
-                    escape_trailing_separator(f"-s{_format_arg(session_name)}"),
+                    escape_trailing_separator(_format_arg(session_name, prefix="-s")),
                 )
 
             if not attach:
@@ -3299,10 +3312,12 @@ class Server(
 
             if environment:
                 for k, v in environment.items():
-                    tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                    tmux_args += (
+                        escape_trailing_separator(_format_text(f"-e{k}={v}")),
+                    )
 
             if window_command:
-                tmux_args += (escape_trailing_separator(window_command),)
+                tmux_args += (escape_trailing_separator(_format_text(window_command)),)
 
             if not attach:
                 if self._timeout is not None:
