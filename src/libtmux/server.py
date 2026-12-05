@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import typing as t
@@ -37,6 +38,7 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_unusable_tmux,
+    _raw_streams,
     _resolve_timeout,
     _validate_timeout,
     get_version,
@@ -66,11 +68,45 @@ if t.TYPE_CHECKING:
     import types
     from typing import Self, TypeAlias
 
-    from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
+    from libtmux.neo import ListCmd, ListExtraArgs, OutputRaw, OutputsRaw
 
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+_NEW_SESSION_REPLY_PREFIX = "libtmux-session|"
+
+
+def _parse_new_session_reply(
+    proc: tmux_cmd, fields: tuple[str, ...], tmux_version: str
+) -> OutputRaw:
+    """Parse the creation record before any output from the after hook."""
+    streams = _raw_streams(proc)
+    if streams is None:
+        # Custom command results can still provide their original text view.
+        text = "\n".join(proc.stdout)
+        if not text.startswith(_NEW_SESSION_REPLY_PREFIX):
+            return parse_output(text, "list-sessions", tmux_version)
+        raw = (text + "\n").encode("utf-8", errors="surrogateescape")
+    else:
+        raw, _ = streams
+
+    prefix = _NEW_SESSION_REPLY_PREFIX.encode("ascii")
+    values = raw.removeprefix(prefix).split(b"|", len(fields))
+    if (
+        raw.startswith(prefix)
+        and len(values) == len(fields) + 1
+        and values[-1].startswith(b"\n")
+        and re.fullmatch(rb"\$[0-9]+", values[fields.index("session_id")])
+    ):
+        return {
+            field: value.replace(b"!p", b"|")
+            .replace(b"!e", b"!")
+            .decode("utf-8", errors="surrogateescape")
+            for field, value in zip(fields, values[:-1], strict=True)
+        }
+    msg = "tmux output could not be parsed: expected a complete creation reply"
+    raise exc.LibTmuxException(msg, subcommand="new-session")
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -3126,8 +3162,12 @@ class Server(
     ) -> Session:
         """Create new session, returns new :class:`Session`.
 
-        Uses ``-P`` flag to print session info, ``-F`` for return formatting
-        returns new Session object.
+        The ID, name, and working directory come from the creation reply.
+        The path preserves embedded line feeds. tmux 3.4, 3.5, and 3.5a
+        render carriage returns as a backslash followed by the letter r.
+        Output printed by an ``after-new-session`` hook follows the record.
+        When the client reports failure, the daemon may already have created
+        the session. The method sends the creation command once.
 
         ``$ tmux new-session -d`` will create the session in the background
         ``$ tmux new-session -Ad`` will move to the session name if it already
@@ -3258,7 +3298,10 @@ class Server(
 
         try:
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
-            _fields, format_string = get_output_format("list-sessions", tmux_version)
+            fields, _ = get_output_format("list-sessions", tmux_version)
+            format_string = _NEW_SESSION_REPLY_PREFIX + "".join(
+                f"#{{s/!/!e/;s/[|]/!p/:{field}}}|" for field in fields
+            )
 
             tmux_args: tuple[str | int, ...] = (
                 "-P",
@@ -3315,13 +3358,18 @@ class Server(
 
             raise_if_stderr(proc, "new-session")
 
-            session_stdout = proc.stdout[0]
+            if proc.returncode != 0:
+                msg = (
+                    f"tmux exited with status {proc.returncode}. "
+                    "The server may have created a session."
+                )
+                raise exc.LibTmuxException(msg, subcommand="new-session")
+
+            session_data = _parse_new_session_reply(proc, fields, tmux_version)
 
         finally:
             if env:
                 os.environ["TMUX"] = env
-
-        session_data = parse_output(session_stdout, "list-sessions", tmux_version)
 
         session = Session(server=self, **session_data)
 
