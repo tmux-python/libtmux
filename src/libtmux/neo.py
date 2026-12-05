@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import re
 import typing as t
 from collections.abc import Iterable
 
 from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
+from libtmux._internal.support import versions
 from libtmux.common import (
     _resolve_timeout,
-    get_version,
     raise_if_stderr,
     tmux_cmd,
 )
@@ -260,8 +261,9 @@ def _token_scope(field_name: str) -> str:
 def _normalize_tmux_version(version: str) -> LooseVersion:
     """Convert a tmux version string into a comparable :class:`LooseVersion`.
 
-    tmux master is reported as ``"master"`` (or e.g. ``"3.6a-master"``);
-    treat it as larger than any tagged release.
+    Numbered reports select their release's format catalog. Bare ``"master"``
+    selects the complete catalog for offline inspection; it never passes a
+    daemon's version check.
 
     Examples
     --------
@@ -270,7 +272,12 @@ def _normalize_tmux_version(version: str) -> LooseVersion:
     True
     >>> _normalize_tmux_version("3.3a") < _normalize_tmux_version("3.6a")
     True
+    >>> _normalize_tmux_version("3.3a-master") == _normalize_tmux_version("3.3")
+    True
     """
+    release = re.match(r"(?:next-)?(\d+\.\d+)", version)
+    if release is not None:
+        return LooseVersion(release[1])
     if "master" in version.lower():
         return LooseVersion("99.0")
     return LooseVersion(version)
@@ -903,7 +910,7 @@ class Obj:
         # parse_output omits empty values, so a field tmux emptied is absent.
         fields, _ = get_output_format(
             list_cmd,
-            str(get_version(tmux_bin=self.server.tmux_bin)),
+            self.server._get_version(),
         )
         for k in fields:
             if k not in obj:
@@ -1175,27 +1182,31 @@ def fetch_objs(
     True
     """
     effective_timeout = _resolve_timeout(timeout, server.timeout)
-    tmux_version = str(get_version(tmux_bin=server.tmux_bin))
-    _fields, format_string = get_output_format(list_cmd, tmux_version)
+    socket_args = server._socket_args()
+    probe_cmd = [server.tmux_bin or "tmux", *socket_args, list_cmd]
+    with versions.deadline_scope(probe_cmd, effective_timeout):
+        tmux_version = server._get_version()
+        _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    tmux_cmds: list[str | int] = [
-        *server._socket_args(),
-        list_cmd,
-    ]
+        tmux_cmds: list[str | int] = [
+            *socket_args,
+            list_cmd,
+        ]
 
-    if list_extra_args is not None and isinstance(list_extra_args, Iterable):
-        tmux_cmds.extend(list(list_extra_args))
+        if list_extra_args is not None and isinstance(list_extra_args, Iterable):
+            tmux_cmds.extend(list(list_extra_args))
 
-    if filter is not None:
-        tmux_cmds.extend(["-f", str(filter)])
+        if filter is not None:
+            tmux_cmds.extend(["-f", str(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+        tmux_cmds.append(f"-F{format_string}")
 
-    proc = tmux_cmd(
-        *tmux_cmds,
-        tmux_bin=server.tmux_bin,
-        timeout=effective_timeout,
-    )
+        proc = tmux_cmd(
+            *tmux_cmds,
+            tmux_bin=server.tmux_bin,
+            timeout=effective_timeout,
+            _version_cache=server._version_cache,
+        )
 
     raise_if_stderr(proc, list_cmd)
 
@@ -1412,7 +1423,7 @@ def fetch_obj(
             list_extra_args=list_extra_args,
             timeout=timeout,
         )
-    except exc.TmuxCommandTimeout:
+    except (exc.TmuxCommandTimeout, exc.VersionTooLow):
         raise
     except exc.LibTmuxException as e:
         # Scoped missing targets arrive on stderr; keep lookup semantics aligned.
