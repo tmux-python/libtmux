@@ -47,6 +47,21 @@ True
 
 ### What's new
 
+#### Typed command descriptors and bounded native command chains (#683)
+
+{mod}`libtmux.commands` adds {class}`~libtmux.commands.CommandSpec`,
+{class}`~libtmux.commands.CommandCall`, {class}`~libtmux.commands.CommandChain`,
+{class}`~libtmux.commands.CommandChainResult`, and {func}`~libtmux.commands.command`
+alongside {meth}`~libtmux.Server.cmd_sequence` and {meth}`~libtmux.Server.chain`.
+Decorated wrapper methods (`Session.rename_session`, `Window.rename_window`,
+`Window.select`, `Pane.select`, `Pane.set_title`, `Pane.clear_history`,
+`Server.bind_key`, `Server.unbind_key`, `Server.list_keys`, and
+`EnvironmentMixin` setters) keep their normal call signatures while
+`.as_command(...)` builds structured command calls that pack within tmux's
+16,364-byte and 1,000-argument `MSG_COMMAND` limits, preserve literal trailing
+`;` characters, stop at the first failing batch without replay, and refresh
+`refresh="after_success"` objects once after completion.
+
 #### Pluggable raw-byte command engines (#739)
 
 With {class}`~libtmux.engine.SubprocessEngine`, read `raw_stdout` and
