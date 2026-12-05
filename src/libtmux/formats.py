@@ -30,6 +30,14 @@ import typing as t
 _FORMAT_ESCAPES = {ord(char): f"#{{a:{ord(char)}}}" for char in "#%,}"}
 
 
+# Keep repeated metacharacters compact within tmux's command buffer.
+_SESSION_LOOKUP_MARKERS = "\x01\x02\x03"
+_SESSION_LOOKUP_TRANSLATION = str.maketrans("#%}", _SESSION_LOOKUP_MARKERS)
+_SESSION_LOOKUP_LITERAL = (
+    "#{s|\x01|#{l:#{a:35}}|;s|\x02|#{l:#{a:37}}|;s|\x03|#{l:#{a:125}}|;l:"
+)
+
+
 def _escape_format(text: str) -> str:
     """Return *text* written so that tmux expands it back to exactly *text*.
 
@@ -353,6 +361,19 @@ class Format:
     def __repr__(self) -> str:
         """Show the format as it would be written."""
         return f"Format({self.template!r})"
+
+
+def _session_lookup_format(name: str) -> Format:
+    """Ask tmux for a bit indicating whether this literal session name exists."""
+    escaped = _escape_format(name)
+    if escaped != name and not any(
+        marker in name for marker in _SESSION_LOOKUP_MARKERS
+    ):
+        compact = (
+            _SESSION_LOOKUP_LITERAL + name.translate(_SESSION_LOOKUP_TRANSLATION) + "}"
+        )
+        escaped = min(escaped, compact, key=len)
+    return Format(f"#{{N/s:{escaped}}}")
 
 
 FORMAT_SEPARATOR = os.environ.get("LIBTMUX_TMUX_FORMAT_SEPARATOR", "␞")
