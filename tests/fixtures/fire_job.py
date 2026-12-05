@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import array
+import fcntl
 import os
 import pathlib
+import select
 import signal
 import sys
+import termios
 import time
 import tty
 
@@ -57,6 +61,12 @@ def _sink(output: pathlib.Path, *, hold_reader: bool = False) -> None:
         if hold_reader:
             signal.alarm(60)
             output.with_suffix(".armed").touch()
+            select.select([0], [], [])
+            count = array.array("i", [0])
+            fcntl.ioctl(0, termios.FIONREAD, count)
+            observation = output.with_suffix(".pending.tmp")
+            observation.write_text(str(count[0]), encoding="ascii")
+            observation.replace(output.with_suffix(".pending"))
             _wait_for_gate(output.parent, "read")
         while chunk := os.read(0, 4096):
             stream.write(chunk)
