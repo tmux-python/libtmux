@@ -123,8 +123,17 @@ def test_candidates_rank_against_a_feature_floor(version: str, allowed: bool) ->
         "raw-write",
         "raw-batch",
         "server",
+        "alive",
         "raise-if-dead",
         "kill",
+        "sessions",
+        "attached-sessions",
+        "windows",
+        "panes",
+        "clients",
+        "search-sessions",
+        "linked-sessions",
+        "query",
     ],
 )
 def test_older_daemon_refused_before_dispatch(
@@ -166,78 +175,33 @@ def test_older_daemon_refused_before_dispatch(
                 "list-sessions",
                 tmux_bin="/test/tmux",
             )
+        elif route == "alive":
+            server.is_alive()
         elif route == "kill":
             server.kill()
         elif route == "raise-if-dead":
             server.raise_if_dead()
+        elif route == "sessions":
+            _ = server.sessions
+        elif route == "attached-sessions":
+            _ = server.attached_sessions
+        elif route == "windows":
+            _ = server.windows
+        elif route == "panes":
+            _ = server.panes
+        elif route == "clients":
+            _ = server.clients
+        elif route == "search-sessions":
+            _ = server.search_sessions()
+        elif route == "linked-sessions":
+            _ = Window(server=server, window_id="@1").linked_sessions
+        elif route == "query":
+            QueryList([server]).filter(sessions__noeq=[])
         else:
             server.cmd("new-session", "-d")
     assert len(probes) == 1
     assert probes[0][-4:-1] == ["-N", "run-shell", "-C"]
     assert probes[0][-1].endswith("#{version}")
-
-
-@pytest.mark.parametrize(
-    ("route", "expected_label"),
-    [
-        ("alive", "Server.is_alive()"),
-        ("sessions", "Server.sessions"),
-        ("attached-sessions", "Server.sessions"),
-        ("windows", "Server.windows"),
-        ("panes", "Server.panes"),
-        ("clients", "Server.clients"),
-        ("search-sessions", "Server.search_sessions()"),
-        ("linked-sessions", "Window.linked_sessions"),
-        ("query", "Server.sessions"),
-    ],
-)
-def test_older_daemon_lenient_reads_warn_and_return_empty(
-    monkeypatch: pytest.MonkeyPatch,
-    route: str,
-    expected_label: str,
-) -> None:
-    """Lenient read accessors emit ``FutureWarning`` and return empty/false."""
-    probes: list[list[str]] = []
-
-    def probe(argv: list[str]) -> subprocess.CompletedProcess[str]:
-        probes.append(argv)
-        return _reply(argv, "3.3")
-
-    def dispatch(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> t.NoReturn:
-        pytest.fail("requested process started below the minimum")
-
-    monkeypatch.setattr(versions, "_run", probe)
-    monkeypatch.setattr(subprocess, "Popen", dispatch)
-    server = Server(tmux_bin="/test/tmux", socket_path="/private/socket")
-    readers: dict[str, t.Callable[[], object]] = {
-        "alive": server.is_alive,
-        "sessions": lambda: server.sessions,
-        "attached-sessions": lambda: server.attached_sessions,
-        "windows": lambda: server.windows,
-        "panes": lambda: server.panes,
-        "clients": lambda: server.clients,
-        "search-sessions": server.search_sessions,
-        "linked-sessions": lambda: (
-            Window(server=server, window_id="@1").linked_sessions
-        ),
-        "query": lambda: QueryList([server]).filter(sessions__noeq=[]),
-    }
-    with pytest.warns(FutureWarning, match=r"3\.3") as caught:
-        value = readers[route]()
-    assert value == (False if route == "alive" else [])
-    expected_count = 2 if route == "query" else 1
-    assert len(caught) == expected_count
-    assert expected_label in str(caught[0].message)
-    assert len(probes) == expected_count
-    assert probes[0][-4:-1] == ["-N", "run-shell", "-C"]
 
 
 def test_version_check_fires_no_user_hooks(server: Server) -> None:
@@ -671,10 +635,10 @@ def test_native_older_daemon_refuses_every_route_without_effects(
                 "kill-server",
                 tmux_bin=supported,
             )
-        with pytest.warns(FutureWarning, match=r"3\.3a"):
-            assert server.sessions == []
-        with pytest.warns(FutureWarning, match=r"3\.3a"):
-            assert server.is_alive() is False
+        with pytest.raises(exc.VersionTooLow):
+            _ = server.sessions
+        with pytest.raises(exc.VersionTooLow):
+            server.is_alive()
         assert (
             _native(
                 older, rejection_socket, "show-options", "-gqv", "@forbidden"
