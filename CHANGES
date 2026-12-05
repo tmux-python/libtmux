@@ -13,6 +13,16 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Get or create a window or session by name (#920)
+
+{meth}`~libtmux.Session.get_or_create_window` returns the session's window with
+that name, or creates it. {meth}`~libtmux.Server.get_or_create_session` does
+the same for sessions, and returns the session another caller created when tmux
+refuses a duplicate. The creation arguments apply only when something is
+created.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
