@@ -5,6 +5,8 @@ from __future__ import annotations
 import dataclasses
 import os
 import pathlib
+import shlex
+import shutil
 import subprocess
 import sys
 import typing as t
@@ -20,6 +22,7 @@ from libtmux._internal.invocation import (
     MAX_PACKED_ARGV_COUNT,
     flatten_commands,
 )
+from libtmux._internal.protocols import SupportsTmuxVersion
 from libtmux.common import has_gte_version, tmux_cmd
 from libtmux.engine import (
     ControlModeEngine,
@@ -432,8 +435,9 @@ def test_daemon_guard_fences_stale_server_generation(
 
 def test_exec_engine_wraps_prefix_and_scopes_server_equality(
     session: Session,
+    tmp_path: pathlib.Path,
 ) -> None:
-    """ExecEngine prepends wrapper argv and keeps distinct endpoints unequal."""
+    """ExecEngine covers docker, ssh, kubectl, and sandbox wrappers end to end."""
     sock_name = session.server.socket_name
     assert sock_name is not None
 
@@ -446,6 +450,156 @@ def test_exec_engine_wraps_prefix_and_scopes_server_equality(
     srv_a = Server(socket_name="shared", engine=ExecEngine(("env", "HOST=a")))
     srv_b = Server(socket_name="shared", engine=ExecEngine(("env", "HOST=b")))
     assert srv_a != srv_b
+
+    # Shim docker, ssh (space-joining remote shell), and sandbox wrappers.
+    bin_dir = tmp_path / "shims"
+    bin_dir.mkdir()
+    real_tmux = shutil.which("tmux")
+    assert real_tmux is not None
+    log_file = tmp_path / "shim_calls.txt"
+
+    docker_shim = bin_dir / "docker"
+    docker_shim.write_text(
+        f"#!/bin/sh\n"
+        f"# args: exec -i [-u user] container cmd...\n"
+        f'printf "docker:%s\\n" "$*" >> {shlex.quote(str(log_file))}\n'
+        f"shift 2\n"
+        f'if [ "$1" = "-u" ]; then shift 2; fi\n'
+        f"shift 1\n"
+        f'if [ "$1" = "tmux" ]; then shift 1; exec {shlex.quote(real_tmux)} "$@"; fi\n'
+        f'exec "$@"\n',
+        encoding="utf-8",
+    )
+    docker_shim.chmod(0o755)
+
+    ssh_shim = bin_dir / "ssh"
+    ssh_shim.write_text(
+        f"#!/bin/sh\n"
+        f'printf "ssh:%s\\n" "$*" >> {shlex.quote(str(log_file))}\n'
+        f"while [ $# -gt 0 ]; do\n"
+        f'  case "$1" in -p) shift 2 ;; *) host="$1"; shift; break ;; esac\n'
+        f"done\n"
+        f'remote_cmd="$*"\n'
+        f"PATH={shlex.quote(str(pathlib.Path(real_tmux).parent))}:$PATH "
+        f'/bin/sh -c "$remote_cmd"\n',
+        encoding="utf-8",
+    )
+    ssh_shim.chmod(0o755)
+
+    sandbox_shim = bin_dir / "sandbox-exec"
+    sandbox_shim.write_text(
+        f"#!/bin/sh\n"
+        f'printf "sandbox:%s\\n" "$*" >> {shlex.quote(str(log_file))}\n'
+        f'while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done\n'
+        f'[ "$1" = "--" ] && shift\n'
+        f'if [ "$1" = "tmux" ]; then shift 1; '
+        f'TERM=xterm-256color exec {shlex.quote(real_tmux)} "$@"; fi\n'
+        f'exec "$@"\n',
+        encoding="utf-8",
+    )
+    sandbox_shim.chmod(0o755)
+
+    # Point prefix[0] directly at the shims so host PATH never interferes.
+    docker_eng = ExecEngine(
+        (str(docker_shim), "exec", "-i", "-u", "ci", "worker"),
+        endpoint=ExecEngine.docker("worker", user="ci").endpoint,
+    )
+    ssh_quoted = ExecEngine(
+        (str(ssh_shim), "-p", "2222", "ci@host"),
+        shell=True,
+        endpoint=ExecEngine.ssh("ci@host", options=("-p", "2222")).endpoint,
+    )
+    ssh_unquoted = ExecEngine(
+        (str(ssh_shim), "ci@host"),
+        shell=False,
+    )
+    sandbox_eng = ExecEngine.sandbox((str(sandbox_shim), "--ro-bind", "/", "/", "--"))
+
+    assert ExecEngine.kubectl("web-0", namespace="prod", container="app").prefix == (
+        "kubectl",
+        "exec",
+        "-i",
+        "-n",
+        "prod",
+        "-c",
+        "app",
+        "web-0",
+        "--",
+    )
+
+    awkward = ("a b", "it's", 'say "hi"', "$HOME", "semi;colon", "back\\slash")
+    for label, eng in (
+        ("docker", docker_eng),
+        ("ssh", ssh_quoted),
+        ("sandbox", sandbox_eng),
+    ):
+        remote_srv = Server(socket_name=sock_name, engine=eng)
+        assert isinstance(remote_srv.engine, SupportsTmuxVersion)
+        assert remote_srv.engine.tmux_version() is not None
+        for idx, val in enumerate(awkward):
+            key = f"EXEC_{label.upper()}_{idx}"
+            set_res = remote_srv.engine.execute(
+                TmuxRequest(commands=(("set-buffer", "-b", key, "--", val),))
+            )
+            assert set_res.returncode == 0
+            stored = session.server.cmd("save-buffer", "-b", key, "-").raw_stdout
+            assert stored.decode("utf-8") == val
+
+        # Binary stdin round-trip through transport.
+        payload = bytes(range(256))
+        res = remote_srv.engine.execute(
+            TmuxRequest.from_args(
+                "load-buffer",
+                "-b",
+                f"buf_{label}",
+                "-",
+                stdin=payload,
+            )
+        )
+        assert res.returncode == 0
+        saved = remote_srv.engine.execute(
+            TmuxRequest.from_args("save-buffer", "-b", f"buf_{label}", "-")
+        )
+        assert saved.stdout == payload
+
+    # Without shell=True, space-joining ssh corrupts awkward values.
+    unquoted_srv = Server(socket_name=sock_name, engine=ssh_unquoted)
+    mismatches = 0
+    for idx, val in enumerate(awkward):
+        key = f"EXEC_UNQUOTED_{idx}"
+        set_res = unquoted_srv.engine.execute(
+            TmuxRequest(commands=(("set-buffer", "-b", key, "--", val),))
+        )
+        saved_unquoted = session.server.cmd("save-buffer", "-b", key, "-")
+        if (
+            set_res.returncode != 0
+            or saved_unquoted.returncode != 0
+            or saved_unquoted.raw_stdout.decode("utf-8", errors="replace") != val
+        ):
+            mismatches += 1
+    assert mismatches > 0
+
+    # Reject empty or option-injecting leading-dash targets on transport helpers.
+    for bad in ("", "   ", "-oProxyCommand=evil"):
+        with pytest.raises(ValueError, match="ExecEngine"):
+            ExecEngine.ssh(bad)
+        with pytest.raises(ValueError, match="ExecEngine"):
+            ExecEngine.docker(bad)
+        with pytest.raises(ValueError, match="ExecEngine"):
+            ExecEngine.kubectl(bad)
+
+    # spawn_client streams >64 KiB stdin without pipe deadlock.
+    large_payload = b"L" * 131_072
+    with SubprocessEngine.for_server(session.server).spawn_client(
+        TmuxRequest.from_args(
+            "load-buffer", "-b", "large_spawn", "-", stdin=large_payload
+        )
+    ) as spawned:
+        assert spawned.wait(timeout=5.0).returncode == 0
+    assert (
+        session.server.cmd("save-buffer", "-b", "large_spawn", "-").raw_stdout
+        == large_payload
+    )
 
 
 def test_server_engine_configuration_mismatch_and_adoption(
