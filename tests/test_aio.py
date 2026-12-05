@@ -151,11 +151,29 @@ def test_async_subprocess_cancellation_and_timeout_reap_child(
             os.kill(int(pid_file.read_text(encoding="utf-8")), 0)
 
 
-def test_async_server_validates_conflicting_engine_constraints() -> None:
-    """AsyncServer raises EngineConfigurationMismatch on conflicting socket args."""
+def test_async_server_validates_conflicting_engine_constraints(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AsyncServer validates engine conflicts, from_env(), and SocketPathTooLong."""
     pinned = AsyncSubprocessEngine.of(server_args=("-L", "other"))
     with pytest.raises(exc.EngineConfigurationMismatch):
         AsyncServer(socket_name="expected", engine=pinned)
+
+    assert AsyncServer.from_env({"TMUX": "/tmp/tmux-1000/work,99,0"}).socket_path == (
+        "/tmp/tmux-1000/work"
+    )
+    with pytest.raises(exc.NotInsideTmux):
+        AsyncServer.from_env({})
+    with pytest.raises(exc.SocketPathTooLong):
+        AsyncServer(socket_path="/tmp/" + "d" * 130 + "/sock")
+
+    deep = tmp_path / ("d" * 120)
+    deep.mkdir()
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("TMUX_TMPDIR", str(deep))
+    with pytest.raises(exc.SocketPathTooLong):
+        asyncio.run(AsyncServer(socket_name="unbindable").raise_if_dead())
 
 
 def test_recording_and_replay_engine_offline_round_trip(
@@ -405,3 +423,11 @@ def test_recording_tape_pairs_concurrent_replies() -> None:
     replay = ReplayEngine(recorder.tape)
     assert replay.execute(first).stdout == b"first"
     assert replay.execute(second).stdout == b"second"
+
+
+def test_async_server_cmd_batch_rejects_oversized_socket_path() -> None:
+    """AsyncServer.cmd_batch validates -S socket path length before dispatch."""
+    async_srv = AsyncServer(socket_name="batch-sock-check")
+    oversized = "/" + ("s" * 200)
+    with pytest.raises(exc.SocketPathTooLong):
+        asyncio.run(async_srv.cmd_batch([["-S", oversized, "list-sessions"]]))
