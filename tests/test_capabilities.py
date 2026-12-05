@@ -210,6 +210,18 @@ GATE_CASES: list[GateCase] = [
         lambda session: _pane(session).new_pane(),
         None,
     ),
+    GateCase(
+        "wait_for_list_waiters",
+        "wait-for-inspect",
+        lambda session: session.server.list_waiters("gate"),
+        None,
+    ),
+    GateCase(
+        "wait_for_wake_waiter",
+        "wait-for-inspect",
+        lambda session: session.server.wake_waiter("gate", "client-1"),
+        None,
+    ),
 ]
 
 

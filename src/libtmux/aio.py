@@ -29,11 +29,19 @@ from libtmux._internal.invocation import (
 )
 from libtmux._internal.protocols import HasConnection, SupportsTmuxVersion
 from libtmux._internal.support.capabilities import (
+    capability_since,
     extract_version_token,
     normalize_version_for_loose,
+    supports_interval,
 )
 from libtmux._internal.types import StrPath
-from libtmux.common import CmdArg, _command_output_lines, _resolve_timeout
+from libtmux.common import (
+    CmdArg,
+    _command_output_lines,
+    _resolve_timeout,
+    escape_trailing_separator,
+    raise_if_stderr,
+)
 from libtmux.engine import (
     AsyncTmuxEngine,
     TmuxRequest,
@@ -609,3 +617,208 @@ class AsyncServer:
     async def kill(self) -> None:
         """Send ``kill-server`` asynchronously."""
         await self.cmd("kill-server")
+
+    async def _require_wait_for_inspect(self, label: str) -> None:
+        min_ver = capability_since("wait-for-inspect")
+        version = await self._resolve_tmux_version()
+        if version is not None:
+            if not supports_interval(version, since=min_ver):
+                msg = f"{label} requires tmux {min_ver}+ (observed {version})"
+                raise exc.VersionTooLow(msg)
+            return
+        msg = f"{label} requires tmux {min_ver}+"
+        raise exc.VersionTooLow(msg)
+
+    @t.overload
+    async def wait_for(
+        self,
+        channel: str,
+        *,
+        list_waiters: t.Literal[True],
+        lock: None = None,
+        unlock: None = None,
+        set_flag: None = None,
+        wake_waiter: None = None,
+        timeout: None = None,
+    ) -> list[str]: ...
+
+    @t.overload
+    async def wait_for(
+        self,
+        channel: str,
+        *,
+        lock: bool | None = None,
+        unlock: bool | None = None,
+        set_flag: bool | None = None,
+        list_waiters: t.Literal[False] | None = None,
+        wake_waiter: str | None = None,
+        timeout: float | None = None,
+    ) -> None: ...
+
+    @t.overload
+    async def wait_for(
+        self,
+        channel: str,
+        *,
+        lock: bool | None = None,
+        unlock: bool | None = None,
+        set_flag: bool | None = None,
+        list_waiters: bool | None = None,
+        wake_waiter: str | None = None,
+        timeout: float | None = None,
+    ) -> list[str] | None: ...
+
+    async def wait_for(
+        self,
+        channel: str,
+        *,
+        lock: bool | None = None,
+        unlock: bool | None = None,
+        set_flag: bool | None = None,
+        list_waiters: bool | None = None,
+        wake_waiter: str | None = None,
+        timeout: float | None = None,
+    ) -> list[str] | None:
+        """Wait for, signal, lock, or inspect a channel asynchronously.
+
+        Cancelling an awaiting :class:`asyncio.Task` or exceeding *timeout*
+        terminates and reaps the spawned ``tmux wait-for`` client deterministically.
+        On ``tmux >= 3.8``, ``cmd_wait_for_client_lost`` withdraws the cancelled
+        client from the server's waiter and locker queues immediately; on
+        ``tmux < 3.8``, the OS subprocess is reaped while the server retains
+        the disconnected waiter entry until *channel* is signalled or flushed.
+
+        Parameters
+        ----------
+        channel : str
+            Channel name.
+        lock : bool, optional
+            Lock the channel (``-L`` flag).
+        unlock : bool, optional
+            Unlock the channel (``-U`` flag).
+        set_flag : bool, optional
+            Set the channel flag and wake waiters (``-S`` flag).
+        list_waiters : bool, optional
+            List client names currently waiting on or locking *channel*
+            (``-l`` flag, requires ``tmux >= 3.8``). Returns ``list[str]``.
+        wake_waiter : str, optional
+            Wake one named client on *channel* without waking sibling waiters
+            (``-w`` flag, requires ``tmux >= 3.8``).
+        timeout : float, optional
+            Positive finite seconds for an ordinary signal wait, or ``None``
+            (the default) to wait indefinitely even when :attr:`timeout` is set.
+            Immediate actions (*set_flag*, *unlock*, *list_waiters*,
+            *wake_waiter*) inherit :attr:`timeout`.
+
+        Returns
+        -------
+        list[str] | None
+            Waiting and locking client names when ``list_waiters=True``, else
+            ``None``.
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libtmux.aio import AsyncServer, AsyncSubprocessEngine
+        >>> async_srv = AsyncServer(engine=AsyncSubprocessEngine.for_server(server))
+        >>> asyncio.run(async_srv.wait_for("aio_doc_chan", set_flag=True))
+        >>> asyncio.run(async_srv.wait_for("aio_doc_chan", timeout=0.5))
+        """
+        if wake_waiter is not None and not wake_waiter:
+            msg = "wake_waiter must be a non-empty client name"
+            raise ValueError(msg)
+
+        has_inspect = bool(list_waiters) or wake_waiter is not None
+        if (
+            has_inspect
+            and sum(
+                bool(flag)
+                for flag in (
+                    lock,
+                    unlock,
+                    set_flag,
+                    list_waiters,
+                    wake_waiter is not None,
+                )
+            )
+            > 1
+        ):
+            msg = (
+                "list_waiters and wake_waiter cannot be combined with other "
+                "wait-for action flags"
+            )
+            raise ValueError(msg)
+
+        if timeout is not None:
+            validate_timeout(timeout)
+            if lock or unlock or set_flag or has_inspect:
+                msg = "timeout bounds only an ordinary signal wait"
+                raise ValueError(msg)
+
+        if list_waiters:
+            await self._require_wait_for_inspect("list_waiters")
+        elif wake_waiter is not None:
+            await self._require_wait_for_inspect("wake_waiter")
+
+        tmux_args: tuple[str, ...] = ()
+        if list_waiters:
+            tmux_args += ("-l",)
+        elif wake_waiter is not None:
+            tmux_args += ("-w", escape_trailing_separator(wake_waiter))
+        else:
+            if lock:
+                tmux_args += ("-L",)
+            if unlock:
+                tmux_args += ("-U",)
+            if set_flag:
+                tmux_args += ("-S",)
+        tmux_args += (escape_trailing_separator(channel),)
+
+        if timeout is not None:
+            proc = await self.cmd("wait-for", *tmux_args, timeout=timeout)
+        elif ((set_flag or unlock) and not lock) or has_inspect:
+            proc = await self.cmd("wait-for", *tmux_args)
+        else:
+            proc = await self.cmd("wait-for", *tmux_args, timeout=None)
+
+        raise_if_stderr(proc, "wait-for")
+        if list_waiters:
+            return list(proc.stdout)
+        return None
+
+    async def list_waiters(self, channel: str) -> list[str]:
+        r"""List client names waiting on or locking *channel* (``tmux >= 3.8``).
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libtmux.aio import AsyncServer
+        >>> from libtmux.engine import TmuxRequest, TmuxResult
+        >>> class Stub38:
+        ...     endpoint = None
+        ...     def tmux_version(self) -> str:
+        ...         return "3.8"
+        ...     async def execute(self, req: TmuxRequest) -> TmuxResult:
+        ...         return TmuxResult(argv=("tmux",), stdout=b"client-42\n")
+        >>> asyncio.run(AsyncServer(engine=Stub38()).list_waiters("build"))
+        ['client-42']
+        """
+        return await self.wait_for(channel, list_waiters=True)
+
+    async def wake_waiter(self, channel: str, waiter: str) -> None:
+        """Wake one named *waiter* on *channel* (``tmux >= 3.8``).
+
+        Examples
+        --------
+        >>> import asyncio
+        >>> from libtmux.aio import AsyncServer
+        >>> from libtmux.engine import TmuxRequest, TmuxResult
+        >>> class Stub38:
+        ...     endpoint = None
+        ...     def tmux_version(self) -> str:
+        ...         return "3.8"
+        ...     async def execute(self, req: TmuxRequest) -> TmuxResult:
+        ...         return TmuxResult(argv=("tmux", *req.command_args))
+        >>> asyncio.run(AsyncServer(engine=Stub38()).wake_waiter("build", "client-42"))
+        """
+        await self.wait_for(channel, wake_waiter=waiter)

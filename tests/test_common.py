@@ -535,6 +535,7 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
     def record(
         command: list[str],
         *,
+        stdin: int | None = None,
         stdout: int | None = None,
         stderr: int | None = None,
         text: bool = True,
@@ -543,6 +544,7 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
     ) -> subprocess.Popen[str]:
         process = spawn(
             command,
+            stdin=stdin,
             stdout=stdout,
             stderr=stderr,
             text=text,

@@ -328,7 +328,12 @@ def _format_text(value: str | Format) -> str:
     return value
 
 
-def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
+class _HasStderr(t.Protocol):
+    @property
+    def stderr(self) -> Sequence[str]: ...
+
+
+def raise_if_stderr(proc: _HasStderr, subcommand: str) -> None:
     """Raise :exc:`LibTmuxException` tagged with the tmux subcommand on stderr.
 
     When tmux reports that the target does not exist (``can't find pane:

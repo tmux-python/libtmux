@@ -352,13 +352,16 @@ def _run_popen_request(
         if request.stdin is None and proc_env is None and request.cwd is None:
             process: subprocess.Popen[bytes] | subprocess.Popen[str] = subprocess.Popen(
                 cmd_list,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
         else:
             process = subprocess.Popen(
                 cmd_list,
-                stdin=subprocess.PIPE if request.stdin is not None else None,
+                stdin=(
+                    subprocess.PIPE if request.stdin is not None else subprocess.DEVNULL
+                ),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=proc_env,

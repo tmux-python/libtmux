@@ -28,7 +28,7 @@ from libtmux._internal import connection
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
-from libtmux.common import tmux_cmd
+from libtmux.common import has_gte_version, tmux_cmd
 from libtmux.pane import Pane
 from libtmux.server import Server
 from libtmux.window import Window
@@ -2882,6 +2882,131 @@ def test_server_timeout_exempts_ordinary_and_lock_waits_but_bounds_signals(
         wedged.wait_for("wedged-signal", set_flag=True)
     with pytest.raises(exc.TmuxCommandTimeout):
         wedged.wait_for("wedged-lock", unlock=True)
+
+
+def test_wait_for_inspect_validation_and_version_gate() -> None:
+    """list_waiters and wake_waiter validate arguments and require tmux >= 3.8."""
+    from libtmux.test import ReplayEngine
+
+    old_srv = Server(
+        socket_name="old_wait", engine=ReplayEngine((), tmux_version="3.7")
+    )
+    with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.8"):
+        old_srv.list_waiters("chan")
+    with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.8"):
+        old_srv.wake_waiter("chan", "client-1")
+
+    with pytest.raises(ValueError, match="non-empty client name"):
+        old_srv.wake_waiter("chan", "")
+    with pytest.raises(ValueError, match="cannot be combined"):
+        old_srv.wait_for("chan", wake_waiter="client-1", set_flag=True)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        old_srv.wait_for("chan", list_waiters=True, set_flag=True)
+    with pytest.raises(ValueError, match="ordinary signal wait"):
+        old_srv.wait_for("chan", list_waiters=True, timeout=0.5)
+    with pytest.raises(ValueError, match="ordinary signal wait"):
+        old_srv.wait_for("chan", wake_waiter="client-1", timeout=0.5)
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.8"),
+    reason="wait-for -l and -w require tmux >= 3.8",
+)
+def test_wait_for_list_waiters_and_wake_waiter_target_single_client(
+    server: Server,
+) -> None:
+    """list_waiters (-l) enumerates active clients and wake_waiter (-w) wakes one."""
+    from libtmux.test.retry import retry_until
+
+    server.new_session(session_name="wait-inspect", window_command="cat")
+    channel = "shared-inspect-channel"
+    empty_via_flag: list[str] = server.wait_for(channel, list_waiters=True)
+    assert empty_via_flag == []
+    assert server.list_waiters(channel) == []
+
+    woken: list[str] = []
+
+    def _block(tag: str) -> None:
+        server.wait_for(channel, timeout=10.0)
+        woken.append(tag)
+
+    first = threading.Thread(target=_block, args=("first",))
+    second = threading.Thread(target=_block, args=("second",))
+    first.start()
+    try:
+        assert retry_until(lambda: len(server.list_waiters(channel)) == 1)
+        first_client = server.list_waiters(channel)[0]
+        assert first_client.startswith("client-")
+
+        second.start()
+        assert retry_until(lambda: len(server.list_waiters(channel)) == 2)
+        second_clients = [
+            name for name in server.list_waiters(channel) if name != first_client
+        ]
+        assert len(second_clients) == 1
+        second_client = second_clients[0]
+
+        server.wake_waiter(channel, first_client)
+        first.join(timeout=2.0)
+        assert not first.is_alive()
+        assert woken == ["first"]
+        assert server.list_waiters(channel) == [second_client]
+        assert second.is_alive()
+
+        server.wake_waiter(channel, second_client)
+        second.join(timeout=2.0)
+        assert not second.is_alive()
+        assert woken == ["first", "second"]
+        assert server.list_waiters(channel) == []
+    finally:
+        server.wait_for(channel, set_flag=True)
+        first.join(timeout=2.0)
+        if second.ident is not None:
+            second.join(timeout=2.0)
+
+
+@pytest.mark.skipif(
+    not has_gte_version("3.8"),
+    reason="wait-for -l and -w require tmux >= 3.8",
+)
+def test_wait_for_tty_stdin_still_registers_pid_named_client(
+    server: Server,
+) -> None:
+    """SubprocessEngine feeds DEVNULL stdin so tty callers register client-<pid>."""
+    import pty
+
+    from libtmux.test.retry import retry_until
+
+    server.new_session(session_name="wait-tty-stdin", window_command="cat")
+    channel = "tty-stdin-channel"
+    code = (
+        "from libtmux import Server\n"
+        f"srv = Server(socket_name={server.socket_name!r})\n"
+        f"srv.wait_for({channel!r}, timeout=10.0)\n"
+        "print('woken')\n"
+    )
+    master_fd, slave_fd = pty.openpty()
+    child = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=slave_fd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    os.close(slave_fd)
+    try:
+        assert retry_until(lambda: len(server.list_waiters(channel)) == 1)
+        waiters = server.list_waiters(channel)
+        assert waiters[0].startswith("client-")
+        server.wake_waiter(channel, waiters[0])
+        out, err = child.communicate(timeout=5.0)
+        assert child.returncode == 0, err
+        assert out.strip() == "woken"
+    finally:
+        os.close(master_fd)
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=2.0)
 
 
 @pytest.mark.parametrize(

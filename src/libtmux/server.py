@@ -34,12 +34,17 @@ from libtmux._internal.env import (
     socket_path_from_env,
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
-from libtmux._internal.protocols import HasConnection, SupportsConnection
+from libtmux._internal.protocols import (
+    HasConnection,
+    SupportsConnection,
+    SupportsTmuxVersion,
+)
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.support.capabilities import (
     capability_since,
     normalize_version_for_loose,
     probe_daemon_identity,
+    supports_interval,
 )
 from libtmux._internal.types import StrPath
 from libtmux.capabilities import ServerCapabilities
@@ -1656,6 +1661,39 @@ class Server(
             return None
         return proc.stdout
 
+    def _require_wait_for_inspect(self, label: str) -> None:
+        min_ver = capability_since("wait-for-inspect")
+        cached = self._cached_capabilities
+        if cached is not None:
+            if not supports_interval(cached.version, since=min_ver):
+                msg = f"{label} requires tmux {min_ver}+ (observed {cached.version})"
+                raise exc.VersionTooLow(msg)
+            return
+        if self._engine is not None and isinstance(self.engine, SupportsTmuxVersion):
+            version = self.engine.tmux_version()
+            if version is not None:
+                if not supports_interval(version, since=min_ver):
+                    msg = f"{label} requires tmux {min_ver}+ (observed {version})"
+                    raise exc.VersionTooLow(msg)
+                return
+        if not has_gte_version(min_ver, tmux_bin=self.tmux_bin):
+            msg = f"{label} requires tmux {min_ver}+"
+            raise exc.VersionTooLow(msg)
+
+    @t.overload
+    def wait_for(
+        self,
+        channel: str,
+        *,
+        list_waiters: t.Literal[True],
+        lock: None = None,
+        unlock: None = None,
+        set_flag: None = None,
+        wake_waiter: None = None,
+        timeout: None = None,
+    ) -> list[str]: ...
+
+    @t.overload
     def wait_for(
         self,
         channel: str,
@@ -1663,15 +1701,43 @@ class Server(
         lock: bool | None = None,
         unlock: bool | None = None,
         set_flag: bool | None = None,
+        list_waiters: t.Literal[False] | None = None,
+        wake_waiter: str | None = None,
         timeout: float | None = None,
-    ) -> None:
-        """Wait for, signal, or lock a channel via ``$ tmux wait-for``.
+    ) -> None: ...
+
+    @t.overload
+    def wait_for(
+        self,
+        channel: str,
+        *,
+        lock: bool | None = None,
+        unlock: bool | None = None,
+        set_flag: bool | None = None,
+        list_waiters: bool | None = None,
+        wake_waiter: str | None = None,
+        timeout: float | None = None,
+    ) -> list[str] | None: ...
+
+    def wait_for(
+        self,
+        channel: str,
+        *,
+        lock: bool | None = None,
+        unlock: bool | None = None,
+        set_flag: bool | None = None,
+        list_waiters: bool | None = None,
+        wake_waiter: str | None = None,
+        timeout: float | None = None,
+    ) -> list[str] | None:
+        """Wait for, signal, lock, or inspect a channel via ``$ tmux wait-for``.
 
         Ordinary channel waits and ``lock=True`` calls wait indefinitely by
         default even when :attr:`Server.timeout` is set, so a server-wide
         command timeout does not cut short a rendezvous or abandon a queued
-        lock request. Immediate ``set_flag=True`` and ``unlock=True`` calls
-        inherit :attr:`Server.timeout` so a wedged server cannot stall them.
+        lock request. Immediate ``set_flag=True``, ``unlock=True``,
+        ``list_waiters=True``, and ``wake_waiter=...`` calls inherit
+        :attr:`Server.timeout` so a wedged server cannot stall them.
 
         Parameters
         ----------
@@ -1683,21 +1749,36 @@ class Server(
             Unlock the channel (``-U`` flag).
         set_flag : bool, optional
             Set the channel flag and wake waiters (``-S`` flag).
+        list_waiters : bool, optional
+            List client names currently waiting on or locking *channel*
+            (``-l`` flag, requires ``tmux >= 3.8``). Returns ``list[str]``.
+        wake_waiter : str, optional
+            Wake one named client on *channel* without waking sibling waiters
+            (``-w`` flag, requires ``tmux >= 3.8``).
         timeout : float, optional
             Positive finite seconds for an ordinary signal wait, or ``None``
             (the default) to wait indefinitely. Cannot be combined with
-            *lock*, *unlock*, or *set_flag*.
+            *lock*, *unlock*, *set_flag*, *list_waiters*, or *wake_waiter*.
+
+        Returns
+        -------
+        list[str] | None
+            Waiting and locking client names when ``list_waiters=True``, else
+            ``None``.
 
         Raises
         ------
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When *timeout* elapses on an ordinary wait, or :attr:`Server.timeout`
-            elapses on a ``set_flag`` or ``unlock`` call.
+            elapses on an immediate channel action.
+        :exc:`~libtmux.exc.VersionTooLow`
+            When *list_waiters* or *wake_waiter* is used on ``tmux < 3.8``.
         TypeError
             When *timeout* is neither ``int``, ``float``, nor ``None``.
         ValueError
             When *timeout* is non-positive, ``NaN``, infinite, or combined with
-            *lock*, *unlock*, or *set_flag*.
+            an action flag, when *wake_waiter* is empty, or when incompatible
+            action flags are combined.
         NotImplementedError
             When a custom :meth:`Server.cmd` lacks an explicit ``timeout``
             keyword parameter.
@@ -1717,31 +1798,78 @@ class Server(
 
         Notes
         -----
+        Timeout and interrupt paths terminate and reap the local ``tmux``
+        client process immediately. On ``tmux >= 3.8``, ``cmd_wait_for_client_lost``
+        also withdraws the disconnected client from the server's waiter and
+        locker queues; on ``tmux < 3.8``, the child process is reaped locally
+        while the server retains the disconnected waiter entry until *channel*
+        is signalled or the server exits.
+
+        .. versionchanged:: 0.74.0
+
+            Added *list_waiters* (``-l``) and *wake_waiter* (``-w``) for
+            ``tmux >= 3.8``, plus :meth:`list_waiters` and :meth:`wake_waiter`.
+
         .. versionchanged:: 0.70.0
 
             Added ``timeout``.
         """
-        tmux_args: tuple[str, ...] = ()
+        if wake_waiter is not None and not wake_waiter:
+            msg = "wake_waiter must be a non-empty client name"
+            raise ValueError(msg)
 
-        if lock:
-            tmux_args += ("-L",)
-
-        if unlock:
-            tmux_args += ("-U",)
-
-        if set_flag:
-            tmux_args += ("-S",)
-
-        tmux_args += (channel,)
+        has_inspect = bool(list_waiters) or wake_waiter is not None
+        if (
+            has_inspect
+            and sum(
+                bool(flag)
+                for flag in (
+                    lock,
+                    unlock,
+                    set_flag,
+                    list_waiters,
+                    wake_waiter is not None,
+                )
+            )
+            > 1
+        ):
+            msg = (
+                "list_waiters and wake_waiter cannot be combined with other "
+                "wait-for action flags"
+            )
+            raise ValueError(msg)
 
         if timeout is not None:
             _validate_timeout(timeout)
-            if lock or unlock or set_flag:
+            if lock or unlock or set_flag or has_inspect:
                 msg = "timeout bounds only an ordinary signal wait"
                 raise ValueError(msg)
+
+        if list_waiters:
+            self._require_wait_for_inspect("list_waiters")
+        elif wake_waiter is not None:
+            self._require_wait_for_inspect("wake_waiter")
+
+        tmux_args: tuple[str, ...] = ()
+
+        if list_waiters:
+            tmux_args += ("-l",)
+        elif wake_waiter is not None:
+            tmux_args += ("-w", escape_trailing_separator(wake_waiter))
+        else:
+            if lock:
+                tmux_args += ("-L",)
+            if unlock:
+                tmux_args += ("-U",)
+            if set_flag:
+                tmux_args += ("-S",)
+
+        tmux_args += (escape_trailing_separator(channel),)
+
+        if timeout is not None:
             _ensure_server_cmd_supports_timeout(self)
             proc = self.cmd("wait-for", *tmux_args, timeout=timeout)
-        elif (set_flag or unlock) and not lock:
+        elif ((set_flag or unlock) and not lock) or has_inspect:
             if self._timeout is not None:
                 _ensure_server_cmd_supports_timeout(self)
             proc = self.cmd("wait-for", *tmux_args)
@@ -1751,6 +1879,84 @@ class Server(
             proc = self.cmd("wait-for", *tmux_args, timeout=None)
 
         raise_if_stderr(proc, "wait-for")
+        if list_waiters:
+            return list(proc.stdout)
+        return None
+
+    def list_waiters(self, channel: str) -> list[str]:
+        r"""List client names waiting on or locking *channel* (``tmux >= 3.8``).
+
+        Parameters
+        ----------
+        channel : str
+            Wait-channel name.
+
+        Returns
+        -------
+        list[str]
+            Active waiter and locker client names (for example
+            ``['client-12345']``), or ``[]`` when no client is waiting on
+            *channel*.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            When ``tmux < 3.8``.
+
+        Examples
+        --------
+        >>> from libtmux.engine import TmuxResult
+        >>> from libtmux.server import Server as TmuxServer
+        >>> from libtmux.test import Exchange, ReplayEngine
+        >>> tape = [
+        ...     Exchange(
+        ...         (("wait-for", "-l", "build"),),
+        ...         TmuxResult(argv=("tmux",), stdout=b"client-42\n"),
+        ...     )
+        ... ]
+        >>> srv = TmuxServer(
+        ...     socket_name="s", engine=ReplayEngine(tape, tmux_version="3.8")
+        ... )
+        >>> srv.list_waiters("build")
+        ['client-42']
+        """
+        return self.wait_for(channel, list_waiters=True)
+
+    def wake_waiter(self, channel: str, waiter: str) -> None:
+        """Wake one named *waiter* on *channel* (``tmux >= 3.8``).
+
+        Parameters
+        ----------
+        channel : str
+            Wait-channel name.
+        waiter : str
+            Client name reported by :meth:`list_waiters` (for example
+            ``'client-12345'``).
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            When ``tmux < 3.8``.
+        ValueError
+            When *waiter* is empty.
+
+        Examples
+        --------
+        >>> from libtmux.engine import TmuxResult
+        >>> from libtmux.server import Server as TmuxServer
+        >>> from libtmux.test import Exchange, ReplayEngine
+        >>> tape = [
+        ...     Exchange(
+        ...         (("wait-for", "-w", "client-42", "build"),),
+        ...         TmuxResult(argv=("tmux",)),
+        ...     )
+        ... ]
+        >>> srv = TmuxServer(
+        ...     socket_name="s", engine=ReplayEngine(tape, tmux_version="3.8")
+        ... )
+        >>> srv.wake_waiter("build", "client-42")
+        """
+        self.wait_for(channel, wake_waiter=waiter)
 
     def bind_key(
         self,

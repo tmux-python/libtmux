@@ -431,3 +431,123 @@ def test_async_server_cmd_batch_rejects_oversized_socket_path() -> None:
     oversized = "/" + ("s" * 200)
     with pytest.raises(exc.SocketPathTooLong):
         asyncio.run(async_srv.cmd_batch([["-S", oversized, "list-sessions"]]))
+
+
+def test_async_server_wait_for_cancel_reaps_client_and_withdraws_waiter(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling AsyncServer.wait_for kills/reaps the child and spares siblings."""
+    from libtmux import common
+
+    spawned_pids: list[int] = []
+    real_exec = asyncio.create_subprocess_exec
+
+    class _AsyncExecOptions(t.TypedDict, total=False):
+        stdin: int | None
+        stdout: int | None
+        stderr: int | None
+        env: t.Mapping[str, str] | None
+        cwd: pathlib.Path | None
+
+    async def tracking_exec(
+        program: str | os.PathLike[str],
+        *args: str | os.PathLike[str],
+        **kwargs: t.Unpack[_AsyncExecOptions],
+    ) -> asyncio.subprocess.Process:
+        proc = await real_exec(program, *args, **kwargs)
+        if [str(a) for a in args[-2:]] == ["wait-for", channel]:
+            spawned_pids.append(proc.pid)
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", tracking_exec)
+    async_srv = AsyncServer(
+        engine=AsyncSubprocessEngine.for_server(session.server),
+        timeout=0.3,
+    )
+    has_38 = common.has_gte_version("3.8")
+    channel = f"aio-wait-{uuid.uuid4().hex[:8]}"
+
+    async def exercise() -> None:
+        # Rendezvous and lock/unlock round-trip, even with AsyncServer.timeout set.
+        await async_srv.wait_for(f"{channel}-sig", set_flag=True)
+        await async_srv.wait_for(f"{channel}-sig", timeout=0.5)
+
+        await async_srv.wait_for(f"{channel}-lock", lock=True)
+        await async_srv.wait_for(f"{channel}-lock", unlock=True)
+
+        spawned_pids.clear()
+        cancelled_task = asyncio.create_task(async_srv.wait_for(channel))
+        sibling_task = asyncio.create_task(async_srv.wait_for(channel))
+        try:
+            for _ in range(100):
+                if len(spawned_pids) >= 2 and (
+                    not has_38 or len(await async_srv.list_waiters(channel)) == 2
+                ):
+                    break
+                await asyncio.sleep(0.02)
+            assert len(spawned_pids) == 2
+            cancelled_pid, sibling_pid = spawned_pids
+
+            cancelled_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled_task
+
+            with pytest.raises(ProcessLookupError):
+                os.kill(cancelled_pid, 0)
+            assert not sibling_task.done()
+
+            if has_38:
+                for _ in range(50):
+                    remaining = await async_srv.list_waiters(channel)
+                    if remaining == [f"client-{sibling_pid}"]:
+                        break
+                    await asyncio.sleep(0.02)
+                assert await async_srv.list_waiters(channel) == [
+                    f"client-{sibling_pid}"
+                ]
+                await async_srv.wake_waiter(channel, f"client-{sibling_pid}")
+            else:
+                await async_srv.wait_for(channel, set_flag=True)
+
+            await asyncio.wait_for(sibling_task, timeout=2.0)
+        finally:
+            for pending in (cancelled_task, sibling_task):
+                if not pending.done():
+                    pending.cancel()
+                    with pytest.raises((asyncio.CancelledError, BaseException)):
+                        await pending
+
+    asyncio.run(exercise())
+
+
+def test_async_server_wait_for_validation_and_version_gate() -> None:
+    """AsyncServer.wait_for enforces version gates and flag validation offline."""
+
+    class OldAsyncEngine:
+        endpoint = None
+
+        def tmux_version(self) -> str | None:
+            return "3.7"
+
+        async def execute(self, request: TmuxRequest) -> TmuxResult:
+            msg = f"unexpected execution: {request}"
+            raise AssertionError(msg)
+
+    srv = AsyncServer(engine=OldAsyncEngine())
+
+    async def check() -> None:
+        with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.8"):
+            await srv.list_waiters("chan")
+        with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.8"):
+            await srv.wake_waiter("chan", "client-1")
+        with pytest.raises(ValueError, match="non-empty client name"):
+            await srv.wake_waiter("chan", "")
+        with pytest.raises(ValueError, match="cannot be combined"):
+            await srv.wait_for("chan", wake_waiter="client-1", lock=True)
+        with pytest.raises(ValueError, match="cannot be combined"):
+            await srv.wait_for("chan", list_waiters=True, lock=True)
+        with pytest.raises(ValueError, match="ordinary signal wait"):
+            await srv.wait_for("chan", wake_waiter="client-1", timeout=0.2)
+
+    asyncio.run(check())

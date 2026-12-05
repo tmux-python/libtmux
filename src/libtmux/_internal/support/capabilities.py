@@ -364,6 +364,26 @@ CAPABILITIES: tuple[Capability, ...] = (
         apis=("libtmux.Pane.new_pane",),
         commands=(Command("new-pane"),),
     ),
+    Capability(
+        id="wait-for-inspect",
+        name="Wait-channel waiter listing and targeted wake",
+        summary=(
+            "List clients waiting on or locking a channel and wake one named "
+            "waiter without signalling the rest."
+        ),
+        since="3.8",
+        handling="refuse",
+        error="libtmux.exc.VersionTooLow",
+        apis=(
+            "libtmux.Server.wait_for",
+            "libtmux.Server.list_waiters",
+            "libtmux.Server.wake_waiter",
+            "libtmux.aio.AsyncServer.wait_for",
+            "libtmux.aio.AsyncServer.list_waiters",
+            "libtmux.aio.AsyncServer.wake_waiter",
+        ),
+        commands=(Command("wait-for", ("-l", "-w")),),
+    ),
 )
 
 WORKAROUNDS: tuple[Workaround, ...] = (
