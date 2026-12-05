@@ -24,6 +24,7 @@ import pytest
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
+from libtmux._internal import connection
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
@@ -213,6 +214,60 @@ def test_socket_name_too_long_via_tmux_tmpdir(
     assert str(excinfo.value.socket_path).endswith(f"/tmux-{os.geteuid()}/dev")
 
 
+@pytest.mark.parametrize("inherit_env", [True, False], ids=["overlay", "replacement"])
+def test_named_server_can_use_request_socket_root(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inherit_env: bool,
+) -> None:
+    """A usable request root takes precedence over an unusable ambient root."""
+    root = tmp_path / "root"
+    root.mkdir()
+    _unbindable_tmux_tmpdir(tmp_path, monkeypatch)
+    binary = shutil.which("tmux")
+    assert binary is not None
+    server = Server(socket_name="env-check", tmux_bin=binary, config_file=os.devnull)
+    address = root / f"tmux-{os.geteuid()}" / "env-check"
+    readback = Server(socket_path=address, tmux_bin=binary)
+    try:
+        result = server.cmd(
+            "new-session",
+            "-ds",
+            "private",
+            "exec /bin/cat",
+            env={"TMUX_TMPDIR": str(root)},
+            inherit_env=inherit_env,
+        )
+        assert result.returncode == 0, result.stderr
+        sessions = readback.cmd("list-sessions", "-F", "#{session_name}")
+        assert sessions.returncode == 0, sessions.stderr
+        assert sessions.stdout == ["private"]
+    finally:
+        readback.cmd("kill-server")
+
+
+@pytest.mark.parametrize("inherit_env", [True, False], ids=["overlay", "replacement"])
+def test_named_server_reports_long_request_socket_root(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    inherit_env: bool,
+) -> None:
+    """An unusable request root is diagnosed even with a usable ambient root."""
+    deep = _unbindable_tmux_tmpdir(tmp_path, monkeypatch)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    server = Server(socket_name="env-check")
+    with pytest.raises(exc.SocketPathTooLong) as excinfo:
+        server.cmd(
+            "list-sessions",
+            env={"TMUX_TMPDIR": str(deep)},
+            inherit_env=inherit_env,
+        )
+    assert excinfo.value.env_value == str(deep)
+    assert str(excinfo.value.socket_path) == str(
+        deep / f"tmux-{os.geteuid()}" / "env-check"
+    )
+
+
 def test_socket_name_factory_too_long_via_tmux_tmpdir(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -380,42 +435,36 @@ def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
         assert myserver.is_alive()
 
 
-def test_socket_args_covers_every_tmux_spawn(
+def test_classic_local_launches_check_socket_length(
     monkeypatch: pytest.MonkeyPatch,
     session: Session,
 ) -> None:
-    """Every code path that spawns tmux builds its socket flags in one place.
-
-    The measurement is only as total as the argv construction it rides on, so
-    this pins the audit: each spawn site is exercised against a live server and
-    asserted to have gone through :meth:`Server._socket_args`.
-    """
+    """Classic queries and the standalone control client share socket preflight."""
     server = session.server
-    calls: list[list[str]] = []
-    real = Server._socket_args
+    calls: list[str] = []
+    real = connection.check_socket_path_length
 
-    def spy(self: Server) -> list[str]:
-        args = real(self)
-        calls.append(args)
-        return args
+    def spy(socket_path: StrPath, **kwargs: str | None) -> None:
+        real(socket_path, **kwargs)
+        calls.append(str(socket_path))
 
-    monkeypatch.setattr(Server, "_socket_args", spy)
+    monkeypatch.setattr(connection, "check_socket_path_length", spy)
 
     server.cmd("list-sessions")
-    assert calls, "Server.cmd did not build socket flags via _socket_args"
+    assert calls
 
     calls.clear()
     server.raise_if_dead()
-    assert calls, "Server.raise_if_dead did not build socket flags via _socket_args"
+    assert calls
 
     calls.clear()
     assert server.sessions
-    assert calls, "neo.fetch_objs did not build socket flags via _socket_args"
+    assert calls
 
     calls.clear()
     with ControlMode(server=server, session=session) as ctl:
         assert ctl.client_name != ""
-    assert calls, "ControlMode did not build socket flags via _socket_args"
+    assert calls
 
 
 def test_socket_path_too_long_raises_on_raise_if_dead(
@@ -578,8 +627,33 @@ def test_new_session_shell(server: Server) -> None:
     assert pane_start_command.replace('"', "") == cmd
 
 
+def test_new_session_starts_daemon_with_clean_client_env(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh server inherits the caller's environment with TMUX removed."""
+    monkeypatch.setenv("TMUX", "parent-client")
+    monkeypatch.setenv("LIBTMUX_TEST_INHERIT", "present")
+    server.new_session("child")
+    observed = server.cmd("show-environment", "-g", "TMUX")
+    assert observed.returncode != 0
+    assert observed.stdout == []
+    assert server.cmd("show-environment", "-g", "LIBTMUX_TEST_INHERIT").stdout == [
+        "LIBTMUX_TEST_INHERIT=present"
+    ]
+    assert os.environ["TMUX"] == "parent-client"
+
+
 def test_new_session_shell_env(server: Server) -> None:
-    """Verify ``Server.new_session`` creates valid session running w/ command (#553)."""
+    """Verify ``Server.new_session`` creates valid session running w/ command (#553).
+
+    The environment is a small explicit mapping rather than the caller's own.
+    Every variable becomes its own ``-e KEY=VAL`` argument, and tmux refuses a
+    command whose arguments exceed its message ceiling, so forwarding
+    ``os.environ`` made the outcome a function of whoever ran the suite: green
+    on a lean CI runner, ``command too long`` under a rich interactive shell.
+    :func:`test_new_session_rejects_an_environment_past_tmux_limit` covers that
+    ceiling deliberately.
+    """
     cmd = "sleep 1m"
     env = {"LIBTMUX_TEST_ENV": "present"}
     mysession = server.new_session(
@@ -598,6 +672,23 @@ def test_new_session_shell_env(server: Server) -> None:
     assert pane_start_command is not None
 
     assert pane_start_command.replace('"', "") == cmd
+
+
+def test_new_session_rejects_an_environment_past_tmux_limit(server: Server) -> None:
+    """An oversized environment fails loudly instead of truncating.
+
+    tmux's client sums ``strlen(argv[i]) + 1`` across every argument and
+    refuses above ``MAX_IMSGSIZE`` (16384), so a large enough ``environment``
+    cannot reach the server at all. Asserting the refusal keeps that a
+    deliberate, named behaviour rather than something a caller discovers when
+    their own shell happens to be big enough to trip it.
+    """
+    oversized = {f"LIBTMUX_BULK_{index:03d}": "x" * 512 for index in range(64)}
+
+    with pytest.raises(exc.LibTmuxException, match="command too long"):
+        server.new_session("test_new_session_oversized_env", environment=oversized)
+
+    assert not server.has_session("test_new_session_oversized_env")
 
 
 @pytest.mark.skipif(True, reason="tmux 3.2 returns wrong width - test needs rework")
@@ -2534,37 +2625,28 @@ def test_wait_for_deadline_reaps_only_its_client(
 ) -> None:
     """A missing signal expires with TmuxCommandTimeout and leaves server alive."""
     server.new_session(session_name="bounded-wait", window_command="cat")
-    processes: list[subprocess.Popen[str]] = []
-    spawn = subprocess.Popen
+    processes: set[subprocess.Popen[bytes]] = set()
+    communicate = subprocess.Popen[bytes].communicate
 
-    def record(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
-        process = spawn(
-            command,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-        )
-        processes.append(process)
-        return process
+    def record_communicate(
+        process: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> tuple[bytes, bytes]:
+        processes.add(process)
+        return communicate(process, input=input, timeout=timeout)
 
-    monkeypatch.setattr(subprocess, "Popen", record)
-    with pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught:
+    with (
+        monkeypatch.context() as patch,
+        pytest.raises(exc.TmuxCommandTimeout, match="never-signalled") as caught,
+    ):
+        patch.setattr(subprocess.Popen, "communicate", record_communicate)
         server.wait_for("never-signalled", timeout=0.05)
     assert caught.value.__cause__ is None
     assert caught.value.timeout == 0.05
     assert caught.value.argv[-2:] == ("wait-for", "never-signalled")
     assert len(processes) == 1
-    process = processes[0]
+    (process,) = processes
     assert process.returncode is not None
     assert process.stdout is not None and process.stdout.closed
     assert process.stderr is not None and process.stderr.closed
@@ -2658,35 +2740,26 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
 ) -> None:
     """A same-invocation readiness signal precedes the native blocking wait."""
     server.new_session(session_name="registered-wait", window_command="cat")
-    spawn = subprocess.Popen
-    clients: list[subprocess.Popen[str]] = []
+    spawn = subprocess.Popen[bytes]
+    clients: list[subprocess.Popen[bytes]] = []
+
+    class LaunchOptions(t.TypedDict, total=False):
+        stdin: int | None
+        stdout: int | None
+        stderr: int | None
+        env: t.Mapping[str, str] | None
+        cwd: StrPath | None
 
     def record(
         command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+        **kwargs: t.Unpack[LaunchOptions],
+    ) -> subprocess.Popen[bytes]:
         if command[-2:] != ["wait-for", "registered-main"]:
-            return spawn(
-                command,
-                stdout=stdout,
-                stderr=stderr,
-                text=text,
-                encoding=encoding,
-                errors=errors,
-            )
+            return spawn(command, **kwargs)
         prefix = command[:-2]
         client = spawn(
             [*prefix, "wait-for", "-S", "registered-armed", ";", *command[-2:]],
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
+            **kwargs,
         )
         clients.append(client)
         try:
@@ -2700,6 +2773,8 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
                     "-S",
                     "registered-main",
                 ],
+                env=kwargs.get("env"),
+                cwd=kwargs.get("cwd"),
                 timeout=0.5,
                 check=True,
                 capture_output=True,
@@ -2707,10 +2782,9 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
         except BaseException:
             client.kill()
             client.wait(timeout=0.5)
-            if client.stdout is not None:
-                client.stdout.close()
-            if client.stderr is not None:
-                client.stderr.close()
+            for stream in (client.stdin, client.stdout, client.stderr):
+                if stream is not None:
+                    stream.close()
             raise
         return client
 
@@ -2898,6 +2972,7 @@ def test_interactive_tty_wrappers_exempt_server_timeout(
             *args: object,
             target: str | int | None = None,
             timeout: float | _UnsetType | None = _UNSET,
+            **_kwargs: object,
         ) -> tmux_cmd:
             recorded.append((cmd, timeout))
             stdout = [fake_session_line] if cmd == "new-session" else []
