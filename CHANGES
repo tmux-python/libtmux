@@ -13,6 +13,15 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Documentation
+
+#### libtmux.org chrome and site-wide search (#755)
+
+Documentation pages carry libtmux.org's header, footer, and version switcher,
+and take their colors from the site's shared design tokens. Sphinx's own
+search page redirects to the site-wide search, which covers every libtmux
+port. Pages render as stock Furo when the shared stylesheet is unreachable.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
