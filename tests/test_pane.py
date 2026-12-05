@@ -1702,6 +1702,31 @@ def test_pane_refresh_raises_when_pane_id_is_none(session: Session) -> None:
         pane.refresh()
 
 
+def test_pane_repr_uses_cached_identity(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject subprocess launches to verify repr and str can run during teardown."""
+    window = session.new_window()
+    pane = window.active_pane
+    assert pane is not None
+    expected = f"Pane({pane.pane_id})"
+
+    def unexpected_process(*args: object, **kwargs: object) -> t.NoReturn:
+        pytest.fail("formatting a pane started a subprocess")
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", unexpected_process)
+        assert repr(pane) == expected
+
+    window.kill()
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", unexpected_process)
+        assert str(pane) == expected
+        assert repr(pane) == expected
+
+
 class CaptureFlagWarnCase(t.NamedTuple):
     """Test case for capture_pane() 3.7 flag warn-and-ignore paths."""
 
