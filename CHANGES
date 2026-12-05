@@ -13,6 +13,14 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Development
+
+#### FIRE conformance suite (#957)
+
+The `tests/fire/` conformance corpus exercises target resolution, input
+delivery, pane byte streams, and daemon/session lifecycles against an isolated
+native tmux server, comparing public API results with direct client probes.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
