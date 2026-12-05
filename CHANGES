@@ -51,6 +51,12 @@ on Python 3.12 and later, exercising pre-launch observer attachment, keyboard
 and bracketed-paste input, window resize redraws, and `.ambr` snapshot
 assertions across tmux releases.
 
+#### Verify picker paste state across tmux releases (#947)
+
+The interactive picker test checks live bracketed-paste mode and one-shot
+capture metadata, covering unavailable metadata on older servers alongside
+reported enabled and disabled states on newer servers.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
