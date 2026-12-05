@@ -13,6 +13,16 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Development
+
+#### Prebuilt tmux setup in CI (#941)
+
+CI installs each matrix tmux release and `master` through
+[`libtmux/setup-tmux`](https://github.com/libtmux/setup-tmux), using verified
+prebuilt archives where available, and contributor documentation covers local
+multi-version setup with
+[`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
