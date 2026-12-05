@@ -120,6 +120,9 @@ def _assessment(
 def _plan(nonces: dict[str, str]) -> dict[str, _Expectation]:
     plan = {
         "server_identity": _Expectation("native server PID", "owned process PID"),
+        "daemon_version": _Expectation(
+            "native server version", "selected client version"
+        ),
         "identical_native_captures": _Expectation("full native captures", "identical"),
         "surviving_session": _Expectation("native sessions after B cleanup", "fire-A"),
         "server_cleanup": _Expectation(
@@ -485,6 +488,7 @@ def test_fire_distinguishes_pane_output_and_job_exit(
     report_path = tmp_path / "evidence.json"
     requested = os.environ.get("LIBTMUX_TEST_TMUX", "").strip() or "tmux"
     endpoint = None
+    dispatch_blocked_by: list[str] = []
     tmux = {"selected": requested}
     try:
         found = shutil.which(requested)
@@ -508,6 +512,8 @@ def test_fire_distinguishes_pane_output_and_job_exit(
             cli_version = version.stdout.decode("ascii").strip()
             assert cli_version.startswith("tmux "), cli_version
             tmux["client"] = cli_version
+            selected_version = cli_version.removeprefix("tmux ")
+            evidence.bind("daemon_version", selected_version)
             socket = runtime / "tmux.sock"
             endpoint = str(socket)
             server = Server(
@@ -533,28 +539,35 @@ def test_fire_distinguishes_pane_output_and_job_exit(
                     stderr=log,
                 )
             try:
-                evidence.bind("server_identity", str(daemon.pid))
+                owned_pid = str(daemon.pid)
+                evidence.bind("server_identity", owned_pid)
                 started = _wait_for(
                     lambda: socket.exists() or daemon.poll() is not None, bool
                 )
                 assert started and socket.exists(), (
                     "The private tmux socket did not open."
                 )
-                for label, nonce in nonces.items():
-                    job = _launch_job(server, tmp_path / label, label, nonce)
-                    jobs[label] = job
-                    evidence.bind(f"{label}.target", f"{nonce}:{job.pane_id}")
                 server_sample = native("display-message", "-p", "#{pid}|#{version}")
                 pid, separator, daemon_version = (
                     server_sample.decode("ascii", errors="backslashreplace")
                     .strip()
                     .partition("|")
                 )
-                if separator and daemon_version:
-                    tmux["daemon"] = daemon_version
-                actual_pid = (
-                    pid if separator and pid.isascii() and pid.isdecimal() else None
+                actual_version = (
+                    daemon_version
+                    if separator and daemon_version and "|" not in daemon_version
+                    else None
                 )
+                if actual_version is not None:
+                    tmux["daemon"] = actual_version
+                evidence.record(
+                    "daemon_version",
+                    actual_version,
+                    None
+                    if actual_version
+                    else f"No version in native sample {server_sample!r}.",
+                )
+                actual_pid = pid if pid.isascii() and pid.isdecimal() else None
                 evidence.record(
                     "server_identity",
                     actual_pid,
@@ -562,7 +575,16 @@ def test_fire_distinguishes_pane_output_and_job_exit(
                     if actual_pid
                     else f"No PID in native sample {server_sample!r}.",
                 )
-                _run_jobs(jobs, native, evidence, exit_samples)
+                if actual_pid != owned_pid:
+                    dispatch_blocked_by.append("server_identity")
+                if actual_version != selected_version:
+                    dispatch_blocked_by.append("daemon_version")
+                if not dispatch_blocked_by:
+                    for label, nonce in nonces.items():
+                        job = _launch_job(server, tmp_path / label, label, nonce)
+                        jobs[label] = job
+                        evidence.bind(f"{label}.target", f"{nonce}:{job.pane_id}")
+                    _run_jobs(jobs, native, evidence, exit_samples)
             finally:
                 evidence.observations["server_cleanup"] = _reap_server(daemon)
     finally:
@@ -579,7 +601,7 @@ def test_fire_distinguishes_pane_output_and_job_exit(
                 verdict = "indeterminate"
         report = {
             "case": "orchestration.output.erased_progress",
-            "revision": 3,
+            "revision": 4,
             "platform": platform.platform(),
             "python": platform.python_version(),
             "libtmux": __version__,
@@ -587,6 +609,7 @@ def test_fire_distinguishes_pane_output_and_job_exit(
             "configured_geometry": {"rows": _ROWS, "cols": _COLS},
             "locale": locale,
             "socket": endpoint,
+            "dispatch_blocked_by": dispatch_blocked_by,
             "jobs": {
                 label: {
                     "pane": job.pane_id,

@@ -136,6 +136,7 @@ $ uv run ptw . --now --doctest-modules
 
 Run the orchestration case against the `tmux` on your `PATH`. Set
 `LIBTMUX_TEST_TMUX` to select a specific executable for the case.
+The test checks the daemon's PID and version before dispatching jobs.
 
 ```console
 $ uv run pytest tests/test_fire.py -v
