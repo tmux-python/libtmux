@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,15 +29,23 @@ def _arena(folder: pathlib.Path, selected: pathlib.Path) -> Generator[Arena]:
         runtime = pathlib.Path(directory)
         executable = selected
         if selected.name != "tmux":
-            executable = runtime / "tmux"
+            native = runtime / "native"
+            native.mkdir()
+            executable = native / "tmux"
             executable.symlink_to(selected)
         version = (
             subprocess.check_output([executable, "-V"], timeout=3).decode().strip()
         )
         assert version.startswith("tmux "), version
         endpoint = runtime / "server"
+        client = runtime / "tmux"
+        client.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(str(executable))} -N "$@"\n',
+            encoding="utf-8",
+        )
+        client.chmod(0o700)
         server = Server(
-            socket_path=endpoint, config_file=os.devnull, tmux_bin=executable, timeout=3
+            socket_path=endpoint, config_file=os.devnull, tmux_bin=client, timeout=3
         )
         arena = Arena(
             server, executable, endpoint, folder, version.removeprefix("tmux ")
@@ -55,17 +64,20 @@ def _arena(folder: pathlib.Path, selected: pathlib.Path) -> Generator[Arena]:
             ).strip() == (f"{daemon.pid}|{arena.version}".encode())
             yield arena
         finally:
-            if daemon.poll() is None:
-                daemon.terminate()
-                try:
-                    daemon.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    daemon.kill()
-                    daemon.wait(timeout=2)
-                    pytest.fail(
-                        f"Private tmux needed SIGKILL. Log: {folder / 'tmux.log'}"
-                    )
-            assert daemon.returncode == 0, folder / "tmux.log"
+            log_path = folder / "tmux.log"
+            if daemon.poll() is not None:
+                pytest.fail(
+                    f"Private tmux exited early with status {daemon.returncode}. "
+                    f"Log: {log_path}"
+                )
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.wait(timeout=2)
+                pytest.fail(f"Private tmux needed SIGKILL. Log: {log_path}")
+            assert daemon.returncode == 0, log_path
 
 
 @pytest.fixture
