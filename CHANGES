@@ -13,6 +13,17 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Incremental retained history (#740)
+
+{meth}`Pane.capture_since() <libtmux.Pane.capture_since>` returns immutable
+history text and a cursor with an explicit `continuous`, `reset`, `gap`, or
+`unknown` outcome. The main-grid history selection requires a connected
+tmux 3.8+ daemon. Repeated rows remain distinguishable through native
+counters; discarded text cannot be recovered. See
+{doc}`topics/incremental_capture` for the selection and continuity limits.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
