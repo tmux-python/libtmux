@@ -13,6 +13,14 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Fixes
+
+#### List sessions with attached clients (#949)
+
+{attr}`~libtmux.Server.attached_sessions` returns a
+{class}`~libtmux._internal.query_list.QueryList` containing each session with
+at least one attached client once, while omitting detached sessions.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
