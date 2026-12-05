@@ -13,6 +13,29 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### Pane representations show the stored ID (#950)
+
+Formatting a {class}`~libtmux.Pane` with `repr()` or `str()` displays its
+stored ID, such as `Pane(%2)`, without spawning a tmux client, so formatting
+succeeds even after the pane closes. Read {attr}`~libtmux.Pane.window` or
+{attr}`~libtmux.Pane.session` explicitly when live parent details are needed.
+
+Before:
+
+```python
+# Spawned tmux to resolve pane.window and pane.session:
+repr(pane)  # 'Pane(%1 Window(@1 1:..., Session($1 ...)))'
+```
+
+After:
+
+```python
+>>> repr(pane)
+'Pane(%1)'
+```
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
