@@ -2091,53 +2091,38 @@ def test_command_error_other_than_a_missing_target_stays_generic(
     assert type(excinfo.value) is exc.LibTmuxException
 
 
-def test_pane_context_manager_warns_on_unowned_and_respects_kill_on_exit(
+def test_pane_context_manager_preserves_unowned_and_respects_kill_on_exit(
     session: Session,
     recwarn: pytest.WarningsRecorder,
 ) -> None:
-    """Unowned ``Pane`` warns on ``with``; ``kill_on_exit`` overrides cleanly."""
+    """Unowned ``Pane`` survives ``with`` exit; ``kill_on_exit`` overrides."""
     win = session.new_window(window_name="pane-ctx")
     created_pane = win.split()
     assert created_pane.created is True
     assert created_pane.pane_id is not None
 
-    preserved = Pane.from_pane_id(
-        server=session.server,
-        pane_id=created_pane.pane_id,
-        kill_on_exit=False,
-    )
-    assert preserved.created is False
-    recwarn.clear()
-    with preserved:
-        assert preserved in win.panes
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-    assert created_pane in win.panes
-
     looked_up = win.panes.get(pane_id=created_pane.pane_id)
     assert looked_up is not None
     assert looked_up.created is False
-    with pytest.warns(FutureWarning, match="kill_on_exit"), looked_up:
+    recwarn.clear()
+    with looked_up:
         assert looked_up in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert created_pane in win.panes
+
+    explicit_kill = Pane.from_pane_id(
+        server=session.server,
+        pane_id=created_pane.pane_id,
+        kill_on_exit=True,
+    )
+    with explicit_kill:
+        assert explicit_kill in win.panes
     assert created_pane not in win.panes
 
     keep_owned = win.split(kill_on_exit=False)
-    recwarn.clear()
     with keep_owned:
         assert keep_owned in win.panes
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
     assert keep_owned in win.panes
-
-    assert keep_owned.pane_id is not None
-    explicit_kill = Pane.from_pane_id(
-        server=session.server,
-        pane_id=keep_owned.pane_id,
-        kill_on_exit=True,
-    )
-    recwarn.clear()
-    with explicit_kill:
-        assert explicit_kill in win.panes
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-    assert keep_owned not in win.panes
 
     # Exiting a nested Pane context after its enclosing window closed succeeds.
     disposable_win = session.new_window(window_name="ancestor-closed")
