@@ -177,27 +177,28 @@ Automatic reruns are disabled for FIRE cases.
 
 ```console
 $ uv run pytest --collect-only -q tests/fire tests/test_fire.py
+```
+
+```console
 $ uv run pytest -v -rx tests/fire tests/test_fire.py
 ```
 
-| Family | Cases | Evidence |
-| --- | ---: | --- |
-| [Targets](../tests/fire/test_targets.py) | 44 | Native IDs, exact and relative selection, duplicate names and indexes, and effects on two independent sockets |
-| [Input](../tests/fire/test_input.py) | 64 | Literal text, exact hex bytes, Enter, paste delimiters and mode, and buffer lifetime |
-| [Output](../tests/fire/test_output.py) | 56 | Visible and styled captures, inclusive scrollback bounds, pipe windows, and final bytes through EOF |
-| [Lifecycle](../tests/fire/test_lifecycle.py) | 43 | Retained exit codes and signals, respawn, stale handles, selective cleanup, and wait channels |
-| [Two-job reference](../tests/test_fire.py) | 1 | Targeted input and output with matching final screens and different native exits |
+| Family | Evidence |
+| --- | --- |
+| [Targets](../tests/fire/test_targets.py) | Native IDs, exact and relative selection, duplicate names and indexes, and effects on two independent sockets |
+| [Input](../tests/fire/test_input.py) | Literal text, exact hex bytes, Enter, paste delimiters and mode, and buffer lifetime |
+| [Output](../tests/fire/test_output.py) | Visible and styled captures, inclusive scrollback bounds, pipe windows, and final bytes through EOF |
+| [Lifecycle](../tests/fire/test_lifecycle.py) | Retained exit codes and signals, respawn, stale handles, selective cleanup, and wait channels |
+| [Two-job reference](../tests/test_fire.py) | Targeted input and output with matching final screens and different native exits |
 
-The 208 cases include three strict expected failures. Each expects a
-specific reproduced result. A different failure or an unexpected pass
-fails the test.
+Strict expected failures pin reproduced baseline behaviors (`strict=True` so a
+different failure or an unexpected pass fails the gate until the companion fix
+lands):
 
-- A text client that stops silently can submit an existing input line.
-  [Issue #946](https://github.com/tmux-python/libtmux/issues/946)
-- A directory name with a newline can leave a created session while
-  libtmux rejects its reply. [Issue #942](https://github.com/tmux-python/libtmux/issues/942)
-- Ordinary `send_keys(expand_formats=True)` can deliver the format
-  string literally. Native `send-keys -F` expands copy-mode arguments.
+- A text client that stops silently before Enter ([Issue #946](https://github.com/tmux-python/libtmux/issues/946), addressed in [#948](https://github.com/tmux-python/libtmux/pull/948))
+- A directory name with a newline in `Server.new_session()` ([Issue #942](https://github.com/tmux-python/libtmux/issues/942), addressed in [#951](https://github.com/tmux-python/libtmux/pull/951))
+- Ordinary `send_keys(expand_formats=True)` delivering the format string
+  literally while native `send-keys -F` expands copy-mode arguments
 
 The fixtures are original to this repository and use Python's standard
 library and native tmux. Pane captures are text or styled projections.
@@ -208,9 +209,8 @@ byte count while held. A peer then writes and exits, and the test
 checks all peer bytes through EOF before releasing the held sink and
 the bulk writer. The bulk output must match through its final byte
 and EOF.
-Reconnect replay and frame latency are outside these observations.
-Checked capture of an unreachable pane remains an open contract.
-[Issue #944](https://github.com/tmux-python/libtmux/issues/944)
+Reconnect replay and frame latency are outside these observations;
+checked pane capture is tracked in [#952](https://github.com/tmux-python/libtmux/pull/952) ([Issue #944](https://github.com/tmux-python/libtmux/issues/944)).
 
 #### Two-job reference case
 
