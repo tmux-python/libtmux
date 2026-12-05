@@ -23,6 +23,18 @@ _WORKER = pathlib.Path(__file__).with_name("worker.py")
 _SINK = _WORKER.parent.parent / "fixtures" / "fire_job.py"
 
 
+def existing_server_client(
+    runtime: pathlib.Path, executable: pathlib.Path
+) -> pathlib.Path:
+    """Keep a later public command from spawning a replacement for a stopped daemon."""
+    client = runtime / "existing-tmux"
+    client.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(str(executable))} -N "$@"\n', encoding="utf-8"
+    )
+    client.chmod(0o700)
+    return client
+
+
 def wait_for(read: Callable[[], bool], witness: str) -> None:
     """Require the controlled workflow's named milestone."""
     assert retry_until(read, seconds=4, interval=0.01, raises=False), witness
