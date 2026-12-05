@@ -235,7 +235,7 @@ styles:
   r1[0..5]: reverse
 row 1 cols 0..1: '>' -> ' '
 row 2 cols 0..1: ' ' -> '>'
-styles: ['  r1[0..5]: reverse'] -> ['  r2[0..8]: reverse']
+styles: r1[0..5]: reverse -> r2[0..8]: reverse
   size=20x4 cursor=(2,8,vis=False) alt=True modes=[]
   ┌────────────────────┐
   │Select service:     │
