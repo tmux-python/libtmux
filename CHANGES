@@ -71,6 +71,14 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### Check key sends before pressing Enter (#948)
+
+{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise
+{exc}`~libtmux.exc.LibTmuxException` when the tmux client exits non-zero with
+empty stderr, and a failed text send stops before sending `Enter`.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
