@@ -165,15 +165,49 @@ Include doctests in the watch loop:
 $ uv run ptw . --now --doctest-modules
 ```
 
-### FIRE reference case
+### FIRE conformance tests
 
-Run the orchestration case against the `tmux` on your `PATH`. Set
-`LIBTMUX_TEST_TMUX` to select a specific executable for the case.
-The test checks the daemon's PID and version before dispatching jobs.
+FIRE runs public libtmux operations against private foreground tmux
+servers. Native format and capture queries check server state, and
+controlled Python workers supply exact input and output bytes. Choose
+a tmux on `PATH` or set `LIBTMUX_TEST_TMUX` to its executable. The
+fixture checks the daemon's PID and version before creating jobs.
+Automatic reruns are disabled for FIRE cases.
 
 ```console
-$ uv run pytest tests/test_fire.py -v
+$ uv run pytest --collect-only -q tests/fire tests/test_fire.py
+$ uv run pytest -v -rx tests/fire tests/test_fire.py
 ```
+
+| Family | Cases | Evidence |
+| --- | ---: | --- |
+| [Targets](../tests/fire/test_targets.py) | 44 | Native IDs, exact and relative selection, duplicate names and indexes, and effects on two independent sockets |
+| [Input](../tests/fire/test_input.py) | 64 | Literal text, exact hex bytes, Enter, paste delimiters and mode, and buffer lifetime |
+| [Output](../tests/fire/test_output.py) | 56 | Visible and styled captures, inclusive scrollback bounds, pipe windows, and final bytes through EOF |
+| [Lifecycle](../tests/fire/test_lifecycle.py) | 43 | Retained exit codes and signals, respawn, stale handles, selective cleanup, and wait channels |
+| [Two-job reference](../tests/test_fire.py) | 1 | Targeted input and output with matching final screens and different native exits |
+
+The 208 cases include three strict expected failures. Each expects a
+specific reproduced result. A different failure or an unexpected pass
+fails the test.
+
+- A text client that stops silently can submit an existing input line.
+  [Issue #946](https://github.com/tmux-python/libtmux/issues/946)
+- A directory name with a newline can leave a created session while
+  libtmux rejects its reply. [Issue #942](https://github.com/tmux-python/libtmux/issues/942)
+- Ordinary `send_keys(expand_formats=True)` can deliver the format
+  string literally. Native `send-keys -F` expands copy-mode arguments.
+
+The fixtures are original to this repository and use Python's standard
+library and native tmux. Pane captures are text or styled projections.
+The bounded output test holds one sink before reading and verifies that
+a peer's final bytes arrive through EOF. It then releases the held
+sink and checks every byte through the bulk job's immediate exit.
+Reconnect replay and frame latency are outside these observations.
+Checked capture of an unreachable pane remains an open contract.
+[Issue #944](https://github.com/tmux-python/libtmux/issues/944)
+
+#### Two-job reference case
 
 The case checks each pane's native geometry against 24 columns and
 5 rows. Each job records its input through a delimiter that native
@@ -194,13 +228,11 @@ records whether cleanup required SIGKILL. Find the input receipts,
 raw pane bytes, exit samples and `evidence.json` in pytest's
 temporary directory. The report names the expected value and its
 observation source even when that observation is unavailable.
-Automatic reruns are disabled.
 
 The controls change B's reported status to 0 and withhold it in a
 separate evaluation. The expected outcomes are a failed exit check
 and an indeterminate run, with the screen check passing in both.
-This case covers the output before the title marker. Final bytes at
-exit and stream gaps across reconnects need separate cases.
+This case's stream window ends at the title marker.
 [FIRE issue](https://github.com/tmux-python/libtmux/issues/956)
 
 ### Native tmux in CI and local version testing
