@@ -13,9 +13,47 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### `{Session, Window, Pane}.__exit__()` preserves unowned handles (#964)
+
+{class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
+leave looked-up and `select_existing=True` reused handles (`created == False`)
+running when a `with` block exits unless `kill_on_exit=True`. Newly created
+handles (`created == True`) continue to tear down on exit unless
+`kill_on_exit=False`. See {doc}`migration`.
+
+Before:
+
+```python
+# Destroyed a looked-up session on block exit:
+with server.sessions.get(session_name="disposable") as target:
+    target.new_window(window_name="probe")
+```
+
+After:
+
+```python
+>>> target_src = server.new_session(session_name="chg-disposable")
+>>> borrowed = server.sessions.get(session_id=target_src.session_id)
+>>> with borrowed:
+...     _ = borrowed.new_window(window_name="probe")
+>>> target_src in server.sessions
+True
+>>> explicit_teardown = Session.from_session_id(
+...     server=server,
+...     session_id=target_src.session_id,
+...     kill_on_exit=True,
+... )
+>>> with explicit_teardown:
+...     assert explicit_teardown in server.sessions
+>>> target_src in server.sessions
+False
+```
+
 ### What's new
 
-#### `FutureWarning` and `kill_on_exit` on unowned context-manager handles (#963)
+#### `created` and `kill_on_exit` on context-manager handles (#963)
 
 {class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
 expose {attr}`~libtmux.Session.created` (`True` when returned by
@@ -24,11 +62,9 @@ expose {attr}`~libtmux.Session.created` (`True` when returned by
 {meth}`Window.split() <libtmux.Window.split>`,
 {meth}`Pane.split() <libtmux.Pane.split>`, or
 {meth}`Pane.new_pane() <libtmux.Pane.new_pane>`) and accept `kill_on_exit` to
-control `with` teardown explicitly. Entering `with` on a looked-up or
-`select_existing=True` reused handle without `kill_on_exit` emits a
-{class}`FutureWarning`. {meth}`Session.__exit__() <libtmux.Session.__exit__>`
-also targets `session_id` rather than `session_name` when `session_id` is set.
-See {doc}`migration`.
+control `with` teardown explicitly. {meth}`Session.__exit__()
+<libtmux.Session.__exit__>` also targets `session_id` rather than
+`session_name` when `session_id` is set. See {doc}`migration`.
 
 ### Development
 
