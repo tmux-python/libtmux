@@ -64,7 +64,7 @@ class Arena:
     ) -> subprocess.CompletedProcess[bytes]:
         """Issue a separately observed native command."""
         return subprocess.run(
-            [self.executable, "-S", self.endpoint, *args],
+            [self.executable, "-N", "-S", self.endpoint, *args],
             check=check,
             capture_output=True,
             timeout=timeout,

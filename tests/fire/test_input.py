@@ -11,6 +11,8 @@ from libtmux import exc
 from libtmux.common import has_gte_version
 
 if t.TYPE_CHECKING:
+    import pathlib
+
     from .support import Arena, Child
 
 pytestmark = pytest.mark.flaky(reruns=0)
@@ -21,6 +23,17 @@ def _received(child: Child) -> bytes:
     marker = b"\x1d" + child.token.encode("ascii")
     child.arena.native("send-keys", "-t", child.target, "-H", *marker.hex(" ").split())
     return child.read("receipt")
+
+
+def _client_wrapper(fire: Arena, commands: str) -> pathlib.Path:
+    original = fire.public.tmux_bin
+    assert original is not None
+    client = fire.folder / "tmux"
+    client.write_text(
+        f'#!/bin/sh\n{commands}\nexec {shlex.quote(original)} "$@"\n', encoding="utf-8"
+    )
+    client.chmod(0o700)
+    return client
 
 
 @pytest.mark.parametrize(
@@ -80,18 +93,30 @@ class _UnexpandedInput(AssertionError):
     strict=True,
     reason="tmux send-keys -F leaves ordinary key arguments literal",
 )
-def test_fire_format_expansion(fire: Arena) -> None:
-    """Observe the documented expansion flag in ordinary input."""
-    child = fire.child("receive", "")
-    child.wait_title(0)
-    child.pane.send_keys(
-        "id=#{pane_id}", literal=True, expand_formats=True, enter=False
+def test_fire_format_expansion(fire: Arena, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trace the expansion flag and compare public and native byte receipts."""
+    subject, reference = fire.child("receive", ""), fire.child("receive", "")
+    subject.wait_title(0)
+    reference.wait_title(0)
+    literal = "id=#{pane_id}"
+    invocation = fire.folder / "client-arguments"
+    client = _client_wrapper(
+        fire, f'printf "%s\\n" "$@" > {shlex.quote(str(invocation))}'
     )
-    actual = _received(child)
-    if actual == b"id=#{pane_id}":
-        message = f"Delivered the format literally: {actual!r}"
+
+    with monkeypatch.context() as recorder:
+        recorder.setattr(subject.pane.server, "tmux_bin", str(client))
+        subject.pane.send_keys(literal, literal=True, expand_formats=True, enter=False)
+
+    argv = invocation.read_text(encoding="utf-8").splitlines()
+    assert argv[-2:] == ["--", literal]
+    assert "send-keys" in argv[:-2] and "-F" in argv[:-2]
+    fire.native("send-keys", "-t", reference.target, "-F", "-l", "--", literal)
+    actual, native = _received(subject), _received(reference)
+    if actual == native == literal.encode():
+        message = f"Public and native sends both delivered {actual!r} literally"
         raise _UnexpandedInput(message)
-    assert actual == f"id={child.target}".encode()
+    assert actual == f"id={subject.target}".encode()
 
 
 @pytest.mark.parametrize(
@@ -221,20 +246,16 @@ def test_fire_silent_client_failure_does_not_submit(
     child = fire.child("receive", "")
     child.wait_title(0)
     child.pane.send_keys("already entered", literal=True, enter=False)
-    client = fire.folder / "tmux"
     attempted = fire.folder / "client-arguments"
-    client.write_text(
-        "#!/bin/sh\n"
+    client = _client_wrapper(
+        fire,
         "for argument do\n"
         '  if [ "$argument" = "discarded" ]; then\n'
         f'    printf "%s\\n" "$@" > {shlex.quote(str(attempted))}\n'
         '    kill -s TERM "$$"\n'
         "  fi\n"
-        "done\n"
-        f'exec {shlex.quote(str(fire.executable))} "$@"\n',
-        encoding="utf-8",
+        "done",
     )
-    client.chmod(0o700)
 
     error = None
     with monkeypatch.context() as fault:
