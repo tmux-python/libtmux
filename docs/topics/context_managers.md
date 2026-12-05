@@ -78,11 +78,10 @@ destroying the server. Constructing a handle does not establish ownership.
 
 Session, window and pane handles record whether your call created the tmux
 object ({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
-{attr}`~libtmux.Pane.created`) and accept `kill_on_exit=True` or
-`kill_on_exit=False` to override teardown explicitly. Entering `with` on a
-looked-up or `select_existing=True` reused handle without `kill_on_exit`
-currently emits a {class}`FutureWarning` and kills on exit, ahead of preserving
-unowned handles by default.
+{attr}`~libtmux.Pane.created`). Leaving a `with` block kills the object only
+when `created` is `True` or `kill_on_exit=True`; looked-up and
+`select_existing=True` reused handles stay running unless you opt into
+`kill_on_exit=True`.
 
 ## Session context manager
 
@@ -113,10 +112,9 @@ True
 False
 ```
 
-{meth}`~libtmux.Window.__exit__` currently kills the window even when
-{meth}`~libtmux.Session.new_window` returned an existing window for
-`select_existing=True`, emitting a {class}`FutureWarning` on `__enter__`; pass
-`kill_on_exit=False` to preserve a reused window now.
+When {meth}`~libtmux.Session.new_window` returns an existing window for
+`select_existing=True`, `window.created` is `False`, so leaving `with` leaves
+the reused window running unless `kill_on_exit=True`.
 
 ## Pane context manager
 
