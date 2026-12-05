@@ -2,6 +2,8 @@
 
 Posture: `experimental` (pre-1.0 typed Python API over `tmux`; align observable semantics and terminology with `libtmux` ports).
 
+[Posture](https://github.com/tmux-python/.github/blob/HEAD/CONTRIBUTING.md#posture) defines `experimental`, `stable` and `private`.
+
 Review the complete change against `<base>`, including untracked files. Report all findings in one pass without editing files. [Writing conventions](.github/WRITING.md) · [Contributing gates](.github/CONTRIBUTING.md) · [AI policy](https://github.com/tmux-python/.github/blob/HEAD/AI_POLICY.md).
 
 ## 1. Layer ownership
@@ -35,3 +37,13 @@ Do not `BLOCK` against `<base>:REVIEW.md`'s prior owner row when a pull request 
 1. For bug fixes and behavioral changes, reproduce the failure on `<base>` (or on `<pre_fix_head>` when fixing a defect introduced earlier in the same open pull request) against an isolated `tmux -L` test server, and record the `tmux -V` version tested.
 2. Verify the production-only revert check fails the new test inside the real owner call (for behavioral changes), then run `uv run ruff check . .github/scripts`, `uv run ruff format . .github/scripts --check`, `uv run ty check`, `uv run pytest`, and `PYTHONDONTWRITEBYTECODE=1 uv run python -B scripts/check_workarounds.py`.
 3. Emit `BLOCK` or `NO FINDINGS` (plus optional non-blocking `NOTE` items). Before emitting `BLOCK` on placement, state the strongest boundary-adapter or ownership-transfer counter-case and why it fails, and name a concrete test, command, or code observation that would prove the finding wrong.
+
+## 3. Verdict
+
+These rules decide which findings block.
+
+- **Base run**: A finding that code misbehaves shows its check run on `<base>` and on the change, with one line of output from each.
+- **Existing and separate**: Behavior `<base>` already has does not block. Report it as a `NOTE`, unless the change adds a promise the behavior breaks; then the broken promise is the finding.
+- **Unverified**: A gate nobody ran is unverified. Name the command that would run it. It holds the merge until someone runs it, and it does not make the verdict `BLOCK`.
+- **Behavior defects**: A behavior defect blocks when a caller can reach it in a supported environment, or when it breaks a promise in the pull request description, a docstring, help text or the changelog. Otherwise it is a `NOTE`.
+- **Checks and claims**: A weakened check, a rule written in a second place and a behavior claimed as tested with no test that bites block whether or not a caller reaches them.
