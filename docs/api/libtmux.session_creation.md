@@ -1,3 +1,5 @@
+(session-creation)=
+
 # Create or reuse a session
 
 Use {meth}`~libtmux.Server.find_or_create_session` when either an existing session
@@ -28,7 +30,7 @@ Periods, colons, and control characters are invalid in these names.
 
 The optional directory, window name, command, and environment settings apply
 only during creation. Reuse leaves the existing session and programs untouched.
-These methods require tmux 3.2a or later and the stock native dispatcher; custom
+These methods require tmux 3.3a or later and the stock native dispatcher; custom
 command dispatchers and injected engines are refused before any effects.
 
 ## Clean up a creation
@@ -86,14 +88,15 @@ replacement, or changed nonce raises an error instead of authorizing destruction
 
 After an exact duplicate-session creation conflict,
 {meth}`~libtmux.Server.find_or_create_session` makes one reconciliation lookup,
-with a one-second wait limit after its client starts. Expiry reaps that client
-and raises {exc}`subprocess.TimeoutExpired`, whose cause retains the original
+with a one-second wait limit (or {attr}`~libtmux.Server.timeout` when shorter)
+after its client starts. Expiry reaps that client and raises
+{exc}`~libtmux.exc.TmuxCommandTimeout`, whose cause retains the original
 {exc}`~libtmux.exc.TmuxSessionExists`. The winning session remains alive.
 Other native errors retain their raw subprocess cause. Transport errors propagate
 without retry. A submitted operation without a trustworthy creation receipt has
 an unknown outcome; the library neither retries creation nor destroys by name.
-Other acquisition and cleanup commands are blocking; the read limit is not a
-whole-operation deadline.
+When {attr}`~libtmux.Server.timeout` is set, acquisition and cleanup commands
+inherit that deadline as well.
 
 A failure after a trustworthy creation receipt triggers cleanup of only that
 creation. If cleanup also fails, {exc}`~libtmux.exc.CreationCleanupError` retains
