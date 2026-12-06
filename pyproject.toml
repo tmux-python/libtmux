@@ -28,25 +28,13 @@ classifiers = [
 ]
 
 keywords = ["tmux", "session manager", "terminal", "ncurses"]
-homepage = "http://github.com/tmux-python/libtmux/"
 readme = "README.md"
-packages = [
-  { include = "*", from = "src" },
-]
-include = [
-  { path = "CHANGES", format = "sdist" },
-  { path = "MIGRATION", format = "sdist" },
-  { path = ".tmuxp.yaml", format = "sdist" },
-  { path = "tests", format = "sdist" },
-  { path = "docs", format = "sdist" },
-  { path = "conftest.py", format = "sdist" },
-]
-
 [project.urls]
-"Bug Tracker" = "https://github.com/tmux-python/libtmux/issues"
+Homepage = "https://libtmux.git-pull.com"
 Documentation = "https://libtmux.git-pull.com"
 Repository = "https://github.com/tmux-python/libtmux"
-Changes = "https://github.com/tmux-python/libtmux/blob/master/CHANGES"
+Changelog = "https://libtmux.git-pull.com/history.html"
+Issues = "https://github.com/tmux-python/libtmux/issues"
 
 [dependency-groups]
 dev = [
@@ -156,7 +144,6 @@ all = "error"
 missing-override-decorator = "ignore"
 # Optional string and path parameters intentionally treat None and "" identically — https://docs.astral.sh/ty/reference/rules/#truthiness-test-of-none-union
 truthiness-test-of-none-union = "ignore"
-
 
 [tool.coverage.run]
 branch = true
