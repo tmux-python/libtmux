@@ -13,6 +13,89 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Sessionless server startup with `Server.connect_or_start()` (#923)
+
+{meth}`Server.connect_or_start() <libtmux.Server.connect_or_start>` connects to
+an already-running tmux server or starts a sessionless daemon and sets
+`exit-empty off` only when this call started it. Existing sessions, options,
+and global environment variables stay untouched, and
+{attr}`Server.created <libtmux.Server.created>` reports whether this call
+started the daemon.
+
+#### Explicit session ownership and idempotent session/window helpers (#831, #920)
+
+{meth}`Server.create_session() <libtmux.Server.create_session>`,
+{meth}`Server.reuse_session() <libtmux.Server.reuse_session>`, and
+{meth}`Server.find_or_create_session() <libtmux.Server.find_or_create_session>`
+return {class}`~libtmux.FoundOrCreated` wrappers carrying frozen
+{class}`~libtmux.SessionIdentity` receipts so scope exit destroys only a
+session created by this call on the same daemon. For callers that want a direct
+handle without an outer wrapper,
+{meth}`Server.get_or_create_session() <libtmux.Server.get_or_create_session>`
+and
+{meth}`Session.get_or_create_window() <libtmux.Session.get_or_create_window>`
+return an existing exact match or create one, reconciling duplicate-creation
+races.
+
+#### Context-manager ownership warnings and `created` / `kill_on_exit` flags (#963)
+
+{class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
+expose {attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`, and
+{attr}`~libtmux.Pane.created`, and accept `kill_on_exit: bool | None = None`.
+Entering a `with` block on a looked-up or reused handle with
+`kill_on_exit=None` emits a `FutureWarning` ahead of preserving unowned objects
+by default in 0.72.0. See {ref}`migration` for details.
+
+#### Non-default `$TMUX` inheritance warning on bare `Server()` (#961)
+
+Constructing bare {class}`~libtmux.Server` without `socket_name` or
+`socket_path` when `$TMUX` points at a non-default socket now emits a
+`FutureWarning` ahead of targeting `-L default` in a future release. Call
+{meth}`Server.from_env() <libtmux.Server.from_env>` to target the enclosing
+`$TMUX` server or `Server(socket_name="default")` to target the default socket
+now. See {ref}`migration` for details.
+
+#### Strict session existence check and public error classifiers (#704, #955)
+
+{meth}`Server.has_session_strict() <libtmux.Server.has_session_strict>`
+confirms whether a responding server holds an exact literal session name and
+raises {exc}`~libtmux.exc.TmuxSessionLookupError` when the daemon is
+unreachable or returns an invalid reply.
+{func}`~libtmux.exc.is_daemon_not_running_error` and
+{func}`~libtmux.exc.is_target_not_found_error` classify tmux daemon and missing
+target errors, and
+{meth}`~libtmux.common.EnvironmentMixin.set_environment`,
+{meth}`~libtmux.common.EnvironmentMixin.unset_environment`, and
+{meth}`~libtmux.common.EnvironmentMixin.remove_environment` raise
+{exc}`~libtmux.exc.TmuxEnvironmentError`, subclassing both
+{exc}`~libtmux.exc.LibTmuxException` and `ValueError`.
+
+### Fixes
+
+#### Multiline creation replies in `Server.new_session()` (#951)
+
+{meth}`Server.new_session() <libtmux.Server.new_session>` reads the full
+creation reply across embedded newlines in `session_path` and ignores trailing
+`after-new-session` hook output.
+
+#### Teardown-safe `Pane` representation (#950)
+
+{class}`~libtmux.Pane` formats `repr(pane)` and `str(pane)` from stored
+`pane_id` directly (`Pane(%1)`) without spawning tmux clients or raising
+{exc}`~libtmux.exc.TmuxObjectDoesNotExist` after teardown.
+
+#### Lenient `Server.windows` and `Server.panes` error handling (#704)
+
+{attr}`Server.windows <libtmux.Server.windows>` and
+{attr}`Server.panes <libtmux.Server.panes>` match
+{attr}`Server.sessions <libtmux.Server.sessions>` and
+{attr}`Server.clients <libtmux.Server.clients>` by logging one boundary `ERROR`
+record and returning an empty
+{class}`~libtmux._internal.query_list.QueryList` on non-timeout failures, while
+staying quiet on live 0-session servers.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
