@@ -723,7 +723,7 @@ class Window(
         shell: str | None = None,
         size: str | int | None = None,
         percentage: int | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         empty: bool | None = None,
         style: str | None = None,
         active_border_style: str | None = None,
@@ -817,7 +817,7 @@ class Window(
         start_directory: StrPath | Format | None = None,
         attach: bool = False,
         shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         width: int | None = None,
         height: int | None = None,
         x: int | None = None,
@@ -1307,7 +1307,7 @@ class Window(
         *,
         shell: str | None = None,
         start_directory: StrPath | Format | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         kill: bool | None = None,
     ) -> None:
         """Respawn the window process via ``$ tmux respawn-window``.
@@ -1760,7 +1760,7 @@ class Window(
         attach: bool = False,
         window_index: str = "",
         window_shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         direction: WindowDirection | None = None,
         kill_on_exit: bool | None = None,
     ) -> Window:
@@ -1945,7 +1945,7 @@ class Window(
         shell: str | None = None,
         size: str | int | None = None,
         percent: int | None = None,  # deprecated
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
     ) -> Pane:
         """Split window and return the created :class:`Pane`.
 

@@ -957,13 +957,30 @@ def is_daemon_not_running_error(error: BaseException | str) -> bool:
     )
 
 
+_TARGET_NOT_FOUND_MARKERS = (
+    "can't find session:",
+    "can't find window:",
+    "can't find pane:",
+    "can't find client:",
+    "no such session:",
+    "no such window:",
+    "no such pane:",
+    "no current target",
+    "no current session",
+    "no current window",
+    "no current pane",
+)
+
+
 def is_target_not_found_error(error: BaseException | str) -> bool:
     """Return ``True`` when *error* reports that a target object is absent.
 
-    Matches :exc:`TmuxObjectDoesNotExist`, tmux's ``can't find <kind>:
-    <target>`` diagnostic when other sessions remain, and ``no current target``
-    when a live daemon has zero sessions (`cmd-find.c`). Stopped daemons,
-    missing sockets, and permission failures return ``False``.
+    Matches :exc:`TmuxObjectDoesNotExist`, ``can't find {session,window,pane,
+    client}: ...`` (`cmd-find.c`), ``no such {session,window,pane}: ...``
+    (`options.c`, `cmd-show-environment.c`), and ``no current
+    {target,session,window,pane}`` on zero-session live servers. Unrelated
+    ``can't find`` messages (such as ``can't find terminfo database``), stopped
+    daemons, missing sockets, and permission failures return ``False``.
 
     Parameters
     ----------
@@ -980,8 +997,12 @@ def is_target_not_found_error(error: BaseException | str) -> bool:
     >>> from libtmux import exc
     >>> exc.is_target_not_found_error("can't find pane: %99")
     True
+    >>> exc.is_target_not_found_error("no such pane: %99")
+    True
     >>> exc.is_target_not_found_error("no current target")
     True
+    >>> exc.is_target_not_found_error("can't find terminfo database")
+    False
     >>> exc.is_target_not_found_error("no server running on /tmp/tmux-1000/default")
     False
 
@@ -995,4 +1016,4 @@ def is_target_not_found_error(error: BaseException | str) -> bool:
     ):
         return False
     text = error if isinstance(error, str) else str(error)
-    return "can't find " in text or "no current target" in text
+    return any(marker in text for marker in _TARGET_NOT_FOUND_MARKERS)

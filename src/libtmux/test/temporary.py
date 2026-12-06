@@ -8,7 +8,7 @@ import typing as t
 from libtmux.test.random import get_test_session_name, get_test_window_name
 
 if t.TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Mapping
 
     from libtmux._internal.types import StrPath
     from libtmux.constants import WindowDirection
@@ -28,7 +28,7 @@ def temp_session(
     window_command: str | None = None,
     x: int | DashLiteral | None = None,
     y: int | DashLiteral | None = None,
-    environment: dict[str, str] | None = None,
+    environment: Mapping[str, str] | None = None,
     *args: object,
     detach_others: bool | None = None,
     no_size: bool | None = None,
@@ -105,7 +105,7 @@ def temp_window(
     attach: bool = False,
     window_index: str = "",
     window_shell: str | None = None,
-    environment: dict[str, str] | None = None,
+    environment: Mapping[str, str] | None = None,
     direction: WindowDirection | None = None,
     target_window: str | None = None,
     kill_existing: bool | None = None,

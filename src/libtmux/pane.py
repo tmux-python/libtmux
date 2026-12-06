@@ -37,7 +37,7 @@ from libtmux.constants import (
 )
 from libtmux.formats import FORMAT_SEPARATOR
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
+from libtmux.neo import Obj, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
@@ -890,7 +890,7 @@ class Pane(
         proc = self.cmd(*cmd)
         # Only a missing pane raises here: other stderr, such as "no alternate
         # screen", has always returned an empty capture.
-        if _is_target_not_found_error("\n".join(proc.stderr)):
+        if exc.is_target_not_found_error("\n".join(proc.stderr)):
             raise_if_stderr(proc, "capture-pane")
         if to_buffer is not None:
             return None
@@ -1437,7 +1437,7 @@ class Pane(
         shell: str | None = None,
         size: str | int | None = None,
         percentage: int | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         empty: bool | None = None,
         style: str | None = None,
         active_border_style: str | None = None,
@@ -1669,7 +1669,7 @@ class Pane(
         start_directory: StrPath | Format | None = None,
         attach: bool = False,
         shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         width: int | None = None,
         height: int | None = None,
         x: int | None = None,
@@ -1928,7 +1928,7 @@ class Pane(
         border_lines: str | None = None,
         style: str | None = None,
         border_style: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         no_border: bool | None = None,
         close_on_any_key: bool | None = None,
         no_keys: bool | None = None,
@@ -2479,7 +2479,7 @@ class Pane(
         *,
         shell: str | None = None,
         start_directory: StrPath | Format | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         kill: bool | None = None,
     ) -> None:
         """Respawn the pane process via ``$ tmux respawn-pane``.
@@ -2670,6 +2670,7 @@ class Pane(
         *,
         detach: bool = True,
         window_name: str | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Break this pane out into its own window via ``$ tmux break-pane``.
 
@@ -2679,6 +2680,9 @@ class Pane(
             Do not switch to the new window (``-d`` flag), default True.
         window_name : str, optional
             Name for the new window (``-n`` flag).
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the returned
+            window. ``None`` (the default) follows :attr:`Window.created`.
 
         Returns
         -------
@@ -2698,6 +2702,7 @@ class Pane(
         # -n then set the real name via rename-window below. Compare the raw
         # version string to gate the workaround on the literal 3.7 release only.
         breaks_without_name = get_version_str(tmux_bin=self.server.tmux_bin) == "3.7"
+        prior_window_id = self.window_id
 
         tmux_args: tuple[str, ...] = ("-P", "-F#{window_id}")
 
@@ -2730,7 +2735,12 @@ class Pane(
 
         from libtmux.window import Window
 
-        window = Window.from_window_id(server=self.server, window_id=window_id)
+        window = Window.from_window_id(
+            server=self.server,
+            window_id=window_id,
+            kill_on_exit=kill_on_exit,
+        )
+        window._created = window_id != prior_window_id
 
         if window_name is not None and breaks_without_name:
             window.rename_window(window_name)
@@ -3007,7 +3017,7 @@ class Pane(
         shell: str | None = None,
         size: str | int | None = None,
         percent: int | None = None,  # deprecated
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
     ) -> Pane:  # New Pane, not self
         """Split window at pane and return newly created :class:`Pane`.
 

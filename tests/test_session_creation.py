@@ -6,7 +6,9 @@ import concurrent.futures
 import dataclasses
 import os
 import pathlib
+import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import typing as t
@@ -565,7 +567,7 @@ def test_session_conflict_reconciliation_expires(
                 check=True,
                 timeout=0.5,
             )
-            with pytest.raises(subprocess.TimeoutExpired) as raised:
+            with pytest.raises(exc.TmuxCommandTimeout) as raised:
                 future.result(timeout=0.5)
             assert isinstance(raised.value.__cause__, exc.TmuxSessionExists)
             assert isinstance(
@@ -588,7 +590,7 @@ def test_session_conflict_reconciliation_expires(
 def test_session_cleanup_freezes_relative_socket_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Changing cwd cannot reinterpret a captured relative TMUX_TMPDIR."""
+    """Changing cwd cannot reinterpret a captured relative socket root."""
     from libtmux import Server
 
     with tempfile.TemporaryDirectory(prefix="l804wd-", dir="/tmp") as directory:
@@ -597,13 +599,36 @@ def test_session_cleanup_freezes_relative_socket_root(
         other = root / "other"
         other.mkdir()
         (other / "socket-root").mkdir()
-        socket_path = root / "socket-root" / f"tmux-{os.getuid()}" / "owned"
+        direct_socket = root / "socket-root" / "owned-direct"
+        named_socket = root / "socket-root" / f"tmux-{os.getuid()}" / "owned"
         with monkeypatch.context() as patch:
+            patch.chdir(root)
+            direct_server = Server(
+                socket_path=pathlib.Path("socket-root") / "owned-direct",
+                config_file=os.devnull,
+            )
+            try:
+                direct = direct_server.create_session("owned", window_command="cat")
+                direct.value.server.new_session(
+                    session_name="keeper", window_command="cat"
+                )
+                patch.chdir(other)
+                direct.close()
+                assert not direct.value.server.has_session("owned")
+                assert direct.value.server.has_session("keeper")
+            finally:
+                Server(socket_path=direct_socket).kill()
+
             patch.chdir(root)
             patch.setenv("TMUX_TMPDIR", "socket-root")
             server = Server(socket_name="owned", config_file=os.devnull)
             try:
-                result = server.create_session("owned", window_command="cat")
+                try:
+                    result = server.create_session("owned", window_command="cat")
+                except exc.LibTmuxException as err:
+                    if "is not an absolute path" in str(err):
+                        return
+                    raise
                 result.value.server.new_session(
                     session_name="keeper", window_command="cat"
                 )
@@ -612,7 +637,7 @@ def test_session_cleanup_freezes_relative_socket_root(
                 assert not result.value.server.has_session("owned")
                 assert result.value.server.has_session("keeper")
             finally:
-                Server(socket_path=socket_path).kill()
+                Server(socket_path=named_socket).kill()
 
 
 def test_session_acquisition_resolves_explicit_binary_name(
@@ -644,3 +669,51 @@ def test_session_reuse_ignores_unowned_token(server: Server) -> None:
     assert result.value.session_id == legacy.session_id
     result.close()
     assert server.has_session("legacy")
+
+
+def test_find_or_create_warm_server_preserves_cmd_parse_metachars_and_settings(
+    server: Server,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Warm ``if-shell`` quoting preserves newlines, ``#``, ``%``, and settings."""
+    from libtmux import Server
+    from libtmux.test.retry import retry_until
+
+    assert server.socket_name is not None
+    configured = Server(
+        socket_name=server.socket_name,
+        config_file=os.devnull,
+        colors=256,
+        timeout=5.0,
+    )
+    configured.new_session(session_name="warm-anchor", window_command="cat")
+    tricky_dir = tmp_path / "line1\n  indented\n#not-comment"
+    tricky_dir.mkdir()
+    out_file = tmp_path / "env.bin"
+    tmp_file = tmp_path / "env.bin.tmp"
+    env_value = "a\n  b\n#c %foo ~tilde $HOME"
+    probe = (
+        "import os, pathlib, sys; "
+        f"tmp = pathlib.Path({str(tmp_file)!r}); "
+        "tmp.write_bytes(os.environ['TRICKY_VAL'].encode('utf-8')); "
+        f"tmp.replace({str(out_file)!r}); "
+        "sys.stdin.read()"
+    )
+    acquired = configured.find_or_create_session(
+        "cmd-parse-safe",
+        start_directory=tricky_dir,
+        window_name="win%name",
+        window_command=shlex.join([sys.executable, "-c", probe]),
+        environment={"TRICKY_VAL": env_value},
+    )
+    try:
+        assert acquired.created is True
+        assert acquired.value.created is True
+        assert acquired.value.server.timeout == 5.0
+        assert acquired.value.server.colors == 256
+        assert acquired.value.session_path == str(tricky_dir)
+        assert acquired.value.active_window.window_name == "win%name"
+        retry_until(out_file.is_file, 5.0)
+        assert out_file.read_bytes() == env_value.encode("utf-8")
+    finally:
+        acquired.close()

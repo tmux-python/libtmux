@@ -733,6 +733,11 @@ class Server(
         existing_marker = f"libtmux-connect-{nonce}:existing"
 
         client_env = {**os.environ, proof_var: nonce}
+        if self.socket_name is not None or self.socket_path is not None:
+            client_env.pop("TMUX", None)
+            client_env.pop("TMUX_PANE", None)
+        if _tmux_needs_utf8_flag(client_env):
+            svr_args.insert(0, "-u")
 
         proc = tmux_cmd(
             *svr_args,
@@ -3594,14 +3599,6 @@ class Server(
                 existing.kill_on_exit = kill_on_exit
             return existing
         try:
-            if kill_on_exit is None:
-                return self.new_session(
-                    session_name=session_name,
-                    start_directory=start_directory,
-                    window_name=window_name,
-                    window_command=window_command,
-                    environment=environment,
-                )
             return self.new_session(
                 session_name=session_name,
                 start_directory=start_directory,
@@ -3637,27 +3634,30 @@ class Server(
         window_command: str | None = None,
         environment: t.Mapping[str, str] | None = None,
     ) -> FoundOrCreated[Session]:
-        """Create a detached session and retain its explicit cleanup ownership.
+        """Create a detached session and retain its receipt-backed cleanup handle.
+
+        Requires tmux 3.3a+ and the stock native :meth:`cmd` dispatcher.
+        Transport failures propagate without retry because a command without a
+        receipt cannot authorize automatic cleanup.
 
         Parameters
         ----------
         session_name : str
-            Exact literal name, without periods, colons, or control characters.
-        start_directory : str or Path, optional
-            Working directory for the initial window.
+            Exact literal name without periods, colons, or control characters.
+        start_directory : str or PathLike, optional
+            Initial window directory.
         window_name : str, optional
-            Literal name for the initial window.
+            Literal initial window name.
         window_command : str, optional
-            Command run by the initial window, using tmux's command semantics.
+            Command run by the initial window.
         environment : Mapping[str, str], optional
             Session environment. ``LIBTMUX_SESSION_OWNER`` is reserved.
 
         Returns
         -------
         :class:`~libtmux.FoundOrCreated` of :class:`Session`
-            Created session, frozen identity, and explicit cleanup responsibility.
-            Use its context manager or ``close()`` to remove this creation, or
-            ``preserve()`` to keep it.
+            Created session (`created == True`) with ``close()`` and
+            ``preserve()`` controls.
 
         Raises
         ------
@@ -3666,15 +3666,9 @@ class Server(
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             Creation exceeded :attr:`timeout`.
         :exc:`~libtmux.exc.LibTmuxException`
-            Creation failed or returned no trustworthy identity receipt.
+            Creation failed or returned no identity receipt.
         NotImplementedError
             A custom command dispatcher or engine is installed.
-
-        Notes
-        -----
-        Requires tmux 3.3a or later and the stock native dispatcher. Transport
-        failures propagate without retry: a submitted command without a receipt
-        may have created a session, but cannot authorize automatic cleanup.
 
         Examples
         --------
@@ -3699,20 +3693,18 @@ class Server(
         )
 
     def reuse_session(self, session_name: str) -> FoundOrCreated[Session]:
-        """Borrow an exact session-name match without acquiring cleanup rights.
+        """Borrow an exact session match without acquiring cleanup responsibility.
 
         Parameters
         ----------
         session_name : str
-            Exact literal name, without periods, colons, or control characters.
+            Exact literal name without periods, colons, or control characters.
 
         Returns
         -------
         :class:`~libtmux.FoundOrCreated` of :class:`Session`
-            Existing session with ``created=False``. Closing this result or
-            leaving its context preserves the session and its programs.
-            Its immutable identity records native observations; incarnation
-            provenance remains unknown and grants no cleanup authority.
+            Borrowed session (`created == False`); ``close()`` and ``with``
+            exit leave the session running.
 
         Raises
         ------
@@ -3721,7 +3713,7 @@ class Server(
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             Lookup exceeded :attr:`timeout`.
         :exc:`~libtmux.exc.LibTmuxException`
-            Lookup failed or the observed identity changed during acquisition.
+            Lookup failed or session identity changed during acquisition.
         NotImplementedError
             A custom command dispatcher or engine is installed.
 
@@ -3750,36 +3742,39 @@ class Server(
         window_command: str | None = None,
         environment: t.Mapping[str, str] | None = None,
     ) -> FoundOrCreated[Session]:
-        """Borrow an exact session match or create one with explicit ownership.
+        """Borrow an exact session match or create one with receipt-backed cleanup.
+
+        Creation arguments apply only when creating a session. On an exact
+        duplicate-session race, performs one reconciliation lookup bounded to
+        1.0 s (or :attr:`timeout` when shorter).
 
         Parameters
         ----------
         session_name : str
-            Exact literal name, without periods, colons, or control characters.
-        start_directory : str or Path, optional
-            Initial window directory, applied only when creating a session.
+            Exact literal name without periods, colons, or control characters.
+        start_directory : str or PathLike, optional
+            Initial window directory on creation.
         window_name : str, optional
-            Literal initial window name, applied only on creation.
+            Literal initial window name on creation.
         window_command : str, optional
-            Initial window command, applied only on creation.
+            Initial window command on creation.
         environment : Mapping[str, str], optional
-            Initial session environment, applied only on creation.
-            ``LIBTMUX_SESSION_OWNER`` is reserved.
+            Initial session environment on creation; ``LIBTMUX_SESSION_OWNER``
+            is reserved.
 
         Returns
         -------
         :class:`~libtmux.FoundOrCreated` of :class:`Session`
-            Exact session with its created/reused disposition. Only a created
-            result takes cleanup responsibility.
+            Matched or created session; only ``created == True`` owns teardown.
 
         Raises
         ------
         :exc:`~libtmux.exc.TmuxSessionExists`
-            Another creator won, but one reconciliation read could not find it.
+            Another creator won and the single reconciliation read missed it.
         :exc:`~libtmux.exc.TmuxCommandTimeout`
-            Lookup, creation, or the one-second conflict reconciliation read
-            exceeded its wait limit. On conflict expiry, ``__cause__`` retains
-            the original :exc:`~libtmux.exc.TmuxSessionExists` error.
+            Lookup, creation, or conflict reconciliation exceeded its deadline
+            (``__cause__`` retains :exc:`~libtmux.exc.TmuxSessionExists` on
+            reconciliation timeout).
         :exc:`~libtmux.exc.LibTmuxException`
             Lookup or creation failed, or identity could not be verified.
         NotImplementedError
@@ -3788,18 +3783,8 @@ class Server(
         See Also
         --------
         :meth:`get_or_create_session` : returns a direct :class:`Session`
-            handle (supporting :class:`~libtmux.Format` arguments and custom
-            :meth:`cmd` overrides) without a :class:`~libtmux.FoundOrCreated`
-            cleanup wrapper.
+            handle without a :class:`~libtmux.FoundOrCreated` wrapper.
         :meth:`create_session` : strict creation-only variant.
-
-        Notes
-        -----
-        Only tmux's exact duplicate-session conflict permits one additional
-        lookup, bounded to at most one second (or :attr:`timeout` when shorter)
-        after its client starts. Expiry reaps that client and preserves the
-        winning session. Unrelated failures and uncertain submitted outcomes
-        never retry creation.
 
         Examples
         --------

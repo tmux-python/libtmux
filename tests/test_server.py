@@ -79,7 +79,7 @@ def test_has_session_strict_sqlite_registry_retains_uncertain_and_deletes_misses
         server.new_session(name, window_command="/bin/cat")
 
     db_path = tmp_path / "sessions.sqlite3"
-    with sqlite3.connect(db_path) as conn:
+    with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
         conn.execute("CREATE TABLE sessions (name TEXT PRIMARY KEY)")
         conn.executemany(
             "INSERT INTO sessions (name) VALUES (?)",
@@ -91,7 +91,7 @@ def test_has_session_strict_sqlite_registry_retains_uncertain_and_deletes_misses
     malformed.chmod(0o700)
 
     def sweep(target: Server) -> None:
-        with sqlite3.connect(db_path) as conn:
+        with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
             names = [
                 row[0]
                 for row in conn.execute("SELECT name FROM sessions ORDER BY name")
@@ -106,14 +106,14 @@ def test_has_session_strict_sqlite_registry_retains_uncertain_and_deletes_misses
 
     sweep(Server(socket_path=tmp_path / "missing.sock"))
     sweep(Server(socket_path=tmp_path / "malformed.sock", tmux_bin=str(malformed)))
-    with sqlite3.connect(db_path) as conn:
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
         retained = [
             row[0] for row in conn.execute("SELECT name FROM sessions ORDER BY name")
         ]
     assert len(retained) == 60
 
     sweep(server)
-    with sqlite3.connect(db_path) as conn:
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:
         surviving = [
             row[0] for row in conn.execute("SELECT name FROM sessions ORDER BY name")
         ]
@@ -3684,6 +3684,7 @@ def test_get_or_create_session_does_not_hide_other_failures(
         window_name: str | Format | None = None,
         window_command: str | None = None,
         environment: t.Mapping[str, str] | None = None,
+        kill_on_exit: bool | None = None,
     ) -> t.NoReturn:
         _ = (
             session_name,
@@ -3691,6 +3692,7 @@ def test_get_or_create_session_does_not_hide_other_failures(
             window_name,
             window_command,
             environment,
+            kill_on_exit,
         )
         real_new_session(session_name="get-or-create-fail")
         msg = "new-session: no space for new pty"
@@ -3826,3 +3828,31 @@ def test_connect_or_start_parallel_race_reports_single_creator(
         cleanup = Server(socket_path=sock)
         if cleanup.is_alive():
             cleanup.kill()
+
+
+def test_connect_or_start_scrubs_outer_tmux_env_and_target_classifier_precision(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Explicit sockets drop outer ``$TMUX``; classifier rejects non-targets."""
+    sock = tmp_path / "isolated-from-outer.sock"
+    cfg = tmp_path / "empty.conf"
+    cfg.write_text("", encoding="utf-8")
+    monkeypatch.setenv("TMUX", "/tmp/outer-enclosing.sock,99999,0")
+    monkeypatch.setenv("TMUX_PANE", "%42")
+
+    srv = Server(socket_path=sock, config_file=str(cfg))
+    try:
+        srv.connect_or_start()
+        global_env = srv.show_environment()
+        assert "TMUX" not in global_env
+        assert "TMUX_PANE" not in global_env
+    finally:
+        if srv.is_alive():
+            srv.kill()
+
+    assert exc.is_target_not_found_error("no such pane: %99") is True
+    assert exc.is_target_not_found_error("no such session: $99") is True
+    assert exc.is_target_not_found_error("no current session") is True
+    assert exc.is_target_not_found_error("can't find terminfo database") is False
+    assert exc.is_target_not_found_error("can't find next session") is False
