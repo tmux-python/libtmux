@@ -1,3 +1,5 @@
+(session-creation)=
+
 # Create or reuse a session
 
 Use {meth}`~libtmux.Server.find_or_create_session` when either an existing session
@@ -28,7 +30,7 @@ Periods, colons, and control characters are invalid in these names.
 
 The optional directory, window name, command, and environment settings apply
 only during creation. Reuse leaves the existing session and programs untouched.
-These methods require tmux 3.2a or later and the stock native dispatcher; custom
+These methods require tmux 3.3a or later and the stock native dispatcher; custom
 command dispatchers and injected engines are refused before any effects.
 
 ## Clean up a creation
@@ -65,43 +67,24 @@ tmux's normal `exit-empty` behavior may stop that daemon.
 
 ## Identity and failures
 
-{attr}`~libtmux.FoundOrCreated.identity` is a frozen record of the selected socket,
-connected daemon version, PID, start time, and session ID. A created result also
-retains the random nonce installed in that session's `LIBTMUX_SESSION_OWNER`
-environment entry by the creation command. That entry is reserved; altering it
-causes cleanup to refuse the session. It is not a security boundary against
-clients with access to the daemon.
+{attr}`~libtmux.FoundOrCreated.identity` records the connected socket path,
+daemon version, PID, start time, and session ID. A created result also stores a
+random nonce in that session's reserved `LIBTMUX_SESSION_OWNER` environment
+entry; reused results leave `creation_token` and `incarnation_verified` as
+`None` and never acquire cleanup rights.
 
-Reused sessions have `creation_token=None` and `incarnation_verified=None`.
-Their PID and start time are observations, not a globally unique daemon identity.
-Reuse does not install metadata or acquire cleanup authority. A result's
-{attr}`~libtmux.FoundOrCreated.value` remains an ordinary live session handle,
-with the usual possibility of becoming stale after external changes.
+{meth}`~libtmux.FoundOrCreated.close` verifies the recorded daemon PID, start
+time, session ID, and nonce in one command queue before killing the session. A
+missing session on the observed daemon closes cleanly; a replaced daemon,
+unreachable socket, or altered nonce raises {exc}`~libtmux.exc.LibTmuxException`
+without destroying anything.
 
-Cleanup uses the acquisition's captured executable, endpoint, environment, and
-working directory. One native command queue checks the daemon observations,
-exact session ID, and creation nonce before destroying that session. A deleted
-session on the observed daemon closes successfully. An unreachable daemon,
-replacement, or changed nonce raises an error instead of authorizing destruction.
-
-After an exact duplicate-session creation conflict,
-{meth}`~libtmux.Server.find_or_create_session` makes one reconciliation lookup,
-with a one-second wait limit after its client starts. Expiry reaps that client
-and raises {exc}`subprocess.TimeoutExpired`, whose cause retains the original
-{exc}`~libtmux.exc.TmuxSessionExists`. The winning session remains alive.
-Other native errors retain their raw subprocess cause. Transport errors propagate
-without retry. A submitted operation without a trustworthy creation receipt has
-an unknown outcome; the library neither retries creation nor destroys by name.
-Other acquisition and cleanup commands are blocking; the read limit is not a
-whole-operation deadline.
-
-A failure after a trustworthy creation receipt triggers cleanup of only that
-creation. If cleanup also fails, {exc}`~libtmux.exc.CreationCleanupError` retains
-`operation_error`, `cleanup_error`, and `owner` for inspection or explicit retry.
-The same rule applies when both a context body and its cleanup fail.
-
-Window and pane builders, globally strong borrowed-resource identities, leases,
-and finalizer or signal cleanup remain outside this session API.
+On a duplicate-session race, {meth}`~libtmux.Server.find_or_create_session`
+runs one reconciliation read bounded to 1.0 s (or {attr}`~libtmux.Server.timeout`
+when shorter), preserving {exc}`~libtmux.exc.TmuxSessionExists` as `__cause__`
+if that read times out. If a failure occurs after creation, cleanup runs and
+{exc}`~libtmux.exc.CreationCleanupError` retains `operation_error`,
+`cleanup_error`, and `owner` when both fail.
 
 ## Result types
 

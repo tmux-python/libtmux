@@ -59,6 +59,12 @@ Entry point. Manages sessions and executes raw tmux commands.
 Manages windows within a tmux session.
 :::
 
+:::{grid-item-card} Session Creation
+:link: libtmux.session_creation
+:link-type: doc
+Receipt-backed session creation and reuse ({class}`~libtmux.FoundOrCreated`).
+:::
+
 :::{grid-item-card} Window
 :link: libtmux.window
 :link-type: doc
