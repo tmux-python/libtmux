@@ -1166,7 +1166,7 @@ class Session(
         attach: bool = False,
         window_index: str = "",
         window_shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         direction: WindowDirection | None = None,
         target_window: str | None = None,
         kill_existing: bool | None = None,
@@ -1385,8 +1385,9 @@ class Session(
         attach: bool = False,
         start_directory: StrPath | Format | None = None,
         window_shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         direction: WindowDirection | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Return this session's window named *window_name*, creating it if absent.
 
@@ -1410,6 +1411,9 @@ class Session(
             Environment variables for a new window.
         direction : WindowDirection, optional
             Where a new window goes relative to the current one.
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the returned
+            window. ``None`` (the default) follows :attr:`Window.created`.
 
         Raises
         ------
@@ -1432,6 +1436,7 @@ class Session(
             environment=environment,
             direction=direction,
             select_existing=True,
+            kill_on_exit=kill_on_exit,
         )
 
     def kill_window(self, target_window: str | int | None = None) -> None:

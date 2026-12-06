@@ -37,7 +37,7 @@ from libtmux.constants import (
 )
 from libtmux.formats import FORMAT_SEPARATOR
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
+from libtmux.neo import Obj, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
@@ -890,7 +890,7 @@ class Pane(
         proc = self.cmd(*cmd)
         # Only a missing pane raises here: other stderr, such as "no alternate
         # screen", has always returned an empty capture.
-        if _is_target_not_found_error("\n".join(proc.stderr)):
+        if exc.is_target_not_found_error("\n".join(proc.stderr)):
             raise_if_stderr(proc, "capture-pane")
         if to_buffer is not None:
             return None
@@ -2670,6 +2670,7 @@ class Pane(
         *,
         detach: bool = True,
         window_name: str | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Break this pane out into its own window via ``$ tmux break-pane``.
 
@@ -2679,6 +2680,9 @@ class Pane(
             Do not switch to the new window (``-d`` flag), default True.
         window_name : str, optional
             Name for the new window (``-n`` flag).
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the returned
+            window. ``None`` (the default) follows :attr:`Window.created`.
 
         Returns
         -------
@@ -2730,7 +2734,12 @@ class Pane(
 
         from libtmux.window import Window
 
-        window = Window.from_window_id(server=self.server, window_id=window_id)
+        window = Window.from_window_id(
+            server=self.server,
+            window_id=window_id,
+            kill_on_exit=kill_on_exit,
+        )
+        window._created = True
 
         if window_name is not None and breaks_without_name:
             window.rename_window(window_name)

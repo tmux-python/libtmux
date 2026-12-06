@@ -2170,3 +2170,12 @@ def test_pane_context_manager_warns_on_unowned_and_respects_kill_on_exit(
         assert child_pane.created is True
         disposable_win.kill()
     assert disposable_win not in session.windows
+
+    # Pane.break_pane() marks its returned Window as created without warning.
+    split_for_break = win.split(shell="sleep 30")
+    recwarn.clear()
+    with split_for_break.break_pane(window_name="broken-owned") as broken_win:
+        assert broken_win.created is True
+        assert broken_win in session.windows
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert broken_win not in session.windows
