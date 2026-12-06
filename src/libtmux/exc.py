@@ -275,6 +275,17 @@ class CreationCleanupError(LibTmuxException, t.Generic[_OwnedResource]):
         Failure of the guarded cleanup attempt.
     owner : FoundOrCreated
         Original result, retained for inspection, explicit retry or preservation.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> owned = server.create_session("cleanup-err-demo", window_command="cat")
+    >>> err = exc.CreationCleanupError(RuntimeError("op"), OSError("clean"), owned)
+    >>> isinstance(err, exc.LibTmuxException) and err.owner is owned
+    True
+    >>> owned.close()
+
+    .. versionadded:: 0.71.0
     """
 
     def __init__(
@@ -306,6 +317,20 @@ class TmuxSessionLookupError(LibTmuxException):
         Output lines from the client.
     stderr : tuple[str, ...]
         Diagnostic lines from the client.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> err = exc.TmuxSessionLookupError(
+    ...     "Server(socket_name=dead) (no server running)",
+    ...     argv=("tmux", "-Ldead", "display-message", "-p", "-F", "0"),
+    ...     returncode=1,
+    ...     stderr=("no server running",),
+    ... )
+    >>> err.returncode, err.subcommand
+    (1, 'display-message')
+
+    .. versionadded:: 0.71.0
     """
 
     def __init__(
@@ -853,3 +878,121 @@ class RequiresDigitOrPercentage(LibTmuxException, ValueError):
 
     def __init__(self) -> None:
         super().__init__("Requires digit (int or str digit) or a percentage.")
+
+
+class TmuxEnvironmentError(LibTmuxException, ValueError):
+    """Error raised when ``tmux set-environment`` fails.
+
+    Subclasses both :exc:`LibTmuxException` and :exc:`ValueError` so existing
+    ``except ValueError:`` handlers keep matching while
+    ``except LibTmuxException:`` catches environment failures alongside other
+    tmux command errors.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> err = exc.TmuxEnvironmentError(
+    ...     "no server running", subcommand="set-environment"
+    ... )
+    >>> str(err)
+    'set-environment: no server running'
+    >>> isinstance(err, exc.LibTmuxException) and isinstance(err, ValueError)
+    True
+
+    .. versionadded:: 0.71.0
+    """
+
+
+def is_daemon_not_running_error(error: BaseException | str) -> bool:
+    """Return ``True`` when *error* reports that no tmux server is listening.
+
+    Matches the two client diagnostics tmux emits when no daemon is reachable
+    on the target socket: ``no server running`` (stale socket file) and
+    ``error connecting to ... (No such file or directory)`` (missing socket
+    file). Permission errors, overlong socket paths, and missing ``tmux``
+    binaries return ``False``.
+
+    Parameters
+    ----------
+    error : BaseException or str
+        A raised exception or raw stderr text from ``tmux``.
+
+    Returns
+    -------
+    bool
+        ``True`` if *error* indicates an absent or stopped tmux daemon.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> exc.is_daemon_not_running_error("no server running on /tmp/tmux-1000/default")
+    True
+    >>> exc.is_daemon_not_running_error(
+    ...     exc.LibTmuxException(
+    ...         "error connecting to /tmp/s (No such file or directory)",
+    ...         subcommand="list-sessions",
+    ...     )
+    ... )
+    True
+    >>> exc.is_daemon_not_running_error(
+    ...     "error connecting to /tmp/s (Permission denied)"
+    ... )
+    False
+
+    .. versionadded:: 0.71.0
+    """
+    if isinstance(
+        error,
+        (
+            TmuxCommandNotFound,
+            TmuxCommandTimeout,
+            SocketPathTooLong,
+            TmuxObjectDoesNotExist,
+        ),
+    ):
+        return False
+    text = error if isinstance(error, str) else str(error)
+    return "no server running" in text or (
+        "error connecting to" in text and "No such file or directory" in text
+    )
+
+
+def is_target_not_found_error(error: BaseException | str) -> bool:
+    """Return ``True`` when *error* reports that a target object is absent.
+
+    Matches :exc:`TmuxObjectDoesNotExist`, tmux's ``can't find <kind>:
+    <target>`` diagnostic when other sessions remain, and ``no current target``
+    when a live daemon has zero sessions (`cmd-find.c`). Stopped daemons,
+    missing sockets, and permission failures return ``False``.
+
+    Parameters
+    ----------
+    error : BaseException or str
+        A raised exception or raw stderr text from ``tmux``.
+
+    Returns
+    -------
+    bool
+        ``True`` if *error* indicates a missing target on a live server.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> exc.is_target_not_found_error("can't find pane: %99")
+    True
+    >>> exc.is_target_not_found_error("no current target")
+    True
+    >>> exc.is_target_not_found_error("no server running on /tmp/tmux-1000/default")
+    False
+
+    .. versionadded:: 0.71.0
+    """
+    if isinstance(error, TmuxObjectDoesNotExist):
+        return True
+    if isinstance(
+        error,
+        (TmuxCommandNotFound, TmuxCommandTimeout, SocketPathTooLong),
+    ):
+        return False
+    text = error if isinstance(error, str) else str(error)
+    return "can't find " in text or "no current target" in text

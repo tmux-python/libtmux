@@ -38,7 +38,6 @@ from libtmux.window import Window
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
     from libtmux.common import CmdArg
-    from libtmux.formats import Format
     from libtmux.pytest_plugin import ServerFactory
     from libtmux.session import Session
 
@@ -267,13 +266,16 @@ def test_has_session_strict_accepts_unicode_from_ascii_python(server: Server) ->
         "server = Server(socket_name=sys.argv[1])\n"
         f"assert server.has_session_strict({name!a})\n"
         f"assert server.has_session_strict(os.fsdecode({name!a}.encode()))\n"
+        f"assert server.get_or_create_session({name!a}).session_name == {name!a}\n"
+        f"with server.find_or_create_session({name!a}) as reused:\n"
+        f"    assert reused.session_name == {name!a}\n"
     )
     result = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-c", script, server.socket_name],
         env={**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
         capture_output=True,
         check=False,
-        timeout=1,
+        timeout=3,
     )
     assert result.returncode == 0, result.stderr.decode("utf-8")
 
@@ -738,7 +740,8 @@ def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
         m.setenv("TMUX_TMPDIR", str(deep))
         m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
 
-        myserver = Server()
+        with pytest.warns(FutureWarning, match=r"Server\(\) without socket_name"):
+            myserver = Server()
 
         assert myserver._socket_args() == []
         assert myserver.is_alive()
@@ -780,6 +783,15 @@ def test_socket_args_covers_every_tmux_spawn(
     with ControlMode(server=server, session=session) as ctl:
         assert ctl.client_name != ""
     assert calls, "ControlMode did not build socket flags via _socket_args"
+
+    calls.clear()
+    assert server.connect_or_start() is server
+    assert calls, "Server.connect_or_start did not build socket flags via _socket_args"
+
+    calls.clear()
+    with server.create_session("socket-spy-check", window_command="cat"):
+        pass
+    assert calls, "session_creation did not build socket flags via _socket_args"
 
 
 def test_socket_path_too_long_raises_on_raise_if_dead(
@@ -2475,6 +2487,8 @@ def test_server_search_panes_filter_by_id(server: Server) -> None:
     ("accessor", "list_cmd"),
     [
         ("sessions", "list-sessions"),
+        ("windows", "list-windows"),
+        ("panes", "list-panes"),
         ("attached_sessions", "list-sessions"),
         ("clients", "list-clients"),
     ],
@@ -2504,7 +2518,8 @@ def test_lenient_list_accessors_log_and_return_empty(
     assert record.tmux_socket == server.socket_name
     assert record.tmux_stderr_len == len(stderr)
     assert record.tmux_stderr == stderr[:100]
-    assert record.funcName == ("clients" if accessor == "clients" else "sessions")
+    expected_func = "sessions" if accessor == "attached_sessions" else accessor
+    assert record.funcName == expected_func
 
 
 def test_server_search_sessions_propagates_errors(
@@ -3616,7 +3631,7 @@ def test_get_or_create_session_returns_a_concurrent_creator(
         start_directory: StrPath | Format | None = None,
         window_name: str | Format | None = None,
         window_command: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
     ) -> Session:
         winners.append(real_new_session(session_name="get-or-create-race"))
         if not precheck:
@@ -3641,8 +3656,16 @@ def test_get_or_create_session_returns_a_concurrent_creator(
     assert found.session_id == winner.session_id
 
 
-def test_get_or_create_session_raises_other_errors(server: Server) -> None:
-    """A creation error that is not a duplicate session is raised."""
+def test_get_or_create_session_raises_other_errors(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invalid names fail before spawning a session-lookup subprocess."""
+
+    def forbid_lookup(**_: object) -> t.NoReturn:
+        pytest.fail("search_sessions should not run on an invalid session name")
+
+    monkeypatch.setattr(server, "search_sessions", forbid_lookup)
     with pytest.raises(exc.BadSessionName):
         server.get_or_create_session("bad:name")
 
@@ -3660,7 +3683,7 @@ def test_get_or_create_session_does_not_hide_other_failures(
         start_directory: StrPath | Format | None = None,
         window_name: str | Format | None = None,
         window_command: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
     ) -> t.NoReturn:
         _ = (
             session_name,
@@ -3677,3 +3700,129 @@ def test_get_or_create_session_does_not_hide_other_failures(
 
     with pytest.raises(exc.LibTmuxException, match="no space for new pty"):
         server.get_or_create_session("get-or-create-fail")
+
+
+@pytest.mark.parametrize(
+    ("config_body", "expected_sessions"),
+    [
+        ("", 0),
+        ("new-session -d -s fromcfg\n", 1),
+        ("set-option -s exit-unattached on\nnew-session -d -s fromcfg\n", 1),
+    ],
+    ids=["empty-config", "session-config", "exit-unattached-config"],
+)
+def test_connect_or_start_keeps_server_alive_and_preserves_existing_state(
+    tmp_path: pathlib.Path,
+    config_body: str,
+    expected_sessions: int,
+) -> None:
+    """``connect_or_start`` keeps new daemons up and leaves running ones untouched."""
+    cfg = tmp_path / "tmux.conf"
+    cfg.write_text(config_body, encoding="utf-8")
+    sock = tmp_path / "connect.sock"
+    env_before = dict(os.environ)
+
+    starter = Server(socket_path=sock, config_file=str(cfg))
+    try:
+        assert starter.created is False
+        assert not starter.is_alive()
+
+        returned = starter.connect_or_start()
+        assert returned is starter
+        assert starter.created is True
+        assert starter.is_alive()
+        assert len(starter.sessions) == expected_sessions
+        assert dict(os.environ) == env_before
+        assert not any(
+            key.startswith("LIBTMUX_PROOF_") for key in starter.show_environment()
+        )
+
+        starter.set_environment("PRE_SESSION_ENV", "ready")
+        starter.set_option("escape-time", 42)
+
+        with Server(
+            socket_path=sock, config_file=str(cfg)
+        ).connect_or_start() as joined:
+            assert joined.created is False
+            assert joined.show_environment().get("PRE_SESSION_ENV") == "ready"
+            assert joined.show_option("escape-time") == 42
+            assert joined.show_option("exit-empty") is False
+
+        if expected_sessions == 0:
+            assert list(starter.windows) == []
+            assert list(starter.panes) == []
+            assert list(starter.clients) == []
+            assert starter.list_clients() == []
+            assert list(starter.search_windows()) == []
+            assert list(starter.search_panes()) == []
+            sess = starter.new_session("after-connect")
+            assert sess.session_id is not None
+            pane = sess.active_pane
+            assert pane is not None
+            assert starter.cmd(
+                "display-message",
+                "-p",
+                "-t",
+                sess.session_id,
+                "#{PRE_SESSION_ENV}",
+            ).stdout == ["ready"]
+            sess.kill()
+            with pytest.raises(exc.TmuxObjectDoesNotExist):
+                pane.capture_pane()
+            with pytest.raises(exc.TmuxObjectDoesNotExist):
+                _ = sess.windows
+            with pytest.raises(exc.TmuxObjectDoesNotExist):
+                sess.kill()
+        assert starter.is_alive()
+    finally:
+        if starter.is_alive():
+            starter.kill()
+
+
+def test_get_or_create_session_quiet_on_fresh_server_and_respects_kill_on_exit(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """First-session ``get_or_create_session`` is quiet and honors ``kill_on_exit``."""
+    import logging
+
+    sock = tmp_path / "fresh-get-or-create.sock"
+    srv = Server(socket_path=sock)
+    try:
+        with (
+            caplog.at_level(logging.ERROR, logger="libtmux"),
+            srv.get_or_create_session("persist-me", kill_on_exit=False) as sess,
+        ):
+            assert sess.created is True
+            assert sess.kill_on_exit is False
+        assert caplog.records == []
+        assert srv.has_session_strict("persist-me") is True
+    finally:
+        if srv.is_alive():
+            srv.kill()
+
+
+def test_connect_or_start_parallel_race_reports_single_creator(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Concurrent ``connect_or_start`` callers on one socket report one creator."""
+    import concurrent.futures
+
+    sock = tmp_path / "race.sock"
+    cfg = tmp_path / "empty.conf"
+    cfg.write_text("", encoding="utf-8")
+
+    def worker() -> bool:
+        srv = Server(socket_path=sock, config_file=str(cfg))
+        srv.connect_or_start()
+        return srv.created
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            outcomes = list(pool.map(lambda _: worker(), range(12)))
+        assert outcomes.count(True) == 1
+        assert outcomes.count(False) == 11
+    finally:
+        cleanup = Server(socket_path=sock)
+        if cleanup.is_alive():
+            cleanup.kill()
