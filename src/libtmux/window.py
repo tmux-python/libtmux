@@ -166,6 +166,9 @@ class Window(
     server : Server
         Server the window was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Explicit ``with``-block teardown override, or ``None`` for ownership
+        defaults.
 
     Examples
     --------
@@ -225,6 +228,23 @@ class Window(
     default_option_scope: OptionScope | None = OptionScope.Window
     default_hook_scope: OptionScope | None = OptionScope.Window
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+        kw_only=True,
+    )
+    _created: bool = dataclasses.field(
+        default=False,
+        repr=False,
+        compare=False,
+        kw_only=True,
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle created its window rather than finding or reusing it."""
+        return self._created
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -234,6 +254,16 @@ class Window(
         :class:`Window`
             The window instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering 'with' on an unowned Window currently kills it on "
+                "exit; a future release will leave looked-up and reused "
+                "handles running unless kill_on_exit=True. Pass "
+                "kill_on_exit=True to keep teardown, or kill_on_exit=False "
+                "to preserve the window now.",
+                FutureWarning,
+                stacklevel=2,
+            )
         return self
 
     def __exit__(
@@ -242,7 +272,7 @@ class Window(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the window if it exists.
+        """Exit the context, killing the window unless ``kill_on_exit=False``.
 
         Parameters
         ----------
@@ -253,9 +283,11 @@ class Window(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
+        should_kill = True if self.kill_on_exit is None else self.kill_on_exit
         if (
-            self.window_id is not None
-            and len(self.session.windows.filter(window_id=self.window_id)) > 0
+            should_kill
+            and self.window_id is not None
+            and any(w.window_id == self.window_id for w in self.server.windows)
         ):
             self.kill()
 
@@ -293,7 +325,13 @@ class Window(
         )
 
     @classmethod
-    def from_window_id(cls, server: Server, window_id: str) -> Window:
+    def from_window_id(
+        cls,
+        server: Server,
+        window_id: str,
+        *,
+        kill_on_exit: bool | None = None,
+    ) -> Window:
         """Create Window from existing window_id.
 
         tmux's ``cmd_find`` routes a ``-t`` target by *sigil*, so an ``@``-id
@@ -308,6 +346,8 @@ class Window(
             The tmux server holding the window.
         window_id : str
             Window id, e.g. ``"@3"``.
+        kill_on_exit : bool, optional
+            Explicit ``with``-block teardown override.
 
         Returns
         -------
@@ -332,10 +372,15 @@ class Window(
             list_cmd="list-windows",
             list_extra_args=("-t", window_id),
         )
-        return cls(server=server, **window)
+        return cls(server=server, kill_on_exit=kill_on_exit, **window)
 
     @classmethod
-    def from_env(cls, env: t.Mapping[str, str] | None = None) -> Window:
+    def from_env(
+        cls,
+        env: t.Mapping[str, str] | None = None,
+        *,
+        kill_on_exit: bool | None = None,
+    ) -> Window:
         """Return the window containing the pane this process runs inside of.
 
         Resolves through :meth:`Pane.from_env`, so the answer is the window
@@ -346,6 +391,8 @@ class Window(
         ----------
         env : :class:`typing.Mapping`, optional
             Environment to read. Defaults to :data:`os.environ`.
+        kill_on_exit : bool, optional
+            Explicit ``with``-block teardown override.
 
         Returns
         -------
@@ -388,7 +435,11 @@ class Window(
         if pane.window_id is None:
             msg = "Pane must have a window_id to resolve its window"
             raise ValueError(msg)
-        return cls.from_window_id(server=pane.server, window_id=pane.window_id)
+        return cls.from_window_id(
+            server=pane.server,
+            window_id=pane.window_id,
+            kill_on_exit=kill_on_exit,
+        )
 
     @property
     def session(self) -> Session:
@@ -581,7 +632,7 @@ class Window(
 
         >>> Pane.from_pane_id(pane_id=session.cmd(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=session.server)
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
 
         Parameters
         ----------
@@ -679,6 +730,8 @@ class Window(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Split window on active pane and return the created :class:`Pane`.
 
@@ -728,6 +781,8 @@ class Window(
         keep : bool, optional
             Keep the pane open until a key is pressed after exit (``-k``).
             Requires tmux 3.7+. These 3.7 flags warn and are ignored below 3.7.
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the created pane.
 
         Returns
         -------
@@ -752,6 +807,7 @@ class Window(
             inactive_border_style=inactive_border_style,
             message=message,
             keep=keep,
+            kill_on_exit=kill_on_exit,
         )
 
     def new_pane(
@@ -773,6 +829,8 @@ class Window(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Create a floating :class:`Pane` in this window (``$ tmux new-pane``).
 
@@ -820,6 +878,8 @@ class Window(
         keep : bool, optional
             Keep the pane open until a key is pressed after exit (``-k``),
             using the default ``remain-on-exit-format``.
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the created pane.
 
         Returns
         -------
@@ -855,6 +915,7 @@ class Window(
             inactive_border_style=inactive_border_style,
             message=message,
             keep=keep,
+            kill_on_exit=kill_on_exit,
         )
 
     def resize(
@@ -1701,6 +1762,7 @@ class Window(
         window_shell: str | None = None,
         environment: dict[str, str] | None = None,
         direction: WindowDirection | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Create new window respective of current window's position.
 
@@ -1744,6 +1806,7 @@ class Window(
             environment=environment,
             direction=direction,
             target_window=self.window_id,
+            kill_on_exit=kill_on_exit,
         )
 
     #

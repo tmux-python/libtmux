@@ -112,11 +112,13 @@ the launch, the exception retains its message and cause. A failed `PATH`
 lookup has a factual message without a synthetic cause. Other operating-system
 launch errors remain native exceptions at direct APIs.
 
-Three list-shaped accessors intentionally hide tmux execution failures,
+Five list-shaped accessors intentionally hide tmux execution failures,
 including {exc}`~libtmux.exc.LibTmuxException` and operating-system launch
-errors:
+errors (except {exc}`~libtmux.exc.TmuxCommandTimeout`):
 
 - {attr}`Server.sessions <libtmux.Server.sessions>`;
+- {attr}`Server.windows <libtmux.Server.windows>`;
+- {attr}`Server.panes <libtmux.Server.panes>`;
 - {attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`;
 - {attr}`Server.clients <libtmux.Server.clients>`.
 
@@ -261,7 +263,11 @@ libtmux masks environment variable values to `***` in `DEBUG` records while
 keeping variable names readable and returning full values to Python callers:
 
 - `-e NAME=value` on {meth}`Server.new_session() <libtmux.Server.new_session>`,
+  {meth}`Server.create_session() <libtmux.Server.create_session>`,
+  {meth}`Server.find_or_create_session() <libtmux.Server.find_or_create_session>`,
+  {meth}`Server.get_or_create_session() <libtmux.Server.get_or_create_session>`,
   {meth}`Session.new_window() <libtmux.Session.new_window>`,
+  {meth}`Session.get_or_create_window() <libtmux.Session.get_or_create_window>`,
   {meth}`Window.new_pane() <libtmux.Window.new_pane>`,
   {meth}`Pane.new_pane() <libtmux.Pane.new_pane>`,
   {meth}`Window.split() <libtmux.Window.split>`,

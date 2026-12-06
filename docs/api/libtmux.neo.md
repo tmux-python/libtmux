@@ -112,7 +112,7 @@ Get the {class}`~libtmux.Pane`:
 >>> pane = window.active_pane
 
 >>> pane
-Pane(%1 Window(@1 ...:..., Session($1 libtmux_...)))
+Pane(%1)
 ```
 
 Basics:

@@ -102,10 +102,20 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
+### Upcoming Default Behavior Changes
+
+| Method | Current Default | Planned Default | Warns Since | Migration |
+|--------|-----------------|-----------------|-------------|-----------|
+| `{Session, Window, Pane}.__exit__()` on looked-up or reused handles | Kills the object (`_(FutureWarning)_` on `__enter__`) | Leaves unowned objects running (`kill_on_exit=None` follows `handle.created`) | 0.71.0 | Pass `kill_on_exit=True` to keep teardown, or `kill_on_exit=False` to preserve now |
+| `Server()` without `socket_name` or `socket_path` inside non-default `$TMUX` | Follows `$TMUX` (`_(FutureWarning)_`) | Targets the default server (`-L default`) | 0.71.0 | `Server.from_env()` for `$TMUX`, or `Server(socket_name="default")` |
+
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
 |--------|-------------|-------------|-------|
+| `Pane.__repr__()` / `str(pane)` | `Pane(%1 Window(@1 ..., Session($1 ...)))` (spawns tmux clients) | `Pane(%1)` from stored `pane_id` (teardown-safe) | 0.71.0 |
+| `Server.windows` / `Server.panes` on non-daemon tmux errors | Raised `LibTmuxException` / `OSError` (unlike `sessions`/`clients`) | Returns `QueryList([])` and logs one `ERROR` record (matching `sessions`/`clients`; `search_windows()` / `search_panes()` still raise) | 0.71.0 |
+| `EnvironmentMixin.{set,unset,remove}_environment()` on tmux error | Raised bare `ValueError` | Raises `exc.TmuxEnvironmentError(LibTmuxException, ValueError)` | 0.71.0 |
 | `Server.__exit__()` (`with Server()`) | Kills the server | Leaves the server running (`kill_on_exit=False`) | 0.69.0 (2026-11-27) |
 | `Session.new_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
 | `Window.split_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
@@ -117,6 +127,164 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.71.0: Existing-server `$TMUX` warning, unowned `with` warning, and `Pane` representation (#945, #959, #960)
+
+### `Session`, `Window`, and `Pane` warn before preserving unowned handles on `with` exit (#804, #925, #959)
+
+{class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
+record whether the handle created its tmux object
+({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
+{attr}`~libtmux.Pane.created`) and accept `kill_on_exit: bool | None = None`.
+Handles returned by
+{meth}`Server.new_session() <libtmux.Server.new_session>`, newly created
+{meth}`Session.new_window() <libtmux.Session.new_window>`,
+{meth}`Window.split() <libtmux.Window.split>`,
+{meth}`Pane.split() <libtmux.Pane.split>`, and
+{meth}`Pane.new_pane() <libtmux.Pane.new_pane>` carry `created == True` and
+continue to kill on `with` exit without warning.
+
+Entering `with` on a looked-up (`server.sessions`, `from_session_id()`,
+`from_env()`) or reused (`new_window(..., select_existing=True)`,
+`get_or_create_session()`, `get_or_create_window()`) handle with
+`kill_on_exit=None` now emits a `FutureWarning` ahead of leaving unowned
+objects running by default in 0.72.0. `Session.__exit__` also checks
+`session_id` rather than `session_name` when `session_id` is available.
+
+**Who is affected:** test suites or scripts wrapping looked-up or
+`select_existing=True` handles in `with` blocks. Pass `kill_on_exit=True` when
+teardown is intended, or `kill_on_exit=False` to preserve the existing object
+now.
+
+**Before:**
+
+```python
+# Looked-up handle implicitly killed the shared session on exit:
+with server.sessions.get(session_name="shared") as shared:
+    shared.new_window(window_name="probe")
+```
+
+**After:**
+
+```python
+>>> shared_src = server.new_session(session_name="mig-shared")
+>>> borrowed = server.sessions.get(session_id=shared_src.session_id)
+>>> borrowed.created
+False
+>>> borrowed.kill_on_exit = False
+>>> with borrowed:
+...     _ = borrowed.new_window(window_name="probe")
+>>> shared_src in server.sessions
+True
+>>> disposable = server.new_session(session_name="mig-temp")
+>>> disposable.created
+True
+>>> with disposable:
+...     assert disposable in server.sessions
+>>> disposable in server.sessions
+False
+```
+
+### Bare `Server()` warns before switching from `$TMUX` to the default server (#840, #960)
+
+Constructing {class}`~libtmux.Server` with neither `socket_name` nor
+`socket_path` while `$TMUX` points to a socket other than the `default` server
+now emits a `FutureWarning`. It still connects to `$TMUX` in this release so
+existing callers continue running, and 0.72.0 will route bare `Server()` to the
+`default` server (`-L default`). Outside tmux, or inside a pane on the
+`default` server, `Server()` emits no warning.
+
+**Who is affected:** scripts, CLI tools, and test helpers running inside
+`tmux -L <name>` or `tmux -S <path>` panes that call `Server()` without
+`socket_name` or `socket_path`. Call
+{meth}`Server.from_env() <libtmux.Server.from_env>` to connect to the enclosing
+pane's server, or pass `socket_name="default"` to address the default server
+explicitly.
+
+**Before:**
+
+```python
+from libtmux import Server
+
+# Inside a `tmux -L work` pane, implicitly followed `$TMUX`:
+server = Server()
+```
+
+**After:**
+
+```python
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd(  # doctest: +HIDE
+...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
+... ).stdout[0]
+>>> with monkeypatch.context() as m:
+...     m.setenv("TMUX", f"{socket_path},1,0")
+...     enclosing = TmuxServer.from_env()
+...     default_srv = TmuxServer(socket_name="default")
+>>> enclosing.socket_path == socket_path
+True
+>>> default_srv.socket_name
+'default'
+```
+
+**Suppressing the warning temporarily:** if a dependency still constructs bare
+`Server()` inside a non-default `$TMUX` pane during migration, filter the
+`FutureWarning` in Python, `pyproject.toml`, or `PYTHONWARNINGS`:
+
+```python
+>>> import warnings
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd(  # doctest: +HIDE
+...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
+... ).stdout[0]
+>>> with warnings.catch_warnings(), monkeypatch.context() as m:
+...     warnings.filterwarnings(
+...         "ignore",
+...         message=r"Server\(\) without socket_name or socket_path",
+...         category=FutureWarning,
+...     )
+...     m.setenv("TMUX", f"{socket_path},1,0")
+...     _ = TmuxServer()
+```
+
+Or in pytest (`pyproject.toml`) / shell environments:
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = [
+    'ignore:Server\(\) without socket_name or socket_path:FutureWarning:libtmux\.server',
+]
+```
+
+```console
+$ export PYTHONWARNINGS="ignore::FutureWarning:libtmux.server"
+```
+
+### `Pane.__repr__()` formats the stored `pane_id` (#945)
+
+`repr(pane)` and `str(pane)` now render `Pane(%1)` from stored `pane.pane_id`
+without spawning tmux clients to resolve `pane.window` and `pane.session` or
+raising {exc}`~libtmux.exc.TmuxObjectDoesNotExist` after teardown. Callers that
+want the full parent chain in logs or assertions can format
+`f"Pane({pane.pane_id} {pane.window!r})"` while the pane is live.
+
+### `Server.windows`, `Server.panes`, and `EnvironmentMixin` error symmetry (#704)
+
+{attr}`Server.windows <libtmux.Server.windows>` and
+{attr}`Server.panes <libtmux.Server.panes>` now match
+{attr}`Server.sessions <libtmux.Server.sessions>` and
+{attr}`Server.clients <libtmux.Server.clients>`: non-timeout list failures log
+one `ERROR` record on `libtmux.server` and return `QueryList([])`. Call
+{meth}`Server.search_windows() <libtmux.Server.search_windows>`,
+{meth}`Server.search_panes() <libtmux.Server.search_panes>`, or
+{meth}`Server.raise_if_dead() <libtmux.Server.raise_if_dead>` when permission
+or transport errors must raise.
+
+{meth}`~libtmux.common.EnvironmentMixin.set_environment`,
+{meth}`~libtmux.common.EnvironmentMixin.unset_environment`, and
+{meth}`~libtmux.common.EnvironmentMixin.remove_environment` now raise
+{exc}`~libtmux.exc.TmuxEnvironmentError`, which subclasses both
+{exc}`~libtmux.exc.LibTmuxException` and `ValueError`.
 
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
