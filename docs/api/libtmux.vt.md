@@ -90,6 +90,13 @@ styles:
 >>> _ = quick_pane.send_vt_input("enter")
 ```
 
+One-shot capture reports bracketed paste through
+`captured.metadata.bracketed_paste_flag`. `True` means enabled and `False`
+means disabled. When tmux omits the state, the flag is `None` and
+`captured.completeness.unexposed_fields` includes `bracketed_paste_flag`.
+On those servers, attach with {meth}`~libtmux.Pane.observe_vt` before the
+application enables `?2004` to observe the mode change.
+
 ## Page through captured scrollback (`snap.viewport()`)
 
 When `history_lines` retains primary scrollback (`None` for full history or a
