@@ -23,6 +23,16 @@ prebuilt archives where available, and contributor documentation covers local
 multi-version setup with
 [`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
 
+### What's new
+
+#### Discover local tmux servers (#764)
+
+{class}`~libtmux.contrib.lobby.TmuxLobby` searches local socket directories
+and custom paths or glob patterns. Its `servers` attribute returns queryable
+{class}`~libtmux.contrib.lobby.TmuxLobbyServer` results with liveness,
+socket metadata, and access to sessions, windows, and panes. Failed probes
+remain visible with diagnostics. See {ref}`lobby` for search configuration.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
