@@ -14,12 +14,16 @@ import pytest
 
 from libtmux import exc
 from libtmux.common import has_gte_version
+from libtmux.constants import PaneDirection
 from libtmux.test.retry import retry_until
 from libtmux.vt import (
     VtSessionObserver,
     _require_libvt,
     assert_pane_screen,
     assert_pane_screen_box,
+    assert_window_screen,
+    assert_window_screen_box,
+    capture_window_vt,
 )
 
 if t.TYPE_CHECKING:
@@ -725,3 +729,230 @@ def test_vt_interactive_picker_lifecycle(
             )
 
     asyncio.run(_exercise())
+
+
+def test_window_capture_vt_splits_border_status_zoom_and_errors(
+    session: Session,
+) -> None:
+    """``Window.capture_vt`` composites split borders, status labels, and zoom."""
+    pytest.importorskip("libvt")
+    from libvt.exc import ScreenAssertionError
+    from libvt.style import AnsiColor
+
+    py = shlex.quote(sys.executable)
+
+    def _hold_cmd(payload: bytes, *, wait_go: bool = False) -> str:
+        hex_data = payload.hex()
+        pre = (
+            "import tty; tty.setraw(0); "
+            "sys.stdout.buffer.write(b'BOOT'); sys.stdout.buffer.flush(); "
+            "sys.stdin.buffer.read(1); "
+            "sys.stdout.buffer.write(b'\\x1b[2J\\x1b[3J\\x1b[H'); "
+            if wait_go
+            else ""
+        )
+        script = (
+            "import sys; "
+            + pre
+            + f"sys.stdout.buffer.write(bytes.fromhex('{hex_data}')); "
+            "sys.stdout.buffer.flush(); sys.stdin.buffer.read(1)"
+        )
+        return f"{py} -u -c {shlex.quote(script)}"
+
+    win = session.new_window(
+        window_name="vt-win-cap",
+        window_shell=_hold_cmd(
+            b"\x1b]2;api\x07S0\r\nH0\r\nH1\r\nH2\r\n\x1b[1;32m200 OK\x1b[0m\r\n"
+            + "日本".encode(),
+            wait_go=True,
+        ),
+    )
+    p_left = win.active_pane
+    assert p_left is not None
+    retry_until(lambda: "BOOT" in "\n".join(p_left.capture_pane()))
+    win.resize(height=6, width=23)
+    win.set_option("pane-border-status", "top")
+    win.set_option("pane-border-format", " #{pane_index}:#{pane_title} ")
+    win.set_option("pane-border-style", "fg=blue")
+    win.set_option("pane-active-border-style", "fg=green")
+    p_left.send_keys("g", enter=False, literal=True)
+    p_top_right = win.split(
+        direction=PaneDirection.Right,
+        attach=True,
+        shell=_hold_cmd(b"\x1b]2;db\x07\x1b[2J\x1b[H\x1b[36mpg:ready\x1b[0m"),
+        size=11,
+    )
+    p_bot_right = win.split(
+        direction=PaneDirection.Below,
+        attach=True,
+        shell=_hold_cmd(b"\x1b]2;job\x07\x1b[2J\x1b[Hq=0"),
+        size=2,
+    )
+
+    def _all_rendered() -> bool:
+        snap = win.capture_vt().snapshot
+        txt = snap.text
+        return (
+            "0:api" in txt
+            and "1:db" in txt
+            and "2:job" in txt
+            and "日本" in txt
+            and "pg:ready" in txt
+            and "q=0" in txt
+        )
+
+    retry_until(_all_rendered)
+
+    res = win.capture_vt(history_lines=2)
+    assert res.zoomed is False
+    assert res.layout_stable is True
+    assert len(res.panes) == 3
+    assert p_left.pane_id is not None
+    assert p_top_right.pane_id is not None
+    assert p_bot_right.pane_id is not None
+    assert len(res.panes[p_left.pane_id].snapshot.history) >= 1
+
+    snap = res.snapshot
+    assert (snap.rows, snap.cols) == (6, 23)
+    assert snap[0, 11].text == "┬"
+    assert snap[3, 11].text == "├"
+    assert snap[3, 11].style.fg == AnsiColor.GREEN
+    assert snap[0, 0].style.fg == AnsiColor.BLUE
+    assert snap[1, 12].style.fg == AnsiColor.CYAN
+    assert snap.cursor.visible is True
+    assert (snap.cursor.row, snap.cursor.col) == (4, 15)
+    assert res.panes[p_left.pane_id].terminal.profile.identity.xtversion.startswith(
+        "tmux "
+    )
+
+    p_left.select()
+    switched_res = win.capture_vt()
+    assert switched_res.layout_stable is True
+    assert (switched_res.snapshot.cursor.row, switched_res.snapshot.cursor.col) == (
+        5,
+        4,
+    )
+    p_bot_right.select()
+
+    assert_window_screen(win, "\n".join(snap.lines), cursor=(4, 15))
+    assert_window_screen_box(
+        res,
+        """
+        ┌───────────────────────┐
+        │── 0:api ──┬── 1:db ───│
+        │H0         │pg:ready   │
+        │H1         │           │
+        │H2         ├── 2:job ──│
+        │200 OK     │q=0        │
+        │日本       │           │
+        └───────────────────────┘
+        """,
+        cursor=(4, 15),
+    )
+
+    with pytest.raises(ScreenAssertionError, match="Screen state mismatch"):
+        assert_window_screen_box(
+            res,
+            """
+            ┌───────────────────────┐
+            │── WRONG ──┬── 1:db ───│
+            │H0         │pg:ready   │
+            │H1         │           │
+            │H2         ├── 2:job ──│
+            │200 OK     │q=0        │
+            │日本       │           │
+            └───────────────────────┘
+            """,
+        )
+
+    win.cmd("resize-pane", "-Z")
+    zoom_res = capture_window_vt(win)
+    assert zoom_res.zoomed is True
+    assert (zoom_res.snapshot.rows, zoom_res.snapshot.cols) == (6, 23)
+    assert "q=0" in zoom_res.snapshot.text
+    assert "pg:ready" not in zoom_res.snapshot.text
+    win.cmd("resize-pane", "-Z")
+
+    with pytest.raises(ValueError, match="history_lines must be >= 0"):
+        capture_window_vt(win, history_lines=-1)
+    with pytest.raises(TypeError, match="history_lines must be int or None"):
+        capture_window_vt(win, history_lines=True)
+
+    win.kill()
+    with pytest.raises(exc.LibTmuxException):
+        win.capture_vt()
+
+
+def test_vt_observer_snapshot_window_live_parity(
+    session: Session,
+    vt_observer: VtObserverFactory,
+) -> None:
+    """``VtSessionObserver.snapshot_window`` matches ``Window.capture_vt``."""
+    pytest.importorskip("libvt")
+    from libvt.testing import serialize_vt_snapshot
+
+    py = shlex.quote(sys.executable)
+
+    def _hold_cmd(payload: bytes) -> str:
+        hex_data = payload.hex()
+        script = (
+            "import sys; "
+            f"sys.stdout.buffer.write(bytes.fromhex('{hex_data}')); "
+            "sys.stdout.buffer.flush(); sys.stdin.buffer.read(1)"
+        )
+        return f"{py} -u -c {shlex.quote(script)}"
+
+    win = session.new_window(
+        window_name="vt-obs-win",
+        window_shell=_hold_cmd(b"\x1b[1;35mLEFT_OK\x1b[0m\r\nrow2"),
+    )
+    win.resize(height=3, width=19)
+    win.set_option("pane-border-style", "default")
+    win.set_option("pane-active-border-style", "fg=green")
+    p1 = win.active_pane
+    assert p1 is not None
+    p2 = win.split(
+        direction=PaneDirection.Right,
+        attach=True,
+        shell=_hold_cmd(b"\x1b[33mRIGHT\x1b[0m\r\n" + "日本".encode()),
+        size=9,
+    )
+
+    retry_until(
+        lambda: (
+            "row2" in win.capture_vt().snapshot.text
+            and "日本" in win.capture_vt().snapshot.text
+        )
+    )
+
+    async def _exercise() -> None:
+        async with vt_observer(history_lines=0) as obs:
+            h1 = await obs.watch_pane(p1)
+            await h1.wait_until("row2")
+
+            # p2 is attached automatically when watch_missing=True.
+            live_snap = await obs.snapshot_window(win)
+            assert p2.pane_id in obs._handles
+            oneshot_snap = win.capture_vt().snapshot
+
+            assert live_snap.display_lines == oneshot_snap.display_lines
+            assert (live_snap.cursor.row, live_snap.cursor.col) == (
+                oneshot_snap.cursor.row,
+                oneshot_snap.cursor.col,
+            )
+            assert serialize_vt_snapshot(live_snap) == serialize_vt_snapshot(
+                oneshot_snap
+            )
+
+            with pytest.raises(ValueError, match="window_id must be"):
+                await obs.snapshot_window("not-a-window-id")
+            with pytest.raises(exc.LibTmuxException):
+                await obs.snapshot_window("@99999", timeout=1.5)
+
+            # Observer stays usable after a failed window query.
+            again = await obs.snapshot_window(win)
+            assert again.display_lines == oneshot_snap.display_lines
+
+    asyncio.run(_exercise())
+    for p in (p1, p2):
+        p.send_vt_input("enter")
