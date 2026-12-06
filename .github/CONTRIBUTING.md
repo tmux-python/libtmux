@@ -224,7 +224,9 @@ pushes, because a tag triggers the publish workflow. See
 [Release commits](WRITING.md#release-commits).
 
 libtmux is pre-1.0: a minor version bump may include breaking API
-changes, so downstream projects should pin `>=0.x,<0.y`.
+changes, so downstream projects should pin `>=0.x,<0.y`. Warning
+floors, escape hatches, `MIGRATION` entries, and hard-break recipes
+follow [BREAKING_CHANGES.md](CONTRIBUTING/BREAKING_CHANGES.md).
 
 1. Add the release's entries to `CHANGES`, following
    [The changelog](WRITING.md#the-changelog).
@@ -245,7 +247,10 @@ belongs in its own commit, and usually in its own pull request.
 
 Discuss a substantial change via an issue before making it.
 
-Update the docs when a change touches the public interface.
+Update the docs when a change touches the public interface. Compare
+trunk against the pull request and document how callers obtain prior
+behavior per [BREAKING_CHANGES.md](CONTRIBUTING/BREAKING_CHANGES.md)
+when runtime behavior or public signatures change.
 
 A pull request merges once it has the sign-off of one other developer.
 If you don't have permission to merge it yourself, ask a maintainer to
