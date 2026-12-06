@@ -11,6 +11,7 @@ import errno
 import functools
 import logging
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -123,7 +124,7 @@ class EnvironmentMixin(CmdMixin):
 
         Raises
         ------
-        ValueError
+        :exc:`~libtmux.exc.TmuxEnvironmentError`
             If tmux returns an error.
         """
         args = ["set-environment"]
@@ -153,8 +154,10 @@ class EnvironmentMixin(CmdMixin):
         cmd = self.cmd(*args)
 
         if cmd.stderr:
-            msg = f"tmux set-environment stderr: {cmd.stderr}"
-            raise ValueError(msg)
+            raise exc.TmuxEnvironmentError(
+                "\n".join(cmd.stderr),
+                subcommand="set-environment",
+            )
 
     def unset_environment(self, name: str) -> None:
         """Unset environment variable ``$ tmux set-environment -u <name>``.
@@ -166,7 +169,7 @@ class EnvironmentMixin(CmdMixin):
 
         Raises
         ------
-        ValueError
+        :exc:`~libtmux.exc.TmuxEnvironmentError`
             If tmux returns an error.
         """
         args = ["set-environment"]
@@ -177,8 +180,10 @@ class EnvironmentMixin(CmdMixin):
         cmd = self.cmd(*args)
 
         if cmd.stderr:
-            msg = f"tmux set-environment stderr: {cmd.stderr}"
-            raise ValueError(msg)
+            raise exc.TmuxEnvironmentError(
+                "\n".join(cmd.stderr),
+                subcommand="set-environment",
+            )
 
     def remove_environment(self, name: str) -> None:
         """Remove environment variable ``$ tmux set-environment -r <name>``.
@@ -190,7 +195,7 @@ class EnvironmentMixin(CmdMixin):
 
         Raises
         ------
-        ValueError
+        :exc:`~libtmux.exc.TmuxEnvironmentError`
             If tmux returns an error.
         """
         args = ["set-environment"]
@@ -201,8 +206,10 @@ class EnvironmentMixin(CmdMixin):
         cmd = self.cmd(*args)
 
         if cmd.stderr:
-            msg = f"tmux set-environment stderr: {cmd.stderr}"
-            raise ValueError(msg)
+            raise exc.TmuxEnvironmentError(
+                "\n".join(cmd.stderr),
+                subcommand="set-environment",
+            )
 
     def show_environment(self) -> dict[str, bool | str]:
         """Show environment ``$ tmux show-environment -t [session]``.
@@ -319,6 +326,30 @@ class _TmuxTextArg(str):
     """A tmux text or format argument encoded as UTF-8 regardless of locale."""
 
 
+def _encode_subprocess_arg(arg: CmdArg) -> str | bytes:
+    """Encode *arg* when Python's filesystem encoding is not UTF-8."""
+    if isinstance(arg, _TmuxTextArg):
+        return arg.encode("utf-8", "surrogateescape")
+    text = str(arg)
+    if text.isascii():
+        return text
+    try:
+        return os.fsencode(text)
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogateescape")
+
+
+def _tmux_needs_utf8_flag(env: t.Mapping[str, str] | None = None) -> bool:
+    """Return True when tmux would clear ``CLIENT_UTF8`` and mangle UTF-8 output."""
+    source = os.environ if env is None else env
+    if source.get("TMUX"):
+        return False
+    locale_val = (
+        source.get("LC_ALL") or source.get("LC_CTYPE") or source.get("LANG") or ""
+    ).upper()
+    return "UTF-8" not in locale_val and "UTF8" not in locale_val
+
+
 def _format_text(value: str | Format) -> _TmuxTextArg:
     """Render an argument tmux always expands: both forms reach tmux as written.
 
@@ -370,10 +401,8 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
     .. versionadded:: 0.57
     """
     if proc.stderr:
-        from libtmux.neo import _is_target_not_found_error
-
         stderr = "\n".join(proc.stderr)
-        if _is_target_not_found_error(stderr):
+        if exc.is_target_not_found_error(stderr):
             raise exc.TmuxObjectDoesNotExist._from_stderr(stderr, subcommand)
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 
@@ -461,6 +490,11 @@ class tmux_cmd:
         indefinitely. Expiry kills and reaps the spawned tmux client and raises
         :exc:`~libtmux.exc.TmuxCommandTimeout`. Server mutations already
         accepted by tmux are not rolled back.
+    env : Mapping[str, str], optional
+        Environment mapping for the spawned ``tmux`` client process. When
+        omitted, inherits the current process environment.
+    cwd : str or os.PathLike, optional
+        Working directory for the spawned ``tmux`` client process.
 
     Raises
     ------
@@ -528,6 +562,8 @@ class tmux_cmd:
         *args: CmdArg,
         tmux_bin: str | None = None,
         timeout: float | None = None,
+        env: t.Mapping[str, str] | None = None,
+        cwd: StrPath | None = None,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
         resolved = tmux_bin or shutil.which("tmux")
@@ -544,25 +580,35 @@ class tmux_cmd:
             logger.debug("tmux command dispatched", extra=log_extra)
 
         argv: list[str] | list[str | bytes] = cmd
-        if sys.getfilesystemencoding() != "utf-8" and any(
-            isinstance(c, _TmuxTextArg) for c in args
-        ):
+        if sys.getfilesystemencoding() != "utf-8":
             argv = [
-                resolved or "tmux",
-                *(
-                    c.encode("utf-8", "surrogateescape")
-                    if isinstance(c, _TmuxTextArg)
-                    else str(c)
-                    for c in args
-                ),
+                _encode_subprocess_arg(resolved or "tmux"),
+                *(_encode_subprocess_arg(c) for c in args),
             ]
 
         try:
-            self.process = subprocess.Popen(
-                argv,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            if env is None and cwd is None:
+                self.process = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+            elif cwd is None:
+                assert env is not None
+                self.process = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=dict(env),
+                )
+            else:
+                self.process = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=cwd,
+                    env=dict(env) if env is not None else None,
+                )
         except OSError as error:
             _raise_if_unusable_tmux(error)
             raise
