@@ -3,29 +3,60 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import pathlib
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import typing as t
 
 from libtmux import exc
-from libtmux.common import session_check_name
+from libtmux._internal.env import socket_path_from_env
+from libtmux._internal.log_context import object_extra
+from libtmux.common import (
+    _literal,
+    _tmux_needs_utf8_flag,
+    escape_trailing_separator,
+    session_check_name,
+    tmux_cmd,
+)
 from libtmux.server import Server
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Mapping, Sequence
 
     from libtmux._internal.types import StrPath
     from libtmux.session import Session
+
+logger = logging.getLogger(__name__)
 
 _OWNER_ENV = "LIBTMUX_SESSION_OWNER"
 _CONFLICT_READ_TIMEOUT = 1.0
 _STOCK_SERVER_CMD = Server.cmd
 _Resource = t.TypeVar("_Resource")
+
+
+def _quote_tmux_arg(arg: str) -> str:
+    """Quote *arg* for tmux's ``cmd-parse.y`` double-quoted token parser."""
+    escaped = (
+        arg.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    if escaped.startswith("~"):
+        escaped = "\\" + escaped
+    return f'"{escaped}"'
+
+
+def _quote_tmux_cmd(args: Sequence[str]) -> str:
+    """Join *args* into a single tmux command string safe for ``if-shell``."""
+    return " ".join(_quote_tmux_arg(arg) for arg in args)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -44,10 +75,22 @@ class SessionIdentity:
     server_version : str
         Version reported by the connected daemon.
     creation_token : str | None
-        Nonce installed by this call's creation command; None for reuse.
+        Nonce installed by this call's creation command; ``None`` for reuse.
     incarnation_verified : bool | None
-        True for this call's nonce-backed creation receipt, None for reuse.
-        Verification is scoped to that session receipt, not a global daemon ID.
+        ``True`` for this call's nonce-backed creation receipt, ``None`` for
+        reuse. Verification is scoped to that session receipt, not a global
+        daemon ID.
+
+    Examples
+    --------
+    >>> owned = server.create_session("identity-demo", window_command="cat")
+    >>> owned.identity.session_id.startswith("$")
+    True
+    >>> owned.identity.incarnation_verified
+    True
+    >>> owned.close()
+
+    .. versionadded:: 0.71.0
     """
 
     socket_path: str
@@ -72,6 +115,10 @@ class _Connection:
     marker: str
     cwd: str
     timeout: float | None = None
+    server_timeout: float | None = None
+    server_colors: int | None = None
+    server_config_file: str | None = None
+    socket_label: str | None = None
 
     @classmethod
     def capture(cls, server: Server) -> _Connection:
@@ -84,6 +131,7 @@ class _Connection:
         ):
             msg = "session acquisition requires the stock native command dispatcher"
             raise NotImplementedError(msg)
+        _ = server._socket_args()
         environment = dict(os.environ)
         binary = shutil.which(server.tmux_bin or "tmux", path=environment.get("PATH"))
         if not binary:
@@ -93,38 +141,70 @@ class _Connection:
             if server.colors not in (88, 256):
                 raise exc.UnknownColorOption
             prefix.append("-2" if server.colors == 256 else "-8")
+        resolved_cfg: str | None = None
         if server.config_file:
-            prefix.extend(("-f", str(pathlib.Path(server.config_file).absolute())))
+            resolved_cfg = str(pathlib.Path(server.config_file).absolute())
+            prefix.extend(("-f", resolved_cfg))
+        socket_label: str | None = None
         if server.socket_path:
-            prefix.extend(("-S", str(pathlib.Path(server.socket_path).absolute())))
+            resolved_sock = str(pathlib.Path(server.socket_path).absolute())
+            prefix.extend(("-S", resolved_sock))
+            socket_label = str(server.socket_path)
         elif server.socket_name:
             prefix.extend(("-L", str(server.socket_name)))
+            socket_label = str(server.socket_name)
         elif environment.get("TMUX"):
-            prefix.extend(
-                (
-                    "-S",
-                    str(pathlib.Path(environment["TMUX"].split(",", 1)[0]).absolute()),
-                )
-            )
+            env_sock = str(pathlib.Path(socket_path_from_env(environment)).absolute())
+            prefix.extend(("-S", env_sock))
+            socket_label = env_sock
         environment.pop("TMUX", None)
         environment.pop("TMUX_PANE", None)
+        if _tmux_needs_utf8_flag(environment):
+            prefix.insert(1, "-u")
         return cls(
             tuple(prefix),
             environment,
             "libtmux-" + secrets.token_hex(16),
             str(pathlib.Path.cwd()),
+            timeout=None,
+            server_timeout=server.timeout,
+            server_colors=server.colors,
+            server_config_file=resolved_cfg,
+            socket_label=socket_label,
+        )
+
+    def build_server(self, socket_path: str) -> Server:
+        """Build a live :class:`~libtmux.Server` retaining captured settings."""
+        return Server(
+            socket_path=socket_path,
+            config_file=self.server_config_file,
+            colors=self.server_colors,
+            tmux_bin=self.prefix[0],
+            timeout=self.server_timeout,
         )
 
     def execute(self, *args: str) -> subprocess.CompletedProcess[bytes]:
-        """Run one request without changing the caller's process environment."""
-        encoded = [arg[:-1] + r"\;" if arg.endswith(";") else arg for arg in args]
-        return subprocess.run(
-            [*self.prefix, *encoded],
+        """Run one request through :class:`~libtmux.common.tmux_cmd`."""
+        effective_timeout = self.timeout
+        if self.server_timeout is not None:
+            effective_timeout = (
+                self.server_timeout
+                if effective_timeout is None
+                else min(self.server_timeout, effective_timeout)
+            )
+        proc = tmux_cmd(
+            *self.prefix[1:],
+            *(escape_trailing_separator(arg) for arg in args),
+            tmux_bin=self.prefix[0],
+            timeout=effective_timeout,
             env=self.environment,
             cwd=self.cwd,
-            capture_output=True,
-            check=False,
-            timeout=self.timeout,
+        )
+        return subprocess.CompletedProcess(
+            proc.cmd,
+            proc.returncode if proc.returncode is not None else 0,
+            proc._raw_stdout,
+            proc._raw_stderr,
         )
 
     @property
@@ -187,13 +267,7 @@ class _Connection:
         """Preserve lookup errors except an explicitly absent native daemon."""
         result = self.execute("list-sessions", "-F", self.format)
         detail = result.stderr.decode("utf-8", "backslashreplace").strip()
-        if result.returncode != 0 and (
-            detail.startswith("no server running on ")
-            or (
-                detail.startswith("error connecting to ")
-                and detail.endswith("(No such file or directory)")
-            )
-        ):
+        if result.returncode != 0 and exc.is_daemon_not_running_error(detail):
             return []
         _check(result, "list-sessions")
         return self.records(result)
@@ -243,6 +317,16 @@ class FoundOrCreated(t.Generic[_Resource]):
         Frozen endpoint and native identity observations.
     cleanup_error : BaseException | None
         Most recent failed cleanup, cleared after successful cleanup.
+
+    Examples
+    --------
+    >>> with server.find_or_create_session("scoped-work", window_command="cat") as s:
+    ...     s.session_name
+    'scoped-work'
+    >>> server.has_session("scoped-work")
+    False
+
+    .. versionadded:: 0.71.0
     """
 
     def __init__(
@@ -291,8 +375,10 @@ class FoundOrCreated(t.Generic[_Resource]):
 
         Raises
         ------
-        LibTmuxException
+        :exc:`~libtmux.exc.LibTmuxException`
             Native cleanup failed or the creation identity could not be verified.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            Cleanup exceeded :attr:`~libtmux.Server.timeout`.
         """
         if not self.created or self._closed:
             return
@@ -302,11 +388,13 @@ class FoundOrCreated(t.Generic[_Resource]):
             msg = "session cleanup identity is unverified"
             raise exc.LibTmuxException(msg)
         marker = "libtmux-cleanup-" + secrets.token_hex(16)
-        stale = shlex.join(["display-message", "-p", marker + "-stale"])
-        missing = shlex.join(["display-message", "-p", marker + "-missing"])
-        done = shlex.join(["display-message", "-p", marker + "-done"])
-        kill = shlex.join(["kill-session", "-t", identity.session_id]) + "; " + done
-        token_check = shlex.join(
+        stale = _quote_tmux_cmd(["display-message", "-p", marker + "-stale"])
+        missing = _quote_tmux_cmd(["display-message", "-p", marker + "-missing"])
+        done = _quote_tmux_cmd(["display-message", "-p", marker + "-done"])
+        kill = (
+            _quote_tmux_cmd(["kill-session", "-t", identity.session_id]) + " ; " + done
+        )
+        token_check = _quote_tmux_cmd(
             [
                 "if-shell",
                 "-F",
@@ -317,7 +405,7 @@ class FoundOrCreated(t.Generic[_Resource]):
                 stale,
             ]
         )
-        session_check = shlex.join(
+        session_check = _quote_tmux_cmd(
             [
                 "if-shell",
                 "-F",
@@ -334,7 +422,8 @@ class FoundOrCreated(t.Generic[_Resource]):
                 "if-shell", "-F", daemon_check, session_check, stale
             )
             _check(result, "kill-session")
-            if result.stdout.strip() not in (
+            stripped = result.stdout.strip()
+            if stripped not in (
                 (marker + "-done").encode(),
                 (marker + "-missing").encode(),
             ):
@@ -343,6 +432,15 @@ class FoundOrCreated(t.Generic[_Resource]):
         except BaseException as error:
             self.cleanup_error = error
             raise
+        if stripped == (marker + "-done").encode():
+            logger.info(
+                "session killed",
+                extra=object_extra(
+                    "kill-session",
+                    socket=self._connection.socket_label or identity.socket_path,
+                    target=identity.session_id,
+                ),
+            )
         self.cleanup_error = None
         self._closed = True
 
@@ -361,7 +459,7 @@ class FoundOrCreated(t.Generic[_Resource]):
     ) -> None:
         """Clean up only a created session when the scope ends.
 
-        If both the body and cleanup fail, :class:`~libtmux.exc.CreationCleanupError`
+        If both the body and cleanup fail, :exc:`~libtmux.exc.CreationCleanupError`
         retains both exceptions and this result for an explicit cleanup retry.
         """
         _cleanup(self, exc_value)
@@ -377,12 +475,9 @@ def _cleanup(owner: FoundOrCreated[_Resource], failure: BaseException | None) ->
 
 
 def _materialize(connection: _Connection, record: _Record) -> Session:
-    from libtmux.server import Server
     from libtmux.session import Session
 
-    server = Server(
-        socket_path=record.identity.socket_path, tmux_bin=connection.prefix[0]
-    )
+    server = connection.build_server(record.identity.socket_path)
     return Session.from_session_id(server, record.identity.session_id)
 
 
@@ -400,10 +495,6 @@ def _verify(connection: _Connection, record: _Record) -> None:
         f"#{{&&:{_daemon_condition(identity)},"
         f"#{{==:#{{session_id}},{identity.session_id}}}}}"
     )
-    if identity.creation_token:
-        condition = (
-            f"#{{&&:{condition},#{{==:#{{{_OWNER_ENV}}},{identity.creation_token}}}}}"
-        )
     marker = "verified-" + secrets.token_hex(16)
     result = connection.execute(
         "if-shell",
@@ -411,7 +502,7 @@ def _verify(connection: _Connection, record: _Record) -> None:
         "-t",
         identity.session_id,
         condition,
-        shlex.join(["display-message", "-p", marker]),
+        _quote_tmux_cmd(["display-message", "-p", marker]),
     )
     _check(result, "list-sessions")
     if result.stdout.strip() != marker.encode():
@@ -435,7 +526,7 @@ def _acquire_session(
     start_directory: StrPath | None = None,
     window_name: str | None = None,
     window_command: str | None = None,
-    environment: dict[str, str] | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> FoundOrCreated[Session]:
     """Implement the three explicit session acquisition policies."""
     session_check_name(name)
@@ -460,13 +551,12 @@ def _acquire_session(
         "-P",
         "-F",
         connection.format,
-        "-s",
-        name.replace("#", "##"),
+        f"-s{_literal(name)}",
     ]
     if start_directory is not None:
-        args.extend(("-c", str(pathlib.Path(start_directory).expanduser())))
+        args.extend(("-c", _literal(str(pathlib.Path(start_directory).expanduser()))))
     if window_name is not None:
-        args.extend(("-n", window_name.replace("#", "##")))
+        args.extend(("-n", _literal(window_name)))
     if environment:
         if _OWNER_ENV in environment:
             msg = f"{_OWNER_ENV} is reserved for session ownership"
@@ -475,15 +565,15 @@ def _acquire_session(
             args.extend(("-e", f"{key}={env_value}"))
     args.extend(("-e", f"{_OWNER_ENV}={token}"))
     if window_command is not None:
-        args.append(window_command)
+        args.extend(("--", window_command))
     if observed is not None:
         marker = "stale-" + secrets.token_hex(16)
         result = connection.execute(
             "if-shell",
             "-F",
             _daemon_condition(observed),
-            shlex.join(args),
-            shlex.join(["display-message", "-p", marker]),
+            _quote_tmux_cmd(args),
+            _quote_tmux_cmd(["display-message", "-p", marker]),
         )
         if result.stdout.strip() == marker.encode():
             msg = "daemon identity changed before session creation"
@@ -539,13 +629,13 @@ def _acquire_session(
         raise exc.LibTmuxException(msg)
     record = records[0]
     identity = dataclasses.replace(record.identity, incarnation_verified=True)
-    from libtmux.server import Server
     from libtmux.session import Session
 
     value = Session(
-        server=Server(socket_path=identity.socket_path, tmux_bin=connection.prefix[0]),
+        server=connection.build_server(identity.socket_path),
         session_id=identity.session_id,
         session_name=record.name,
+        _created=True,
     )
     owner = FoundOrCreated(value, identity, connection, created=True)
     try:
@@ -553,9 +643,19 @@ def _acquire_session(
         if record.name != name:
             msg = "tmux normalized the session name; cannot return an exact match"
             raise ValueError(msg)  # noqa: TRY301 - compensate this known creation
-        owner._value = _materialize(connection, record)
-        _verify(connection, record)
+        materialized = _materialize(connection, record)
+        materialized._created = True
+        owner._value = materialized
     except BaseException as failure:
         _cleanup(owner, failure)
         raise
+    logger.info(
+        "session created",
+        extra=object_extra(
+            "new-session",
+            socket=connection.socket_label or identity.socket_path,
+            session=record.name,
+            target=identity.session_id,
+        ),
+    )
     return owner
