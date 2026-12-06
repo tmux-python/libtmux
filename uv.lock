@@ -3,7 +3,8 @@ revision = 5
 requires-python = ">=3.11, <4.0"
 resolution-markers = [
     "python_full_version >= '3.15'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.15'",
+    "python_full_version >= '3.12' and python_full_version < '3.15'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12'",
     "python_full_version < '3.11.5'",
 ]
 
@@ -15,6 +16,7 @@ exclude-newer-span = "P3D"
 gp-furo-theme = false
 gp-libs = false
 gp-sphinx = false
+libvt = false
 sphinx-autodoc-api-style = false
 sphinx-autodoc-argparse = false
 sphinx-autodoc-docutils = false
@@ -527,6 +529,11 @@ name = "libtmux"
 version = "0.70.0"
 source = { editable = "." }
 
+[package.optional-dependencies]
+vt = [
+    { name = "libvt", marker = "python_full_version >= '3.12'" },
+]
+
 [package.dev-dependencies]
 coverage = [
     { name = "codecov" },
@@ -570,6 +577,8 @@ testing = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "libvt", marker = "python_full_version >= '3.12' and extra == 'vt'", specifier = ">=0.0.1a7,<0.1" }]
+provides-extras = ["vt"]
 
 [package.metadata.requires-dev]
 coverage = [
@@ -611,6 +620,15 @@ testing = [
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
+]
+
+[[package]]
+name = "libvt"
+version = "0.0.1a7"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/fa/6c35edbc70b8d5e3712960c8ddaf0bc18c5e1e09fa1c8a8abb7d895455e3/libvt-0.0.1a7.tar.gz", hash = "sha256:1d030c6552f8d8a5ea0d1c0d33c37e11126361444afbd3de34e0930cd24a9194", size = 1437412, upload-time = "2026-12-06T02:19:33.82Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/96/d7/34ade8d9403f6b13fcd7b04a9b97f0720e54ffe3bb23c9eaf32c4b2657ca/libvt-0.0.1a7-py3-none-any.whl", hash = "sha256:875e8181819a5c6e01e122941552304e986293255f58f8d5eabce573e11689e0", size = 314827, upload-time = "2026-12-06T02:19:32.179Z" },
 ]
 
 [[package]]
@@ -1068,7 +1086,8 @@ version = "4.1.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.15'",
+    "python_full_version >= '3.12' and python_full_version < '3.15'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0c/68/ea74670eae744f7da505778c4e555dbd7b59bf4458342f56fded9fac09f0/soupsieve-4.1.4.tar.gz", hash = "sha256:9f12cb9fabef3bbde8eea07539412512960fe2320d67834b3c5be71d9aea522f", size = 189763, upload-time = "2026-12-01T16:02:51.365Z" }
 wheels = [

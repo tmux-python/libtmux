@@ -13,6 +13,36 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.2.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Reconstruct pane terminal state (#934)
+
+Install `libtmux[vt]` on Python 3.12 and later to inspect pane screens through
+{mod}`libtmux.vt` and [libvt](https://libvt.git-pull.com) while keeping core
+`libtmux` dependency-free on Python 3.11 and later.
+{meth}`~libtmux.Pane.capture_vt` returns viewport and scrollback cells, styles,
+cursor state, and active terminal modes, paired with
+{func}`~libtmux.vt.assert_pane_screen` and
+{func}`~libtmux.vt.assert_pane_screen_box` for test assertions; the surface is
+provisional while `libvt` is pre-`0.1`. See {ref}`vt` for details.
+
+#### Stream live pane updates over control mode (#934)
+
+{meth}`~libtmux.Session.observe_vt`, {meth}`~libtmux.Pane.observe_vt`, and the
+{fixture}`vt_observer` `pytest` fixture synchronize live pane state over control
+mode ({class}`~libtmux.vt.VtSessionObserver` and
+{class}`~libtmux.vt.VtPaneHandle`) with tear-free
+{meth}`~libtmux.vt.VtPaneHandle.wait_until` snapshots and
+{meth}`~libtmux.vt.VtPaneHandle.resync`.
+
+#### Encode mode-aware pane input (#934)
+
+{meth}`~libtmux.Pane.send_vt_input` and
+{meth}`~libtmux.vt.VtPaneHandle.send_input` encode key chords, mouse events,
+bracketed paste, and focus events for a pane's active modes. Without a live
+observer, bracketed paste requires tmux 3.7+ and focus events require tmux 3.8+,
+raising {exc}`~libtmux.exc.VersionTooLow` on earlier releases.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)

@@ -48,6 +48,11 @@ Documentation = "https://libtmux.git-pull.com"
 Repository = "https://github.com/tmux-python/libtmux"
 Changes = "https://github.com/tmux-python/libtmux/blob/master/CHANGES"
 
+[project.optional-dependencies]
+vt = [
+  "libvt>=0.0.1a7,<0.1; python_version >= '3.12'",
+]
+
 [dependency-groups]
 dev = [
   # Docs (via gp-sphinx)
@@ -135,11 +140,16 @@ sphinx-gp-sitemap = false
 sphinx-gp-theme = false
 sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
+libvt = false
 # Adopt ty releases immediately, bypassing the global cooldown.
 ty = false
 
 [tool.ty.environment]
 python-version = "3.11"
+
+[tool.ty.analysis]
+# libvt is an optional Python 3.12+ extra (`libtmux[vt]`), absent in 3.11 and core environments
+allowed-unresolved-imports = ["libvt", "libvt.**"]
 
 [tool.ty.src]
 include = [
@@ -291,6 +301,10 @@ convention = "numpy"
 ]
 "src/libtmux/server.py" = [
   # `Server.is_alive` maps any unreachable-daemon failure to False — https://docs.astral.sh/ruff/rules/blind-except/
+  "BLE001",
+]
+"src/libtmux/vt.py" = [
+  # Background `tmux -C` reader loop records unexpected decode/sync errors onto the observer — https://docs.astral.sh/ruff/rules/blind-except/
   "BLE001",
 ]
 

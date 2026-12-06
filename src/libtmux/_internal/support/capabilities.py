@@ -204,6 +204,32 @@ CAPABILITIES: tuple[Capability, ...] = (
         commands=(Command("new-pane"),),
         error="libtmux.exc.LibTmuxException",
     ),
+    Capability(
+        id="bracket-paste-format",
+        name="Bracketed-paste format token",
+        summary=(
+            "Detect a pane's bracketed-paste mode in a one-shot format query "
+            "without a live control-mode observer."
+        ),
+        since="3.7",
+        handling="refuse",
+        apis=("libtmux.Pane.send_vt_input", "libtmux.vt.send_pane_vt_input"),
+        commands=(Command("display-message", ("-p",)),),
+        error="libtmux.exc.VersionTooLow",
+    ),
+    Capability(
+        id="pane-private-modes-format",
+        name="Private-mode format token",
+        summary=(
+            "Detect a pane's focus-event mode in a one-shot format query "
+            "without a live control-mode observer."
+        ),
+        since="3.8",
+        handling="refuse",
+        apis=("libtmux.Pane.send_vt_input", "libtmux.vt.send_pane_vt_input"),
+        commands=(Command("display-message", ("-p",)),),
+        error="libtmux.exc.VersionTooLow",
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {
