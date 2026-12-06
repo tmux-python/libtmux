@@ -57,10 +57,11 @@ be stated twice, the file listed above is the one that governs.
   points against [REVIEW.md](REVIEW.md).
 
 tmux >= 3.3a is the compatibility floor (see `tests.yml`'s build
-matrix). `Server.sessions`, `Server.clients`, and
-`Server.attached_sessions` return an empty `QueryList` rather than
-raising when the underlying tmux list command fails for any reason —
-list-shaped accessors are lenient by default; `Server.is_alive()` and
+matrix). `Server.sessions`, `Server.windows`, `Server.panes`,
+`Server.clients`, and `Server.attached_sessions` return an empty
+`QueryList` rather than raising when the underlying tmux list command
+fails for any reason (except `TmuxCommandTimeout`) — list-shaped
+accessors are lenient by default; `Server.is_alive()` and
 `Server.raise_if_dead()` are the explicit, loud-failure primitives. See
 `src/libtmux/AGENTS.md` for the full contract and this package's
 logging conventions.

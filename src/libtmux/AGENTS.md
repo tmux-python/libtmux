@@ -18,10 +18,12 @@ facts specific to this package.
 
 ## List-returning accessors: empty by default on tmux errors
 
-`Server.sessions`, `Server.clients`, and `Server.attached_sessions`
-return an empty `QueryList` when tmux's underlying list command fails
-for any reason. Callers that need to distinguish an empty server from
-an unreachable one use `Server.is_alive()` or `Server.raise_if_dead()`.
+`Server.sessions`, `Server.windows`, `Server.panes`, `Server.clients`,
+and `Server.attached_sessions` return an empty `QueryList` when tmux's
+underlying list command fails for any reason (except
+`TmuxCommandTimeout`). Callers that need to distinguish an empty server
+from an unreachable one use `Server.is_alive()` or
+`Server.raise_if_dead()`.
 
 Keep list-shaped accessors lenient by default. Add an explicit opt-in
 for loud failure rather than changing an existing accessor's contract.
@@ -75,11 +77,11 @@ Normalize executable-launch `ENOENT`, `EACCES`, and `ENOEXEC` errors to
 Keep unrelated `OSError` values native at direct loud APIs. A failed `PATH`
 preflight uses a factual message without inventing a cause.
 
-`Server.sessions` and `Server.clients` log once in
-`libtmux.server` when they convert `LibTmuxException` or an OS launch failure
-to an empty result. `Server.attached_sessions` inherits that behavior through
-`Server.sessions`. The boundary record includes the subcommand, socket, first
-100 stderr lines, and total stderr line count.
+`Server.sessions`, `Server.windows`, `Server.panes`, and `Server.clients`
+log once in `libtmux.server` when they convert `LibTmuxException` or an OS
+launch failure to an empty result. `Server.attached_sessions` inherits that
+behavior through `Server.sessions`. The boundary record includes the
+subcommand, socket, first 100 stderr lines, and total stderr line count.
 
 Deprecations and ignored arguments use `warnings.warn`, not a second
 log record. Applications can route them through
