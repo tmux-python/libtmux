@@ -12,6 +12,7 @@ import logging
 import typing as t
 import warnings
 
+from libtmux._internal.dispatch import ReceiptProbe
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
@@ -19,6 +20,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _validate_environment,
     escape_trailing_separator,
     has_gte_version,
     raise_if_stderr,
@@ -42,10 +44,12 @@ from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Mapping
     from typing import Never, Self
 
     from libtmux.formats import Format
     from libtmux.options import OptionValue
+    from libtmux.ownership import Scoped
 
     from .common import PaneDict, WindowOptionDict
     from .server import Server
@@ -166,6 +170,9 @@ class Window(
     server : Server
         Server the window was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Whether leaving a ``with`` block kills this window. ``None`` kills a
+        window created by the caller and warns on an unowned handle.
 
     Examples
     --------
@@ -225,6 +232,36 @@ class Window(
     default_option_scope: OptionScope | None = OptionScope.Window
     default_hook_scope: OptionScope | None = OptionScope.Window
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
+    _created: bool = dataclasses.field(
+        default=False,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    _creation_probe: ReceiptProbe | None = dataclasses.field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle was returned by the call that created the window."""
+        return self._created
+
+    def own(self, *, timeout: float | None = None) -> Scoped[Self]:
+        """Accept fenced teardown responsibility for this live window."""
+        from libtmux.ownership import Scoped
+
+        return Scoped.adopt(self, timeout=timeout)
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -234,6 +271,15 @@ class Window(
         :class:`Window`
             The window instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering 'with' on an unowned Window kills it on exit; "
+                "a future release will only kill windows created by the caller. "
+                "Pass kill_on_exit=True (or use window.own()) to destroy it, or "
+                "kill_on_exit=False to leave it running.",
+                FutureWarning,
+                stacklevel=2,
+            )
         return self
 
     def __exit__(
@@ -242,22 +288,22 @@ class Window(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the window if it exists.
-
-        Parameters
-        ----------
-        exc_type : type[BaseException] | None
-            The type of the exception that was raised
-        exc_value : BaseException | None
-            The instance of the exception that was raised
-        exc_tb : types.TracebackType | None
-            The traceback of the exception that was raised
-        """
-        if (
-            self.window_id is not None
-            and len(self.session.windows.filter(window_id=self.window_id)) > 0
-        ):
-            self.kill()
+        """Exit the context, killing the window unless ``kill_on_exit`` is ``False``."""
+        if self.kill_on_exit is False:
+            return
+        if self.window_id is not None:
+            try:
+                self.kill()
+            except exc.TmuxObjectDoesNotExist:
+                return
+            except exc.LibTmuxException as err:
+                if (
+                    exc.is_daemon_not_running_error(str(err))
+                    or exc.is_target_not_found_error(str(err))
+                    or "no current target" in str(err)
+                ):
+                    return
+                raise
 
     def refresh(self) -> None:
         """Refresh window attributes from tmux.
@@ -753,6 +799,27 @@ class Window(
             message=message,
             keep=keep,
         )
+
+    def scoped_pane(
+        self,
+        *,
+        start_directory: StrPath | Format | None = None,
+        shell: str | None = None,
+        environment: Mapping[str, str] | None = None,
+        direction: PaneDirection | None = None,
+    ) -> Scoped[Pane]:
+        """Split a new pane in this window and return its :class:`Scoped` guard."""
+        from libtmux.ownership import _build_created_guard
+
+        _validate_environment(environment)
+        pane = self.split(
+            start_directory=start_directory,
+            shell=shell,
+            environment=dict(environment) if environment is not None else None,
+            direction=direction,
+        )
+        pane.kill_on_exit = False
+        return _build_created_guard(pane)
 
     def new_pane(
         self,
@@ -1801,11 +1868,14 @@ class Window(
         return False
 
     def __repr__(self) -> str:
-        """Representation of :class:`Window` object."""
-        return (
-            f"{self.__class__.__name__}({self.window_id} "
-            f"{self.window_index}:{self.window_name}, {self.session})"
-        )
+        """Representation of :class:`Window` object without spawning subprocesses."""
+        if self.session_id is not None:
+            session_repr = f"Session({self.session_id} {self.session_name})"
+            return (
+                f"{self.__class__.__name__}({self.window_id} "
+                f"{self.window_index}:{self.window_name}, {session_repr})"
+            )
+        return f"{self.__class__.__name__}({self.window_id})"
 
     #
     # Aliases
