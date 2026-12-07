@@ -13,6 +13,7 @@ import subprocess
 import typing as t
 
 from libtmux._internal.log_context import command_extra, object_extra
+from libtmux.common import _tmux_needs_utf8_flag
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
@@ -68,9 +69,11 @@ class ControlMode:
         read_fd, self._write_fd = os.pipe()
 
         tmux_bin = self.server.tmux_bin or "tmux"
+        utf8_flags = ["-u"] if _tmux_needs_utf8_flag(os.environ) else []
 
         cmd = [
             tmux_bin,
+            *utf8_flags,
             *self.server._socket_args(),
             "-C",
             "attach-session",
@@ -143,13 +146,18 @@ class ControlMode:
 
     def _terminate(self) -> None:
         """Stop the client, escalating to ``SIGKILL`` if it does not exit."""
-        self._proc.terminate()
         try:
-            self._proc.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            logger.warning(
-                "control mode client killed after timeout",
-                extra=self._log_extra,
-            )
-            self._proc.kill()
-            self._proc.wait()
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                logger.warning(
+                    "control mode client killed after timeout",
+                    extra=self._log_extra,
+                )
+                self._proc.kill()
+                self._proc.wait()
+        finally:
+            for stream in (self._proc.stdout, self._proc.stderr):
+                if stream is not None:
+                    stream.close()
