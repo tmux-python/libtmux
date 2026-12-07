@@ -154,6 +154,112 @@ This tears down each layer in reverse order (pane → window → session → ser
 When `kill_on_exit` is left `False`, tmux may still exit after its last session
 ends according to its [`exit-empty` option](https://man.openbsd.org/tmux.1#exit-empty).
 
+## Single-use `Scoped[T]` guards and plain handles
+
+libtmux separates **referencing** a remote tmux object (plain
+{class}`~libtmux.Server`, {class}`~libtmux.Session`, {class}`~libtmux.Window`,
+and {class}`~libtmux.Pane` handles returned by
+{meth}`~libtmux.Server.get_or_create_session` and
+{meth}`~libtmux.Session.get_or_create_window`) from **owning** its teardown
+responsibility ({class}`~libtmux.Scoped` guards in {mod}`libtmux.ownership`).
+
+When you want RAII cleanup tied to a lexical scope, acquire a single-use guard
+via {meth}`~libtmux.Server.scoped_connect_or_start`,
+{meth}`~libtmux.Server.scoped_session`, {meth}`~libtmux.Session.scoped_window`,
+or {meth}`~libtmux.Window.scoped_pane`:
+
+- When the guard **creates** the object (`created=True`), `owns_teardown` starts
+  `True`. Leaving `with` destroys the object unless you call
+  {meth}`~libtmux.Scoped.preserve` (or {meth}`~libtmux.Scoped.preserve_all`)
+  after setup succeeds.
+- When the guard **reuses** an existing object (`created=False`),
+  `owns_teardown` starts `False` so leaving `with` never destroys a
+  pre-existing server, session, or window.
+
+```python
+>>> server = Server()
+>>> guard1 = server.scoped_session('shared-work')
+>>> with guard1 as first:
+...     print(guard1.created, guard1.owns_teardown)
+...     _ = guard1.preserve()
+True True
+>>> guard2 = server.scoped_session('shared-work')
+>>> with guard2 as second:
+...     print(guard2.created, guard2.owns_teardown)
+False False
+>>> server.has_session_strict('shared-work')
+True
+```
+
+## Adopting pre-existing objects
+
+To accept fenced teardown responsibility for a server, session, window, or pane
+that another process created earlier, call `.own()` on the handle (or
+{meth}`~libtmux.Scoped.adopt`). That captures an immutable
+{class}`~libtmux.ScopedIdentity` receipt (`pid`, `start_time`,
+`@libtmux_owner_generation`, and stable sigil ID) and returns a fresh
+{class}`~libtmux.Scoped` guard with `adopted=True` and `owns_teardown=True`
+without mutating any handle shared elsewhere in your process:
+
+```python
+>>> server = Server().connect_or_start()
+>>> external = server.get_or_create_session('external-job')
+>>> borrowed = server.get_session('external-job')
+>>> guard = borrowed.own()
+>>> with guard as sess:
+...     print(guard.adopted, guard.owns_teardown, borrowed.created)
+True True False
+>>> server.has_session_strict('external-job')
+False
+```
+
+If the tmux server on that socket restarts before `guard.close()` runs,
+teardown detects the mismatched `(pid, start_time, @libtmux_owner_generation)`
+tuple and raises {exc}`~libtmux.exc.StaleTmuxOwner` instead of destroying `$0`
+on the replacement server. Dual failures in a `with` body and teardown raise
+{exc}`~libtmux.exc.CreationCleanupError` with `owner` retaining the failed
+guard for inspection or retry.
+
+### Stateless receipts across processes
+
+Services that span separate requests or processes (such as HTTP or MCP tool
+servers) serialize `guard.identity.to_dict()` to JSON and reconstruct the guard
+later with {meth}`~libtmux.Scoped.from_identity`:
+
+```python
+>>> import json
+>>> from libtmux import Scoped, ScopedIdentity
+>>> server = Server().connect_or_start()
+>>> scope = server.scoped_session('stateless-job', policy='create')
+>>> _ = scope.preserve()
+>>> payload = json.dumps(scope.identity.to_dict())
+>>> restored = ScopedIdentity.from_dict(json.loads(payload))
+>>> Scoped.from_identity(server, restored).close()
+>>> server.has_session_strict('stateless-job')
+False
+```
+
+## Trade-offs and behavioral boundaries
+
+Separating {class}`~libtmux.Scoped` from plain handles keeps handles stateless
+and shareable across functions without aliasing `kill_on_exit` mutations. Know
+the trade-offs that come with an explicit guard type:
+
+- **Explicit guard variable for `preserve()`.**
+  `with server.scoped_session(...) as s:` yields the underlying
+  {class}`~libtmux.Session`, so committing inside `with` keeps the guard bound
+  (`scope = server.scoped_session(...); with scope as s: scope.preserve()`).
+- **Strict single-use guards.** Entering a {class}`~libtmux.Scoped` guard twice,
+  entering after `preserve()`, or preserving after `close()` raises
+  `RuntimeError` immediately. Plain handles remain freely reusable for commands.
+- **Multi-guard composition.** Multi-step workspace builders compose several
+  guards with {class}`contextlib.ExitStack` and commit them in one call via
+  {meth}`~libtmux.Scoped.preserve_all`.
+- **Looked-up handles directly in `with`.** Entering `with` directly on an
+  unowned looked-up handle from `server.sessions` emits {exc}`FutureWarning`
+  during the transition release; wrap `handle.own()` in `with` when teardown is
+  intended, or see {ref}`migration`.
+
 ## Benefits
 
 Reaching for a context manager buys you a few things. Sessions, windows and
