@@ -577,7 +577,7 @@ testing = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "libvt", marker = "python_full_version >= '3.12' and extra == 'vt'", specifier = ">=0.0.1a7,<0.1" }]
+requires-dist = [{ name = "libvt", marker = "python_full_version >= '3.12' and extra == 'vt'", specifier = ">=0.0.1a8,<0.1" }]
 provides-extras = ["vt"]
 
 [package.metadata.requires-dev]
