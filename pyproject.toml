@@ -38,7 +38,7 @@ Issues = "https://github.com/tmux-python/libtmux/issues"
 
 [project.optional-dependencies]
 vt = [
-  "libvt>=0.0.1a7,<0.1; python_version >= '3.12'",
+  "libvt>=0.0.1a8,<0.1; python_version >= '3.12'",
 ]
 
 [dependency-groups]
