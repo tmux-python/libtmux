@@ -7,6 +7,7 @@ libtmux.exc
 
 from __future__ import annotations
 
+import errno
 import os
 import shlex
 import typing as t
@@ -16,6 +17,7 @@ if t.TYPE_CHECKING:
 
     from libtmux._internal.types import StrPath
     from libtmux.neo import ListExtraArgs
+    from libtmux.transaction import ResourceReceipt
 
 
 _REDACTED = "***"
@@ -793,3 +795,265 @@ class RequiresDigitOrPercentage(LibTmuxException, ValueError):
 
     def __init__(self) -> None:
         super().__init__("Requires digit (int or str digit) or a percentage.")
+
+
+_TARGET_NOT_FOUND_PREFIXES: tuple[str, ...] = (
+    "can't find session: ",
+    "can't find window: ",
+    "can't find pane: ",
+    "can't find client: ",
+    "no such session: ",
+    "no such window: ",
+    "no such pane: ",
+    "session not found: ",
+)
+_NO_CURRENT_TARGET_LINES: frozenset[str] = frozenset(
+    {
+        "no current target",
+        "no current session",
+        "no current window",
+        "no current pane",
+    }
+)
+
+
+def is_daemon_not_running_error(stderr_text: str) -> bool:
+    """Return True when tmux stderr indicates no server is listening on the socket.
+
+    Matches tmux's two disconnected-socket diagnostics in ``client.c``:
+    ``no server running`` (``ECONNREFUSED`` on a stale socket) and
+    ``error connecting to ... (No such file or directory)`` (``ENOENT`` when
+    the socket path has not been bound yet). Permission errors and other
+    socket failures return ``False``.
+
+    Parameters
+    ----------
+    stderr_text : str
+        Standard error text emitted by the tmux client.
+
+    Returns
+    -------
+    bool
+        ``True`` when the failure means no daemon is listening.
+
+    Examples
+    --------
+    >>> from libtmux.exc import is_daemon_not_running_error
+    >>> is_daemon_not_running_error("no server running on /tmp/tmux-1000/default")
+    True
+    >>> is_daemon_not_running_error(
+    ...     "error connecting to /tmp/tmux-1000/nope (No such file or directory)"
+    ... )
+    True
+    >>> is_daemon_not_running_error(
+    ...     "error connecting to /tmp/tmux-1000/nope (Permission denied)"
+    ... )
+    False
+    """
+    if not stderr_text:
+        return False
+    reasons = {
+        "No such file or directory",
+        "Connection refused",
+        os.strerror(errno.ENOENT),
+        os.strerror(errno.ECONNREFUSED),
+    }
+    for line in stderr_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        candidate = stripped
+        head, sep, rest = stripped.partition(": ")
+        if sep and head and head[0].islower() and head.replace("-", "").isalnum():
+            candidate = rest
+        if candidate == "no server running" or candidate.startswith(
+            "no server running on "
+        ):
+            return True
+        if candidate.startswith("error connecting to ") and any(
+            f"({reason})" in candidate for reason in reasons
+        ):
+            return True
+        break
+    return False
+
+
+def is_target_not_found_error(stderr_text: str) -> bool:
+    """Return True when tmux stderr starts with a ``cmd_find`` missing-target prefix.
+
+    Matches only the four exact prefixes emitted by ``cmd_find_target`` and
+    ``cmd_find_client`` in tmux's ``cmd-find.c``: ``can't find session:``,
+    ``can't find window:``, ``can't find pane:``, and ``can't find client:``.
+    Arbitrary shell output or socket paths containing ``can't find`` later in
+    a line do not match.
+
+    Parameters
+    ----------
+    stderr_text : str
+        Raw standard error text emitted by tmux.
+
+    Returns
+    -------
+    bool
+        ``True`` when a live tmux server rejected the target as absent.
+
+    Examples
+    --------
+    >>> from libtmux.exc import is_target_not_found_error
+    >>> is_target_not_found_error("can't find pane: %99")
+    True
+    >>> is_target_not_found_error("sh: 1: can't find session: nope")
+    False
+    """
+    for line in stderr_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped in _NO_CURRENT_TARGET_LINES or stripped.startswith(
+            _TARGET_NOT_FOUND_PREFIXES
+        ):
+            return True
+        head, sep, rest = stripped.partition(": ")
+        if (
+            sep
+            and head
+            and head[0].islower()
+            and head.replace("-", "").isalnum()
+            and (
+                rest in _NO_CURRENT_TARGET_LINES
+                or rest.startswith(_TARGET_NOT_FOUND_PREFIXES)
+            )
+        ):
+            return True
+    return False
+
+
+class TmuxEnvironmentError(LibTmuxException, ValueError):
+    """Environment variable name or value cannot be passed to tmux or ``Popen``.
+
+    Raised when an environment mapping has an empty variable name, ``=`` inside
+    a variable name, or an embedded NUL byte in a variable name or value.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> issubclass(exc.TmuxEnvironmentError, (exc.LibTmuxException, ValueError))
+    True
+    """
+
+
+class TmuxSessionLookupError(TmuxTransportError):
+    """Session or window existence could not be determined from the tmux server.
+
+    Raised by strict lookup helpers (:meth:`~libtmux.Server.has_session_strict`,
+    :meth:`~libtmux.Server.get_session`, :meth:`~libtmux.Session.get_window`,
+    and :meth:`~libtmux.Server.get_or_create_session` on broken sockets) when
+    tmux fails for any reason other than a confirmed target miss on a live
+    server.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> issubclass(exc.TmuxSessionLookupError, exc.TmuxTransportError)
+    True
+    """
+
+
+class StaleTmuxOwner(LibTmuxException):
+    """Refused teardown because the tmux daemon generation no longer matches.
+
+    Raised when a fenced teardown (:meth:`~libtmux.Server.reap` or
+    :class:`~libtmux.TmuxTransaction`) detects that the server's ``(pid,
+    start_time, @libtmux_owner_generation)`` differs from the captured
+    :class:`~libtmux.ResourceReceipt`, preventing accidental destruction of
+    reused IDs such as ``$0``, ``@0``, or ``%0`` on a replacement server.
+
+    Parameters
+    ----------
+    *args : object
+        Optional custom message forwarded to :class:`LibTmuxException`.
+    receipt : ResourceReceipt, optional
+        The receipt whose owner check failed.
+
+    Attributes
+    ----------
+    receipt : ResourceReceipt | None
+        The receipt whose owner check failed, when available.
+    """
+
+    def __init__(
+        self,
+        *args: object,
+        receipt: ResourceReceipt | None = None,
+    ) -> None:
+        self.receipt: ResourceReceipt | None = receipt
+        if args:
+            super().__init__(*args)
+            return
+        if receipt is not None:
+            msg = (
+                f"Refusing to reap {receipt.kind} {receipt.object_id!r}: "
+                f"tmux server generation no longer matches "
+                f"(expected pid={receipt.server_pid}, "
+                f"start_time={receipt.server_start_time}, "
+                f"generation={receipt.owner_generation!r})"
+            )
+            super().__init__(msg)
+            return
+        super().__init__("tmux server generation no longer matches recorded owner")
+
+
+class CreationCleanupError(LibTmuxException):
+    """Cleanup failed while unwinding created or adopted tmux resources.
+
+    Parameters
+    ----------
+    *args : object
+        Optional message forwarded to :class:`LibTmuxException`.
+    body_error : BaseException, optional
+        Exception raised by the body prior to cleanup, if any.
+    rollback_errors : Sequence[BaseException]
+        Errors raised by individual cleanup operations, in unwind order.
+    receipts : Sequence[ResourceReceipt]
+        Remaining uncommitted receipts whose cleanup did not complete.
+
+    Attributes
+    ----------
+    body_error : BaseException | None
+        Exception raised by the body prior to cleanup, if any.
+    rollback_errors : tuple[BaseException, ...]
+        Immutable sequence of errors raised during cleanup.
+    receipts : tuple[ResourceReceipt, ...]
+        Remaining uncommitted receipts eligible for retry.
+    """
+
+    def __init__(
+        self,
+        *args: object,
+        body_error: BaseException | None = None,
+        rollback_errors: Sequence[BaseException] = (),
+        receipts: Sequence[ResourceReceipt] = (),
+    ) -> None:
+        self.body_error: BaseException | None = body_error
+        self.rollback_errors: tuple[BaseException, ...] = tuple(rollback_errors)
+        self.receipts: tuple[ResourceReceipt, ...] = tuple(receipts)
+        if args:
+            super().__init__(*args)
+            return
+        details = "; ".join(f"{type(e).__name__}: {e}" for e in self.rollback_errors)
+        msg = (
+            f"Rollback encountered {len(self.rollback_errors)} error(s) "
+            f"({len(self.receipts)} uncommitted receipt(s) remaining)"
+        )
+        if details:
+            msg = f"{msg}: {details}"
+        super().__init__(msg)
+
+
+class TransactionRollbackError(CreationCleanupError):
+    """Raised by :class:`~libtmux.TmuxTransaction` when LIFO rollback fails.
+
+    Retains :attr:`~CreationCleanupError.body_error`, all collected
+    :attr:`~CreationCleanupError.rollback_errors`, and remaining uncommitted
+    :attr:`~CreationCleanupError.receipts` so callers can inspect or retry.
+    """
