@@ -7,6 +7,7 @@ libtmux.exc
 
 from __future__ import annotations
 
+import errno
 import os
 import shlex
 import typing as t
@@ -15,6 +16,7 @@ if t.TYPE_CHECKING:
     from collections.abc import Sequence
 
     from libtmux._internal.types import StrPath
+    from libtmux.common import ResourceIdentity
     from libtmux.neo import ListExtraArgs
 
 
@@ -257,7 +259,178 @@ class DeprecatedError(LibTmuxException):
 
 
 class TmuxSessionExists(LibTmuxException):
-    """Session does not exist in the server."""
+    """Session already exists in the server."""
+
+
+class TmuxEnvironmentError(LibTmuxException, ValueError):
+    """Environment variable name, value, or working directory is invalid.
+
+    Raised when an environment mapping or working directory cannot be encoded
+    or contains an empty variable name, ``=``, or an embedded NUL byte.
+    """
+
+
+class StaleTmuxOwner(LibTmuxException):
+    """Refused teardown because the socket's daemon no longer matches owner identity.
+
+    Parameters
+    ----------
+    *args : object
+        Error message forwarded to :class:`LibTmuxException`.
+    identity : ResourceIdentity, optional
+        Recorded resource identity that failed verification.
+    subcommand : str, optional
+        Originating tmux subcommand.
+    """
+
+    def __init__(
+        self,
+        *args: object,
+        identity: ResourceIdentity | None = None,
+        subcommand: str | None = None,
+    ) -> None:
+        self.identity = identity
+        super().__init__(*args, subcommand=subcommand)
+
+
+class CreationCleanupError(LibTmuxException):
+    """Both a ``with`` block body and its resource teardown raised exceptions.
+
+    Parameters
+    ----------
+    body_error : BaseException
+        Exception raised inside the ``with`` block.
+    cleanup_error : BaseException
+        Exception raised during ``__exit__`` teardown.
+    resource : object, optional
+        Resource handle whose teardown failed.
+    """
+
+    def __init__(
+        self,
+        body_error: BaseException,
+        cleanup_error: BaseException,
+        resource: object = None,
+    ) -> None:
+        self.body_error = body_error
+        self.cleanup_error = cleanup_error
+        self.resource = resource
+        msg = (
+            f"Cleanup failed ({type(cleanup_error).__name__}: {cleanup_error}) "
+            f"after body raised {type(body_error).__name__}: {body_error}"
+        )
+        if resource is not None:
+            msg = f"{msg} (resource={resource!r})"
+        super().__init__(msg)
+        self.__cause__ = body_error
+
+
+_TARGET_NOT_FOUND_PREFIXES: tuple[str, ...] = (
+    "can't find session: ",
+    "can't find window: ",
+    "can't find pane: ",
+    "can't find client: ",
+    "no such session: ",
+    "no such window: ",
+    "no such pane: ",
+    "session not found: ",
+)
+_NO_CURRENT_TARGET_LINES: frozenset[str] = frozenset(
+    {
+        "no current target",
+        "no current session",
+        "no current window",
+        "no current pane",
+    }
+)
+
+
+def _strip_subcommand_prefix(line: str) -> str:
+    """Strip a leading ``<subcommand>:`` prefix added by :class:`LibTmuxException`."""
+    head, sep, rest = line.partition(": ")
+    if sep and head and head[0].islower() and head.replace("-", "").isalnum():
+        return rest
+    return line
+
+
+def is_daemon_not_running_error(stderr_text: str) -> bool:
+    """Return True if *stderr_text* indicates no tmux daemon is listening.
+
+    Matches ``no server running`` (stale socket file) and ``error connecting
+    to ... (No such file or directory)`` / ``(Connection refused)``, while
+    leaving socket permission and corruption errors ``False``.
+
+    Examples
+    --------
+    >>> from libtmux.exc import is_daemon_not_running_error
+    >>> is_daemon_not_running_error("no server running on /tmp/tmux-1000/default")
+    True
+    >>> is_daemon_not_running_error(
+    ...     "error connecting to /tmp/tmux-1000/nope (No such file or directory)"
+    ... )
+    True
+    >>> is_daemon_not_running_error(
+    ...     "error connecting to /tmp/tmux-1000/locked (Permission denied)"
+    ... )
+    False
+    """
+    if not stderr_text:
+        return False
+    reasons = {
+        "No such file or directory",
+        "Connection refused",
+        os.strerror(errno.ENOENT),
+        os.strerror(errno.ECONNREFUSED),
+    }
+    for raw_line in stderr_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        candidate = _strip_subcommand_prefix(stripped)
+        if candidate == "no server running" or candidate.startswith(
+            "no server running on "
+        ):
+            return True
+        if candidate.startswith("error connecting to ") and any(
+            f"({reason})" in candidate for reason in reasons
+        ):
+            return True
+        break
+    return False
+
+
+def is_target_not_found_error(stderr_text: str) -> bool:
+    """Return True if *stderr_text* begins with a tmux missing-target prefix.
+
+    Matches ``can't find session|window|pane|client:`` at the start of the
+    first non-empty line, or immediately after a ``<subcommand>:`` prefix
+    added by :class:`LibTmuxException`. Unrelated ``can't find`` messages such
+    as ``can't find terminfo database`` return ``False``.
+
+    Examples
+    --------
+    >>> from libtmux.exc import is_target_not_found_error
+    >>> is_target_not_found_error("can't find pane: %99")
+    True
+    >>> is_target_not_found_error("kill-pane: can't find pane: %99")
+    True
+    >>> is_target_not_found_error("sh: 1: can't find session: nope")
+    False
+    >>> is_target_not_found_error("can't find terminfo database")
+    False
+    """
+    stripped = stderr_text.lstrip()
+    if not stripped:
+        return False
+    first_line = stripped.splitlines()[0]
+    if first_line in _NO_CURRENT_TARGET_LINES or first_line.startswith(
+        _TARGET_NOT_FOUND_PREFIXES
+    ):
+        return True
+    rest = _strip_subcommand_prefix(first_line)
+    return rest is not first_line and (
+        rest in _NO_CURRENT_TARGET_LINES or rest.startswith(_TARGET_NOT_FOUND_PREFIXES)
+    )
 
 
 class TmuxCommandNotFound(LibTmuxException):
@@ -269,6 +442,33 @@ class TmuxTransportError(LibTmuxException):
 
     .. versionadded:: 0.70.0
     """
+
+
+class TmuxSessionLookupError(TmuxTransportError):
+    """Session existence or lookup failed due to a socket or server error.
+
+    Parameters
+    ----------
+    *args : object
+        Error message forwarded to :class:`TmuxTransportError`.
+    session_name : str, optional
+        Session name being queried when the lookup failed.
+    stderr : str, optional
+        Raw stderr text reported by tmux.
+    subcommand : str, optional
+        Originating tmux subcommand.
+    """
+
+    def __init__(
+        self,
+        *args: object,
+        session_name: str | None = None,
+        stderr: str | None = None,
+        subcommand: str | None = None,
+    ) -> None:
+        self.session_name = session_name
+        self.stderr = stderr
+        super().__init__(*args, subcommand=subcommand)
 
 
 class TmuxCommandTimeout(TmuxTransportError, TimeoutError):

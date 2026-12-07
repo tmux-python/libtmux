@@ -9,12 +9,20 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import secrets
 import typing as t
 import warnings
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
+from libtmux._internal.lifecycle import (
+    _adopt_resource_identity,
+    _build_resource_identity,
+    _extract_receipt_probe,
+    _LifecycleHandleMixin,
+    _make_receipt_probe_args,
+)
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.support.capabilities import capability_since
 from libtmux._internal.types import StrPath
@@ -23,6 +31,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _raise_if_command_failed,
+    _validate_environment_mapping,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -43,6 +52,7 @@ from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Mapping
     from typing import Never, Self
 
     from libtmux._internal.support.capabilities import Daemon
@@ -70,6 +80,7 @@ def _key_arguments(name: str, values: list[str] | tuple[str, ...]) -> tuple[str,
 @dataclasses.dataclass()
 class Pane(
     Obj,
+    _LifecycleHandleMixin,
     OptionsMixin,
     HooksMixin,
 ):
@@ -187,6 +198,9 @@ class Pane(
     server : Server
         Server the pane was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Whether leaving a ``with`` block destroys this pane. ``None`` warns on
+        unowned looked-up handles and preserves teardown for one release.
 
     Examples
     --------
@@ -234,6 +248,37 @@ class Pane(
     default_option_scope: OptionScope | None = OptionScope.Pane
     default_hook_scope: OptionScope | None = OptionScope.Pane
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
+
+    def own(self, *, timeout: float | None = None) -> Self:
+        """Adopt this existing pane for receipt-fenced teardown on ``with`` exit.
+
+        Parameters
+        ----------
+        timeout : float, optional
+            Positive finite deadline in seconds for capturing the receipt.
+
+        Returns
+        -------
+        :class:`Pane`
+            ``self`` with :attr:`identity` frozen and :attr:`kill_on_exit` set.
+        """
+        identity, _ = _adopt_resource_identity(
+            self.server,
+            "pane",
+            self.pane_id,
+            timeout=_UNSET if timeout is None else timeout,
+            prior_pid=self.pid,
+            prior_start_time=self.start_time,
+        )
+        self._identity = identity
+        self.kill_on_exit = True
+        return self
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -243,7 +288,7 @@ class Pane(
         :class:`Pane`
             The pane instance
         """
-        return self
+        return self._enter_lifecycle_context()
 
     def __exit__(
         self,
@@ -251,7 +296,7 @@ class Pane(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the pane if it exists.
+        """Exit the context, killing the pane when owned or requested.
 
         Parameters
         ----------
@@ -262,11 +307,12 @@ class Pane(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if (
-            self.pane_id is not None
-            and len(self.window.panes.filter(pane_id=self.pane_id)) > 0
-        ):
-            self.kill()
+        self._ignore_exit_args(exc_type, exc_tb)
+        self._exit_lifecycle_context(
+            exc_value,
+            fallback_subcommand="kill-pane",
+            fallback_target_id=self.pane_id,
+        )
 
     def refresh(self) -> None:
         """Refresh pane attributes from tmux.
@@ -1490,7 +1536,7 @@ class Pane(
         shell: str | None = None,
         size: str | int | None = None,
         percentage: int | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         empty: bool | None = None,
         style: str | None = None,
         active_border_style: str | None = None,
@@ -1602,6 +1648,7 @@ class Pane(
         (True, True,
         False, True)
         """
+        validated_environment = _validate_environment_mapping(environment)
         tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
 
         tmux_args: tuple[str, ...] = ()
@@ -1637,8 +1684,8 @@ class Pane(
         if not attach:
             tmux_args += ("-d",)
 
-        if environment:
-            for k, v in environment.items():
+        if validated_environment:
+            for k, v in validated_environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
         if empty:
@@ -1672,6 +1719,8 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        tmux_args += _make_receipt_probe_args(secrets.token_hex(16))
+
         pane_cmd = self.cmd("split-window", *tmux_args, target=target)
 
         if pane_cmd.stderr:
@@ -1684,21 +1733,32 @@ class Pane(
                 self.window.panes,
             )
 
-        pane_output = pane_cmd.stdout[0]
+        remaining_stdout, probe = _extract_receipt_probe(pane_cmd.stdout)
+        pane_output = remaining_stdout[0]
 
         pane_formatters = dict(
             zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
         )
 
         pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        pane._created = True
+        pane.kill_on_exit = True
+        pane._identity = _build_resource_identity(
+            kind="pane",
+            object_id=pane.pane_id,
+            socket_path=pane.socket_path,
+            probe=probe,
+            row_pid=pane.pid,
+            row_start_time=pane.start_time,
+        )
 
         logger.info(
             "pane created",
             extra=object_extra(
                 "split-window",
                 socket=self.server.socket_path or self.server.socket_name,
-                session=self.session.session_name,
-                window=self.window.window_name,
+                session=pane.session_name or self.session_name,
+                window=pane.window_name or self.window_name,
                 pane=pane.pane_id,
                 target=target,
             ),
@@ -1713,7 +1773,7 @@ class Pane(
         start_directory: StrPath | Format | None = None,
         attach: bool = False,
         shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         width: int | None = None,
         height: int | None = None,
         x: int | None = None,
@@ -1802,6 +1862,7 @@ class Pane(
             msg = "new_pane (floating panes) requires tmux 3.7+"
             raise exc.LibTmuxException(msg)
 
+        validated_environment = _validate_environment_mapping(environment)
         tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
 
         tmux_args: tuple[str, ...] = ()
@@ -1837,8 +1898,8 @@ class Pane(
         if not attach:
             tmux_args += ("-d",)
 
-        if environment:
-            for k, v in environment.items():
+        if validated_environment:
+            for k, v in validated_environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
         if empty:
@@ -1847,25 +1908,38 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        tmux_args += _make_receipt_probe_args(secrets.token_hex(16))
+
         pane_cmd = self.cmd("new-pane", *tmux_args, target=target)
 
         raise_if_stderr(pane_cmd, "new-pane")
 
-        pane_output = pane_cmd.stdout[0]
+        remaining_stdout, probe = _extract_receipt_probe(pane_cmd.stdout)
+        pane_output = remaining_stdout[0]
 
         pane_formatters = dict(
             zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
         )
 
         pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        pane._created = True
+        pane.kill_on_exit = True
+        pane._identity = _build_resource_identity(
+            kind="pane",
+            object_id=pane.pane_id,
+            socket_path=pane.socket_path,
+            probe=probe,
+            row_pid=pane.pid,
+            row_start_time=pane.start_time,
+        )
 
         logger.info(
             "floating pane created",
             extra=object_extra(
                 "new-pane",
                 socket=self.server.socket_path or self.server.socket_name,
-                session=self.session.session_name,
-                window=self.window.window_name,
+                session=pane.session_name or self.session_name,
+                window=pane.window_name or self.window_name,
                 pane=pane.pane_id,
                 target=target,
             ),
@@ -2728,6 +2802,11 @@ class Pane(
         >>> new_window.window_name
         'broken'
         """
+        prior_window_id = self.window_id
+        if prior_window_id is None and self.pane_id is not None:
+            self.refresh()
+            prior_window_id = self.window_id
+
         # tmux 3.7 segfaults break-pane when -n is absent and ignores -n when
         # given (NULL-deref); 3.7a reverted it. When needed, pass a placeholder
         # -n then set the real name via rename-window below. Compare the raw
@@ -2745,6 +2824,7 @@ class Pane(
             tmux_args += ("-n", "libtmux")
 
         tmux_args += ("-s", str(self.pane_id))
+        tmux_args += _make_receipt_probe_args(secrets.token_hex(16))
 
         # Use server.cmd to avoid auto-adding -t from self.cmd
         proc = self.server.cmd("break-pane", *tmux_args)
@@ -2754,7 +2834,8 @@ class Pane(
             msg = f"tmux exited with status {proc.returncode}"
             raise exc.LibTmuxException(msg, subcommand="break-pane")
 
-        window_id = proc.stdout[0].strip() if proc.stdout else None
+        remaining_stdout, probe = _extract_receipt_probe(proc.stdout)
+        window_id = remaining_stdout[0].strip() if remaining_stdout else None
         if not window_id:
             # tmux through 3.5 relinks a sole pane before printing its window ID.
             self.refresh()
@@ -2766,6 +2847,17 @@ class Pane(
         from libtmux.window import Window
 
         window = Window.from_window_id(server=self.server, window_id=window_id)
+        window._created = window_id != prior_window_id
+        if window._created:
+            window.kill_on_exit = True
+            window._identity = _build_resource_identity(
+                kind="window",
+                object_id=window.window_id,
+                socket_path=window.socket_path,
+                probe=probe,
+                row_pid=window.pid,
+                row_start_time=window.start_time,
+            )
 
         if window_name is not None and breaks_without_name:
             window.rename_window(window_name)
@@ -2917,7 +3009,13 @@ class Pane(
 
     def __repr__(self) -> str:
         """Representation of :class:`Pane` object."""
-        return f"{self.__class__.__name__}({self.pane_id} {self.window})"
+        if self.window_id is None:
+            return f"{self.__class__.__name__}({self.pane_id})"
+        window_repr = (
+            f"Window({self.window_id} {self.window_index}:{self.window_name}, "
+            f"Session({self.session_id} {self.session_name}))"
+        )
+        return f"{self.__class__.__name__}({self.pane_id} {window_repr})"
 
     #
     # Aliases
