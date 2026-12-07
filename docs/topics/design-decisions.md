@@ -91,6 +91,30 @@ Text is escaped with tmux's character-code format, `#{a:35}` for `#`, rather
 than by doubling it: tmux keeps a run of `#` before `[` as a style, so
 doubling cannot keep `#[` literal.
 
+## Why ownership receipts live on handles and route through `Server.engine`
+
+A {class}`~libtmux.Session` name like `main` or an ID like `$0` is only unique
+within a single tmux server incarnation. If the server stops and a new server
+binds the same socket path, tmux starts numbering sessions at `$0` again.
+Killing `$0` or `=main` blindly during delayed cleanup can destroy an unrelated
+session on the replacement server.
+
+When libtmux creates an object or adopts one via {meth}`~libtmux.Session.own`,
+it records a {class}`~libtmux.ResourceIdentity` receipt pairing the object's
+stable sigil ID with `(pid, start_time, @libtmux_owner_generation)` from the
+server's global option table. Teardown runs inside a single `if-shell -F`
+command on the tmux command queue, so verifying the daemon generation and
+killing the target happen without a race window between probe and kill.
+
+All lifecycle probes, strict lookups
+({meth}`~libtmux.Server.has_session_strict`), and fenced kills route through
+one request seam rather than spawning local subprocesses directly. Passing a synchronous `engine` executor to
+{class}`~libtmux.Server` runs every command — including
+{meth}`~libtmux.Server.connect_or_start`, creation receipts, and fenced
+teardown — over custom transports such as SSH, containers, or control-mode
+pipelines without raising `NotImplementedError`, and without leaking local
+`os.environ` variables onto remote command lines.
+
 ## Pre-1.0 API evolution
 
 libtmux is pre-1.0. This is a deliberate choice — the API is still maturing.
