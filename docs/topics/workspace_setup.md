@@ -428,6 +428,32 @@ True
 True
 ```
 
+### Transactional workspace bootstrap
+
+When assembling a multi-window, multi-pane workspace (the shape `tmuxp` and
+agent orchestrators build), open {meth}`~libtmux.Server.transaction` so an
+error at any step unwinds only what this run created and one
+{meth}`~libtmux.TmuxTransaction.commit` call finalizes the whole workspace:
+
+```python
+>>> def ensure_workspace(srv, session_name='app'):
+...     with srv.transaction() as tx:
+...         sess = tx.get_or_create_session(session_name, x=160, y=50)
+...         editor = tx.get_or_create_window(sess, 'editor')
+...         logs = tx.get_or_create_window(sess, 'logs')
+...         if editor.created:
+...             _ = tx.split(editor)
+...         tx.commit()
+...         return sess
+>>> built = ensure_workspace(server, 'tx-ws')
+>>> sorted(w.window_name for w in built.windows if w.window_name in {'editor', 'logs'})
+['editor', 'logs']
+>>> rerun = ensure_workspace(server, 'tx-ws')
+>>> rerun.created
+False
+>>> built.kill()
+```
+
 :::{seealso}
 - {ref}`pane-interaction` for working with pane content
 - {ref}`automation-patterns` for advanced orchestration
