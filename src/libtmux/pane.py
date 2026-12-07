@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import secrets
 import typing as t
 import warnings
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType, sentinel
+from libtmux._internal.dispatch import (
+    ReceiptProbe,
+    extract_receipt_probe,
+    make_receipt_probe_args,
+)
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.support.capabilities import capability_since
@@ -22,6 +28,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _validate_environment_mapping,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -176,6 +183,10 @@ class Pane(
     server : Server
         Server the pane was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Whether leaving a ``with`` block kills this pane. ``None`` kills a
+        created pane and warns on an unowned handle; ``False`` leaves it
+        running.
 
     Examples
     --------
@@ -223,6 +234,20 @@ class Pane(
     default_option_scope: OptionScope | None = OptionScope.Pane
     default_hook_scope: OptionScope | None = OptionScope.Pane
     server: Server
+    _created: bool = dataclasses.field(
+        default=False, repr=False, compare=False, kw_only=True
+    )
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    _creation_probe: ReceiptProbe | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle created the tmux pane."""
+        return self._created
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -232,6 +257,15 @@ class Pane(
         :class:`Pane`
             The pane instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering a 'with' block on an unowned Pane currently kills "
+                "it on exit; a future release will leave unowned panes "
+                "running. Pass kill_on_exit=True to kill on exit or "
+                "kill_on_exit=False to keep it.",
+                FutureWarning,
+                stacklevel=2,
+            )
         return self
 
     def __exit__(
@@ -240,7 +274,7 @@ class Pane(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the pane if it exists.
+        """Exit the context, killing the pane if owned or requested.
 
         Parameters
         ----------
@@ -251,11 +285,19 @@ class Pane(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if (
-            self.pane_id is not None
-            and len(self.window.panes.filter(pane_id=self.pane_id)) > 0
-        ):
-            self.kill()
+        if self.kill_on_exit is False:
+            return
+        if self.pane_id is not None:
+            try:
+                self.kill()
+            except exc.TmuxObjectDoesNotExist:
+                return
+            except exc.LibTmuxException as err:
+                if exc.is_target_not_found_error(
+                    str(err)
+                ) or exc.is_daemon_not_running_error(str(err)):
+                    return
+                raise
 
     def refresh(self) -> None:
         """Refresh pane attributes from tmux.
@@ -1396,6 +1438,8 @@ class Pane(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Split window and return :class:`Pane`, by default beneath current pane.
 
@@ -1537,8 +1581,11 @@ class Pane(
             tmux_args += ("-d",)
 
         if environment:
+            _validate_environment_mapping(environment)
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+        elif environment is not None:
+            _validate_environment_mapping(environment)
 
         if empty:
             if has_gte_version("3.7", tmux_bin=self.server.tmux_bin):
@@ -1571,6 +1618,8 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        tmux_args += make_receipt_probe_args(secrets.token_hex(16))
+
         pane_cmd = self.cmd("split-window", *tmux_args, target=target)
 
         if pane_cmd.stderr:
@@ -1583,13 +1632,17 @@ class Pane(
                 self.window.panes,
             )
 
-        pane_output = pane_cmd.stdout[0]
+        remaining_stdout, probe = extract_receipt_probe(pane_cmd.stdout)
+        pane_output = remaining_stdout[0]
 
         pane_formatters = dict(
             zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
         )
 
         pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        pane._created = True
+        pane.kill_on_exit = kill_on_exit
+        pane._creation_probe = probe
 
         logger.info(
             "pane created",
@@ -1624,6 +1677,8 @@ class Pane(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Create a floating :class:`Pane` via ``$ tmux new-pane`` (tmux 3.7+).
 
@@ -1737,8 +1792,11 @@ class Pane(
             tmux_args += ("-d",)
 
         if environment:
+            _validate_environment_mapping(environment)
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+        elif environment is not None:
+            _validate_environment_mapping(environment)
 
         if empty:
             tmux_args += ("-E",)
@@ -1757,6 +1815,8 @@ class Pane(
         )
 
         pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        pane._created = True
+        pane.kill_on_exit = kill_on_exit
 
         logger.info(
             "floating pane created",
@@ -1980,8 +2040,11 @@ class Pane(
             tmux_args += ("-S", escape_trailing_separator(border_style))
 
         if environment:
+            _validate_environment_mapping(environment)
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+        elif environment is not None:
+            _validate_environment_mapping(environment)
 
         if no_border:
             tmux_args += ("-B",)
@@ -2447,8 +2510,11 @@ class Pane(
             )
 
         if environment:
+            _validate_environment_mapping(environment)
             for k, v in environment.items():
                 tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+        elif environment is not None:
+            _validate_environment_mapping(environment)
 
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
@@ -2604,6 +2670,7 @@ class Pane(
         *,
         detach: bool = True,
         window_name: str | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Break this pane out into its own window via ``$ tmux break-pane``.
 
@@ -2631,7 +2698,43 @@ class Pane(
         # given (NULL-deref); 3.7a reverted it. When needed, pass a placeholder
         # -n then set the real name via rename-window below. Compare the raw
         # version string to gate the workaround on the literal 3.7 release only.
-        breaks_without_name = get_version_str(tmux_bin=self.server.tmux_bin) == "3.7"
+        from libtmux._internal.dispatch import resolve_server_tmux_version
+        from libtmux.server import _server_cmd_is_overridden, _server_tmux_version
+
+        if getattr(
+            self.server, "engine", None
+        ) is not None or _server_cmd_is_overridden(self.server):
+            engine = self.server.engine
+            ver_fn = (
+                getattr(engine, "tmux_version", None) if engine is not None else None
+            )
+            raw_ver = (
+                str(ver_fn())
+                if callable(ver_fn)
+                else resolve_server_tmux_version(
+                    self.server, version_getter=get_version_str
+                )
+            )
+            breaks_without_name = raw_ver == "3.7"
+        else:
+            breaks_without_name = (
+                _server_tmux_version(self.server) == "3.7"
+                and get_version_str(tmux_bin=self.server.tmux_bin) == "3.7"
+            )
+        prior_proc = self.server.cmd(
+            "display-message",
+            "-p",
+            "-t",
+            str(self.pane_id),
+            "#{window_id}",
+        )
+        prior_window_id = (
+            prior_proc.stdout[0].strip()
+            if prior_proc.returncode == 0
+            and not prior_proc.stderr
+            and prior_proc.stdout
+            else self.window_id
+        )
 
         tmux_args: tuple[str, ...] = ("-P", "-F#{window_id}")
 
@@ -2665,6 +2768,8 @@ class Pane(
         from libtmux.window import Window
 
         window = Window.from_window_id(server=self.server, window_id=window_id)
+        window._created = prior_window_id is not None and window_id != prior_window_id
+        window.kill_on_exit = kill_on_exit
 
         if window_name is not None and breaks_without_name:
             window.rename_window(window_name)
@@ -2815,8 +2920,17 @@ class Pane(
         return False
 
     def __repr__(self) -> str:
-        """Representation of :class:`Pane` object."""
-        return f"{self.__class__.__name__}({self.pane_id} {self.window})"
+        """Representation of :class:`Pane` object without spawning tmux."""
+        cached_id = self.pane_id
+        if self.window_id is not None:
+            window_part = (
+                f"Window({self.window_id} {self.window_index}:{self.window_name}, "
+                f"Session({self.session_id} {self.session_name}))"
+            )
+            return f"{self.__class__.__name__}({cached_id} {window_part})"
+        if cached_id is not None:
+            return f"{self.__class__.__name__}({cached_id})"
+        return f"{self.__class__.__name__}()"
 
     #
     # Aliases

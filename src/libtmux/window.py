@@ -12,6 +12,7 @@ import logging
 import typing as t
 import warnings
 
+from libtmux._internal.dispatch import ReceiptProbe
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
@@ -166,6 +167,10 @@ class Window(
     server : Server
         Server the window was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Whether leaving a ``with`` block kills this window. ``None`` kills a
+        created window and warns on an unowned handle; ``False`` leaves it
+        running.
 
     Examples
     --------
@@ -225,6 +230,20 @@ class Window(
     default_option_scope: OptionScope | None = OptionScope.Window
     default_hook_scope: OptionScope | None = OptionScope.Window
     server: Server
+    _created: bool = dataclasses.field(
+        default=False, repr=False, compare=False, kw_only=True
+    )
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    _creation_probe: ReceiptProbe | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle created the tmux window."""
+        return self._created
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -234,6 +253,15 @@ class Window(
         :class:`Window`
             The window instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering a 'with' block on an unowned Window currently kills "
+                "it on exit; a future release will leave unowned windows "
+                "running. Pass kill_on_exit=True to kill on exit or "
+                "kill_on_exit=False to keep it.",
+                FutureWarning,
+                stacklevel=2,
+            )
         return self
 
     def __exit__(
@@ -242,7 +270,7 @@ class Window(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the window if it exists.
+        """Exit the context, killing the window if owned or requested.
 
         Parameters
         ----------
@@ -253,11 +281,19 @@ class Window(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if (
-            self.window_id is not None
-            and len(self.session.windows.filter(window_id=self.window_id)) > 0
-        ):
-            self.kill()
+        if self.kill_on_exit is False:
+            return
+        if self.window_id is not None:
+            try:
+                self.kill()
+            except exc.TmuxObjectDoesNotExist:
+                return
+            except exc.LibTmuxException as err:
+                if exc.is_target_not_found_error(
+                    str(err)
+                ) or exc.is_daemon_not_running_error(str(err)):
+                    return
+                raise
 
     def refresh(self) -> None:
         """Refresh window attributes from tmux.
@@ -679,6 +715,8 @@ class Window(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Split window on active pane and return the created :class:`Pane`.
 
@@ -752,6 +790,7 @@ class Window(
             inactive_border_style=inactive_border_style,
             message=message,
             keep=keep,
+            kill_on_exit=kill_on_exit,
         )
 
     def new_pane(
@@ -773,6 +812,8 @@ class Window(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Create a floating :class:`Pane` in this window (``$ tmux new-pane``).
 
@@ -855,6 +896,7 @@ class Window(
             inactive_border_style=inactive_border_style,
             message=message,
             keep=keep,
+            kill_on_exit=kill_on_exit,
         )
 
     def resize(
@@ -1701,6 +1743,7 @@ class Window(
         window_shell: str | None = None,
         environment: dict[str, str] | None = None,
         direction: WindowDirection | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Create new window respective of current window's position.
 
@@ -1744,6 +1787,7 @@ class Window(
             environment=environment,
             direction=direction,
             target_window=self.window_id,
+            kill_on_exit=kill_on_exit,
         )
 
     #
@@ -1801,11 +1845,16 @@ class Window(
         return False
 
     def __repr__(self) -> str:
-        """Representation of :class:`Window` object."""
-        return (
-            f"{self.__class__.__name__}({self.window_id} "
-            f"{self.window_index}:{self.window_name}, {self.session})"
-        )
+        """Representation of :class:`Window` object without spawning tmux."""
+        if self.session_id is not None:
+            return (
+                f"{self.__class__.__name__}({self.window_id} "
+                f"{self.window_index}:{self.window_name}, "
+                f"Session({self.session_id} {self.session_name}))"
+            )
+        if self.window_id is not None:
+            return f"{self.__class__.__name__}({self.window_id})"
+        return f"{self.__class__.__name__}()"
 
     #
     # Aliases
