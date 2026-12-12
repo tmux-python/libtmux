@@ -1027,6 +1027,12 @@ def test_native_server_version_reads_a_replaced_daemon(
     try:
         assert support.server_version(server) == "3.3a"
         _native(supported, rejection_socket, "kill-server")
+        assert retry_until(
+            lambda: versions._absent_endpoint(
+                _native(supported, rejection_socket, "list-sessions").stderr
+            ),
+            seconds=3,
+        )
         start(older)
         with pytest.raises(exc.VersionTooLow, match=r"3\.3a"):
             support.server_version(server)
