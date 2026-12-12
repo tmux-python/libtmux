@@ -40,11 +40,10 @@ Import `libtmux`:
 
 ## Server context manager
 
-A {class}`~libtmux.Server` is a handle on a socket, not a connection. The same
-handle addresses a daemon whether or not your process started it, and a bare
-`Server()` addresses the default socket — usually the tmux you have been
-working in all day. Scoping one to a block is not grounds to destroy it, so
-leaving the block changes nothing:
+A {class}`~libtmux.Server` is a handle on a socket. Use
+{meth}`~libtmux.Server.from_env` to address the enclosing pane's server or
+`Server(socket_name="default")` to choose the default server. Leaving the
+block keeps the server running.
 
 ```python
 >>> already_running = Server()
@@ -76,9 +75,18 @@ The default also preserves a server started during the block, including one
 started by another client, and an exception from the block propagates without
 destroying the server. Constructing a handle does not establish ownership.
 
-Session, window and pane contexts still destroy their selected object on exit,
-including objects retrieved from an existing server. Use those contexts only
-when you intend to destroy that object.
+Session, window and pane handles record whether your call created the tmux
+object ({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
+{attr}`~libtmux.Pane.created`) and accept `kill_on_exit=True` or
+`kill_on_exit=False` to override teardown explicitly. Entering `with` on a
+looked-up or `select_existing=True` reused handle without `kill_on_exit`
+emits a {class}`FutureWarning` in 0.71 and closes the object on exit. In 0.72,
+the default preserves borrowed handles. See {ref}`migration`.
+
+For handles returned by tmux, cleanup checks the original server PID, start
+time and native object ID on the original socket. Refreshing the handle
+does not transfer cleanup to another daemon. A manually constructed handle
+without these fields cannot authorize cleanup.
 
 ## Session context manager
 
@@ -109,9 +117,10 @@ True
 False
 ```
 
-{meth}`~libtmux.Window.__exit__` kills the window even when
+{meth}`~libtmux.Window.__exit__` currently kills the window even when
 {meth}`~libtmux.Session.new_window` returned an existing window for
-`select_existing=True`, so do not wrap a reuse call in `with`.
+`select_existing=True`, emitting a {class}`FutureWarning` on `__enter__`; pass
+`kill_on_exit=False` to preserve a reused window now.
 
 ## Pane context manager
 

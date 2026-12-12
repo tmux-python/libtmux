@@ -185,7 +185,7 @@ Raw output directly to a {class}`~libtmux.Pane` (in practice, you'd use
 
 ```python
 >>> Pane.from_pane_id(pane_id=window.cmd('split-window', '-P', '-F#{pane_id}').stdout[0], server=window.server)
-Pane(%... Window(@1 1:..., Session($1 libtmux_...)))
+Pane(%...)
 ```
 
 ## Find your {class}`~libtmux.Session`
@@ -359,7 +359,7 @@ Let's create a pane, {meth}`Window.split() <libtmux.Window.split>`:
 
 ```python
 >>> window.split(attach=False)
-Pane(%2 Window(@1 ...:..., Session($1 ...)))
+Pane(%2)
 ```
 
 Powered up. Let's have a break down:
@@ -400,7 +400,7 @@ the pane has {meth}`Pane.select() <libtmux.Pane.select>`.
 
 ```python
 >>> pane.select()
-Pane(%1 Window(@1 ...:..., Session($1 ...)))
+Pane(%1)
 ```
 
 ```{eval-rst}
@@ -432,7 +432,7 @@ using {meth}`Pane.enter() <libtmux.Pane.enter>`:
 
 ```python
 >>> pane.enter()
-Pane(%1 ...)
+Pane(%1)
 ```
 
 ### Avoid cluttering shell history

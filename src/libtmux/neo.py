@@ -861,6 +861,10 @@ class Obj:
     window_zoomed_flag: str | None = None
     wrap_flag: str | None = None
 
+    def __post_init__(self) -> None:
+        """Keep the original daemon identity if a refresh sees a reused ID."""
+        self._context_origin = (self.socket_path, self.pid, self.start_time)
+
     def _refresh(
         self,
         obj_key: str,

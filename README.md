@@ -223,7 +223,7 @@ Window(@... ...:bg-work, Session($... ...))
 ```python
 >>> pane = window.split(attach=False)
 >>> pane
-Pane(%... Window(@... ...:..., Session($... ...)))
+Pane(%...)
 ```
 
 Type inside the pane (send keystrokes):
@@ -232,14 +232,14 @@ Type inside the pane (send keystrokes):
 >>> pane.send_keys('echo hello')
 >>> pane.send_keys('echo hey', enter=False)
 >>> pane.enter()
-Pane(%... ...)
+Pane(%...)
 ```
 
 ### Capture pane output
 
 ```python
 >>> pane.clear()
-Pane(%... ...)
+Pane(%...)
 >>> pane.send_keys("echo 'hello world'", enter=True)
 >>> pane.cmd('capture-pane', '-p').stdout  # doctest: +SKIP
 ["$ echo 'hello world'", 'hello world', '$']
@@ -272,7 +272,7 @@ Code *running inside* a pane — a script in a split, a tmux hook, an agent — 
 >>> monkeypatch.setenv("TMUX_PANE", pane.pane_id)
 
 >>> Pane.from_env()
-Pane(%... ...)
+Pane(%...)
 >>> Session.from_env().session_name == session.session_name
 True
 ```
