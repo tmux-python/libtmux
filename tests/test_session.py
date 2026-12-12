@@ -907,9 +907,10 @@ def test_new_window_index_reuse_creates_at_free_index(
         cmd: str,
         *args: CmdArg,
         target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
     ) -> tmux_cmd:
         calls.append((cmd, *args))
-        return native(cmd, *args, target=target)
+        return native(cmd, *args, target=target, timeout=timeout)
 
     monkeypatch.setattr(session.server, "cmd", spy)
     created = session.new_window(
@@ -918,9 +919,11 @@ def test_new_window_index_reuse_creates_at_free_index(
 
     assert created.window_index == "7"
     assert created.window_name == "fresh"
-    creations = [call for call in calls if call and call[0] == "new-window"]
+    creations = [
+        call for call in calls if any("new-window " in str(arg) for arg in call)
+    ]
     assert len(creations) == 1
-    assert "-S" not in creations[0]
+    assert not any(arg == "-S" or " -S " in str(arg) for arg in creations[0])
 
 
 @pytest.mark.parametrize(

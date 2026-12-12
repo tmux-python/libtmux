@@ -1,0 +1,7 @@
+[[workaround]]
+id = "tmux-3-4-dollar-escape"
+path = "src/libtmux/lifecycle.py"
+owner = "tmux"
+issue = "https://github.com/tmux/tmux/issues/3946"
+issue_only = true
+reason_no_lock = "tmux is a system executable. Remove this when the minimum version reaches 3.5."

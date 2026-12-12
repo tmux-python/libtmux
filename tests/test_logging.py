@@ -65,7 +65,7 @@ def test_tmux_cmd_debug_logging_schema(
     for record in records:
         rec = t.cast(t.Any, record)
         assert rec.tmux_subcommand == "list-sessions"
-        assert rec.tmux_socket == server.socket_name
+        assert rec.tmux_socket == server.socket_path
         assert rec.tmux_cmd.endswith(f"list-sessions -F {marker}")
 
     dispatched = t.cast(t.Any, records[0])
@@ -307,7 +307,7 @@ def test_lifecycle_info_logging(
         ("libtmux.server", "existing session killed", "kill-session"),
     ]
     for record in records:
-        assert record.tmux_socket == server.socket_name
+        assert record.tmux_socket == server.socket_path
         for key in (
             "tmux_subcommand",
             "tmux_socket",
@@ -325,7 +325,7 @@ def test_lifecycle_info_logging(
         session_creating.tmux_subcommand,
         session_creating.tmux_socket,
         session_creating.tmux_session,
-    ) == ("libtmux.server", "new-session", server.socket_name, session_name)
+    ) == ("libtmux.server", "new-session", server.socket_path, session_name)
     assert session_renamed.tmux_session == renamed_session
     assert window_created.tmux_window == window_name
     assert window_renamed.tmux_window == renamed_window
@@ -423,7 +423,7 @@ def test_server_kill_info_logging(caplog: pytest.LogCaptureFixture) -> None:
         )
 
     assert record.tmux_subcommand == "kill-server"
-    assert record.tmux_socket == server.socket_name
+    assert record.tmux_socket == server.socket_path
 
 
 def test_server_new_session_propagates_without_logging(
