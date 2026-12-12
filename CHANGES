@@ -13,6 +13,15 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Fixes
+
+#### Read session identity from the creation reply (#951)
+
+{meth}`~libtmux.Server.new_session` returns the tmux session ID and working
+directory from the creation reply when the path contains a line feed or an
+`after-new-session` hook prints. A non-zero client exit raises
+{exc}`~libtmux.exc.LibTmuxException` without repeating creation.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
