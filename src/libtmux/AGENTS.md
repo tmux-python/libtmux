@@ -26,6 +26,9 @@ an unreachable one use `Server.is_alive()` or `Server.raise_if_dead()`.
 Keep list-shaped accessors lenient by default. Add an explicit opt-in
 for loud failure rather than changing an existing accessor's contract.
 
+Unsupported-version refusals raise `VersionTooLow` before a listing is dispatched.
+Do not convert those refusals into empty results or missing attributes.
+
 ## Logging
 
 ### Ownership
