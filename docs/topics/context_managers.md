@@ -154,6 +154,117 @@ This tears down each layer in reverse order (pane → window → session → ser
 When `kill_on_exit` is left `False`, tmux may still exit after its last session
 ends according to its [`exit-empty` option](https://man.openbsd.org/tmux.1#exit-empty).
 
+## Reusing existing sessions and windows safely
+
+{meth}`~libtmux.Server.new_session` and {meth}`~libtmux.Session.new_window`
+create new objects and set `kill_on_exit=True`. When your script connects to an
+existing tmux server and wants a named session or window whether or not it
+already exists, reach for {meth}`~libtmux.Server.get_or_create_session` and
+{meth}`~libtmux.Session.get_or_create_window`.
+
+Both methods record provenance on {attr}`~libtmux.Session.created` and match
+teardown to what happened:
+
+- When the call **creates** the object (`created=True`), `kill_on_exit`
+  defaults to `True` so an unhandled exception during setup cleans up the half-
+  configured session or window. Call {meth}`~libtmux.Session.preserve` (or
+  {meth}`~libtmux.Window.preserve`) once setup succeeds to keep it alive.
+- When the call **reuses** an existing object (`created=False`), `kill_on_exit`
+  defaults to `False` so leaving `with` never destroys a pre-existing session
+  or window.
+
+```python
+>>> server = Server()
+>>> with server.get_or_create_session('shared-work') as first:
+...     print(first.created, first.kill_on_exit)
+...     _ = first.preserve()
+True True
+>>> with server.get_or_create_session('shared-work') as second:
+...     print(second.created, second.kill_on_exit)
+False False
+>>> server.has_session_strict('shared-work')
+True
+```
+
+{meth}`~libtmux.Server.connect_or_start` applies the same rule at the server
+level: it connects to a running daemon (`created=False`, leaving its
+`exit-empty` option untouched) or boots a persistent one with `exit-empty off`
+(`created=True`, arming `kill_on_exit=True` until
+{meth}`~libtmux.Server.preserve` commits it).
+
+## Adopting pre-existing objects
+
+Sometimes a cleanup worker, test harness, or orchestrator needs to take
+teardown responsibility for a session, window, pane, or server that another
+process created earlier. Calling {meth}`~libtmux.Session.own` (or
+{meth}`~libtmux.Window.own`, {meth}`~libtmux.Pane.own`,
+{meth}`~libtmux.Server.own`) captures a queue-atomic
+{class}`~libtmux.ResourceIdentity` receipt (`pid`, `start_time`,
+`@libtmux_owner_generation`, and stable object ID) and sets
+`kill_on_exit=True`:
+
+```python
+>>> server = Server().connect_or_start().preserve()
+>>> external = server.new_session(session_name='external-job').preserve()
+>>> borrowed = server.get_session('external-job')
+>>> print(borrowed.created, borrowed.kill_on_exit)
+False False
+>>> with borrowed.own() as adopted:
+...     print(adopted.identity is not None, adopted.kill_on_exit)
+True True
+>>> server.has_session_strict('external-job')
+False
+```
+
+If the tmux server on that socket restarts before teardown runs, the new daemon
+carries a different `(pid, start_time, @libtmux_owner_generation)` tuple.
+Teardown refuses to kill `$0` on the replacement server and raises
+{exc}`~libtmux.exc.StaleTmuxOwner` instead. When both the `with` body and
+teardown raise, libtmux raises {exc}`~libtmux.exc.CreationCleanupError` with
+both exceptions attached (`body_error` and `cleanup_error`).
+
+### Stateless receipts across processes
+
+Services that do not keep Python handles in memory across requests (such as
+HTTP or MCP tool servers) serialize `identity.to_dict()` to JSON and pass the
+reconstructed receipt to {meth}`~libtmux.Server.kill_if_owned`:
+
+```python
+>>> import json
+>>> from libtmux import ResourceIdentity
+>>> server = Server().connect_or_start().preserve()
+>>> job = server.new_session(session_name='stateless-job').preserve()
+>>> payload = json.dumps(job.identity.to_dict())
+>>> restored = ResourceIdentity.from_dict(json.loads(payload))
+>>> server.kill_if_owned(restored)
+True
+>>> server.kill_if_owned(restored)
+False
+```
+
+## Trade-offs and behavioral boundaries
+
+Putting ownership state directly on {class}`~libtmux.Server`,
+{class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
+keeps single-resource code compact — there is no wrapper type to unwrap before
+calling `.send_keys()` or `.new_window()`. Know the three costs that come with
+handle-owned state:
+
+- **Single-use after destruction.** Once a `with` block destroys an owned
+  handle, re-entering `with` on that same Python instance raises
+  `RuntimeError`. Fetch or create a fresh handle instead.
+- **Shared references.** Mutating `kill_on_exit`, calling `.preserve()`, or
+  calling `.own()` mutates that handle instance; two callers sharing the same
+  Python reference share its `kill_on_exit` flag.
+- **Multi-resource rollback.** Building a multi-window workspace where step 3
+  should roll back steps 1 and 2 uses {class}`contextlib.ExitStack` to enter
+  each created handle and `.preserve()` all of them before exiting the stack.
+- **Looked-up handles without explicit intent.** Entering `with` on a handle
+  from `server.sessions` or `Session.from_session_id` (where `created=False`
+  and `kill_on_exit is None`) emits {exc}`FutureWarning` during the transition
+  release before changing default exit behavior to preserve borrowed objects;
+  see {ref}`migration`.
+
 ## Benefits
 
 Reaching for a context manager buys you a few things. Sessions, windows and

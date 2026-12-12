@@ -12,6 +12,10 @@ import logging
 import typing as t
 import warnings
 
+from libtmux._internal.lifecycle import (
+    _adopt_resource_identity,
+    _LifecycleHandleMixin,
+)
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
@@ -42,6 +46,7 @@ from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Mapping
     from typing import Never, Self
 
     from libtmux.formats import Format
@@ -58,6 +63,7 @@ logger = logging.getLogger(__name__)
 @dataclasses.dataclass()
 class Window(
     Obj,
+    _LifecycleHandleMixin,
     OptionsMixin,
     HooksMixin,
 ):
@@ -166,6 +172,9 @@ class Window(
     server : Server
         Server the window was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Whether leaving a ``with`` block destroys this window. ``None`` warns
+        on unowned looked-up handles and preserves teardown for one release.
 
     Examples
     --------
@@ -225,6 +234,37 @@ class Window(
     default_option_scope: OptionScope | None = OptionScope.Window
     default_hook_scope: OptionScope | None = OptionScope.Window
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
+
+    def own(self, *, timeout: float | None = None) -> Self:
+        """Adopt this existing window for receipt-fenced teardown on ``with`` exit.
+
+        Parameters
+        ----------
+        timeout : float, optional
+            Positive finite deadline in seconds for capturing the receipt.
+
+        Returns
+        -------
+        :class:`Window`
+            ``self`` with :attr:`identity` frozen and :attr:`kill_on_exit` set.
+        """
+        identity, _ = _adopt_resource_identity(
+            self.server,
+            "window",
+            self.window_id,
+            timeout=_UNSET if timeout is None else timeout,
+            prior_pid=self.pid,
+            prior_start_time=self.start_time,
+        )
+        self._identity = identity
+        self.kill_on_exit = True
+        return self
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -234,7 +274,7 @@ class Window(
         :class:`Window`
             The window instance
         """
-        return self
+        return self._enter_lifecycle_context()
 
     def __exit__(
         self,
@@ -242,7 +282,7 @@ class Window(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the window if it exists.
+        """Exit the context, killing the window when owned or requested.
 
         Parameters
         ----------
@@ -253,11 +293,12 @@ class Window(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if (
-            self.window_id is not None
-            and len(self.session.windows.filter(window_id=self.window_id)) > 0
-        ):
-            self.kill()
+        self._ignore_exit_args(exc_type, exc_tb)
+        self._exit_lifecycle_context(
+            exc_value,
+            fallback_subcommand="kill-window",
+            fallback_target_id=self.window_id,
+        )
 
     def refresh(self) -> None:
         """Refresh window attributes from tmux.
@@ -672,7 +713,7 @@ class Window(
         shell: str | None = None,
         size: str | int | None = None,
         percentage: int | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         empty: bool | None = None,
         style: str | None = None,
         active_border_style: str | None = None,
@@ -761,7 +802,7 @@ class Window(
         start_directory: StrPath | Format | None = None,
         attach: bool = False,
         shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         width: int | None = None,
         height: int | None = None,
         x: int | None = None,
@@ -1699,7 +1740,7 @@ class Window(
         attach: bool = False,
         window_index: str = "",
         window_shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         direction: WindowDirection | None = None,
     ) -> Window:
         """Create new window respective of current window's position.
@@ -1802,9 +1843,10 @@ class Window(
 
     def __repr__(self) -> str:
         """Representation of :class:`Window` object."""
+        session_repr = f"Session({self.session_id} {self.session_name})"
         return (
             f"{self.__class__.__name__}({self.window_id} "
-            f"{self.window_index}:{self.window_name}, {self.session})"
+            f"{self.window_index}:{self.window_name}, {session_repr})"
         )
 
     #

@@ -428,6 +428,41 @@ True
 True
 ```
 
+### Idempotent workspace bootstrap (`preserve` on success)
+
+Workspace loaders and agent runners often connect to a persistent socket, reuse
+an existing session when re-run, and roll back newly created resources if a
+command fails partway through setup. Combine {class}`contextlib.ExitStack` with
+{meth}`~libtmux.Server.get_or_create_session`,
+{meth}`~libtmux.Session.get_or_create_window`, and
+{meth}`~libtmux.Session.preserve`:
+
+```python
+>>> from contextlib import ExitStack
+>>> def ensure_workspace(srv, session_name='app'):
+...     with ExitStack() as stack:
+...         sess = stack.enter_context(
+...             srv.get_or_create_session(session_name, x=160, y=50)
+...         )
+...         editor = stack.enter_context(sess.get_or_create_window('editor'))
+...         logs = stack.enter_context(sess.get_or_create_window('logs'))
+...         sess.preserve()
+...         editor.preserve()
+...         logs.preserve()
+...         return sess
+>>> built = ensure_workspace(server, 'idempotent-ws')
+>>> sorted(w.window_name for w in built.windows if w.window_name in {'editor', 'logs'})
+['editor', 'logs']
+>>> rerun = ensure_workspace(server, 'idempotent-ws')
+>>> rerun.created
+False
+>>> built.kill()
+```
+
+If an exception escapes before the `preserve()` calls, `ExitStack` destroys
+only the windows or session created during that run and leaves any pre-existing
+session and windows untouched.
+
 :::{seealso}
 - {ref}`pane-interaction` for working with pane content
 - {ref}`automation-patterns` for advanced orchestration

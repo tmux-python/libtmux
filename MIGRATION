@@ -118,6 +118,70 @@ sections below for detailed migration examples and code samples.
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+(migration-0-71)=
+
+## libtmux 0.71.0: Ambient `$TMUX` isolation and handle ownership contexts
+
+### Bare `Server()` inside a non-default `$TMUX` pane emits `FutureWarning`
+
+When Python runs inside a tmux pane attached to a non-default socket (`tmux -L`
+or `tmux -S`), constructing a bare {class}`~libtmux.Server` without
+`socket_name` or `socket_path` currently inherits `$TMUX` and warns with
+{exc}`FutureWarning`. A future release will connect bare `Server()` to the
+default tmux socket instead.
+
+**Who is affected:** plugins, hooks, and CLI scripts invoked inside tmux panes
+that call `Server()` without arguments.
+
+**Migrate:**
+
+- To attach to the server of the pane your script runs inside, call
+  {meth}`Server.from_env() <libtmux.Server.from_env>`.
+- To target the user's default server explicitly regardless of `$TMUX`, pass
+  `Server(socket_name="default")`.
+
+```python
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+>>> env = {"TMUX": f"{socket_path},1,0", "TMUX_PANE": pane.pane_id}
+>>> TmuxServer.from_env(env).is_alive()
+True
+```
+
+### Looked-up `Session`, `Window`, and `Pane` context managers emit `FutureWarning`
+
+Entering `with` on a handle returned by `new_session()`, `new_window()`, or
+`split()` (`created=True`) continues to kill that object on exit without
+warning. Entering `with` on an unowned handle obtained from `server.sessions`,
+`Session.from_session_id()`, `session.windows`, or
+`new_window(select_existing=True)` when an existing window was reused
+(`created=False`, `kill_on_exit=None`) now emits {exc}`FutureWarning` and
+will leave borrowed objects running in a future release.
+
+**Who is affected:** code wrapping looked-up handles in `with` to destroy them,
+or wrapping `new_window(select_existing=True)` in `with`.
+
+**Migrate:**
+
+- To create or reuse a session or window without destroying pre-existing ones
+  on exit, use {meth}`~libtmux.Server.get_or_create_session` and
+  {meth}`~libtmux.Session.get_or_create_window`, calling `.preserve()` once
+  setup succeeds.
+- To take fenced teardown ownership of a pre-existing object, call `.own()` (or
+  pass `kill_on_exit=True` to {meth}`~libtmux.Server.get_session` /
+  {meth}`~libtmux.Session.get_window`):
+
+```python
+>>> server.connect_or_start().preserve()  # doctest: +HIDE
+Server(...)
+>>> pre_existing = server.new_session(session_name="to-clean").preserve()
+>>> with server.get_session("to-clean").own() as owned:
+...     owned.session_name
+'to-clean'
+>>> server.has_session_strict("to-clean")
+False
+```
+
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
 ### An unusable tmux binary raises `TmuxCommandNotFound`
