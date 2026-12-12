@@ -1142,8 +1142,13 @@ class Server(
         )
 
     @property
-    def attached_sessions(self) -> list[Session]:
-        """Return active :class:`Session` instances.
+    def attached_sessions(self) -> QueryList[Session]:
+        """Return each session with at least one attached client.
+
+        Filtering :attr:`sessions` preserves its error and timeout behavior.
+        To check a session already in that inventory, read its
+        :attr:`~libtmux.Session.session_attached` field. Tmux reports the
+        number of attached clients as a decimal string.
 
         Examples
         --------
@@ -1152,10 +1157,12 @@ class Server(
 
         Returns
         -------
-        list[:class:`Session`]
-            Sessions that are attached.
+        :class:`~libtmux._internal.query_list.QueryList` of :class:`Session`
+            Attached sessions from the same inventory as :attr:`sessions`.
         """
-        return self.sessions.filter(session_attached__noeq="1")
+        return self.sessions.filter(
+            lambda session: session.session_attached not in (None, "", "0"),
+        )
 
     def has_session(self, target_session: str, exact: bool = True) -> bool:
         """Return True if session exists.
