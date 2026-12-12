@@ -9,6 +9,7 @@ import os
 import pathlib
 import pickle
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -1368,6 +1369,286 @@ def test_tmux_cmd_format_separator_survives_non_utf8_locale(
     result = parse_output(line, "list-sessions", tmux_version)
     assert isinstance(result, dict)
     assert "session_id" in result
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "ascii"])
+def test_structured_commands_in_c_locale(tmp_path: pathlib.Path, codec: str) -> None:
+    """Read Unicode and acknowledge creation under a real C-locale client."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    # The socket name contains a byte that cannot be passed as UTF-8 text.
+    socket = os.fsencode(tmp_path) + b"/s\xff"
+    env = dict(os.environ, LC_ALL="C", PYTHONCOERCECLOCALE="0")
+    env["PYTHONUTF8"] = "1" if codec == "utf-8" else "0"
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    env.pop("LIBTMUX_TMUX_FORMAT_SEPARATOR", None)
+
+    native = [binary, "-f/dev/null", b"-S" + socket]
+    script = textwrap.dedent(
+        r"""
+        import os
+        import pathlib
+        import shlex
+        import subprocess
+        import sys
+        from libtmux import Format, Server
+        from libtmux._internal.control_mode import ControlMode
+
+        wanted_codec, path, binary = sys.argv[1:]
+        if wanted_codec == "ascii" and sys.platform == "darwin":
+            sys.exit(77)  # macOS mandates a UTF-8 filesystem codec.
+        assert sys.getfilesystemencoding() == wanted_codec, sys.getfilesystemencoding()
+        assert os.environ.get("LC_ALL") == "C"
+        assert "TMUX" not in os.environ
+        socket = bytes.fromhex(path)
+        server = Server(socket_path=os.fsdecode(socket), tmux_bin=binary)
+        name = "caf\xe9-\u754c"
+
+        def native(*args, utf8=True):
+            return subprocess.run(
+                [binary, *("-u",) * utf8, b"-S" + socket, *args],
+                check=True, capture_output=True,
+                encoding="utf-8", errors="surrogateescape",
+            ).stdout.splitlines()
+
+        display = ("display-message", "-p", "-t", "=seed:", "#{window_name}")
+        assert native(*display, utf8=False) == ["caf_-__"]
+        assert native(*display) == [name]
+        assert server.cmd(display[0], *display[1:]).stdout == ["caf_-__"]
+        if wanted_codec == "ascii":
+            try:
+                server.cmd("display-message", "-p", name)
+            except UnicodeEncodeError:
+                pass
+            else:
+                raise AssertionError("a raw command bypassed Python's filesystem codec")
+        assert server.has_session("seed")
+        assert [session.session_name for session in server.sessions] == ["seed"]
+        assert [window.window_name for window in server.windows] == [name]
+        assert len(server.panes) == 1
+
+        directory = socket.rsplit(b"/", 1)[0] + b"/dir\xff"
+        os.mkdir(directory)
+        path = pathlib.Path(os.fsdecode(directory))
+        expected_cwd = os.path.realpath(directory) + b"\n"
+
+        def cwd_probe(channel):
+            receipt = path.parent / channel
+            command = (
+                f"pwd -P > {shlex.quote(str(receipt))} && "
+                f"{shlex.quote(binary)} wait-for -S {channel}; exec /bin/sh"
+            )
+            return receipt, command
+
+        session_receipt, session_command = cwd_probe("session-cwd")
+        created = server.new_session(
+            name, window_name=name, window_command=session_command,
+            start_directory=path,
+        )
+        server.wait_for("session-cwd", timeout=1)
+        assert session_receipt.read_bytes() == expected_cwd
+        assert created.session_name == name
+        assert created.window_name == name
+        assert server.has_session(name)
+        session_target = b"=" + name.encode("utf-8") + b":"
+        assert [created.session_id] == native(
+            "display-message", "-p", "-t", session_target, "#{session_id}",
+        )
+        expression = f"#{{==:#{{session_name}},{name}}}"
+        for condition in (expression, Format(expression)):
+            matches = server.search_sessions(filter=condition)
+            assert [match.session_id for match in matches] == [created.session_id]
+
+        client_query = ("list-clients", "-F", "#{client_name}\t#{session_id}")
+        with ControlMode(server, created) as control:
+            expected = f"{control.client_name}\t{created.session_id}"
+            assert native(*client_query) == [expected]
+            assert native(*client_query, utf8=False) == [expected.replace("\t", "_")]
+
+        window_name = f"added-{name}"
+        window_receipt, window_command = cwd_probe("window-cwd")
+        window = created.new_window(
+            window_name=window_name, window_shell=window_command, start_directory=path,
+        )
+        server.wait_for("window-cwd", timeout=1)
+        assert window_receipt.read_bytes() == expected_cwd
+        assert window.window_name == window_name
+        window_target = session_target + window_name.encode("utf-8")
+        assert [window.window_id] == native(
+            "display-message", "-p", "-t", window_target, "#{window_id}",
+        )
+        before = native("list-panes", "-t", window_target, "-F#{pane_id}")
+        pane = window.active_pane.split(shell="/bin/sh", attach=False)
+        after = native("list-panes", "-t", window_target, "-F#{pane_id}")
+        assert set(after) - set(before) == {pane.pane_id}
+
+        replacement = server.new_session(
+            name, kill_session=True, window_command="/bin/sh",
+        )
+        assert replacement.session_id != created.session_id
+        assert [replacement.session_id] == native(
+            "display-message", "-p", "-t", session_target, "#{session_id}",
+        )
+        """,
+    )
+    try:
+        subprocess.run(
+            [
+                *native,
+                "new-session",
+                "-ds",
+                "seed",
+                "-n",
+                "café-界".encode(),
+                "/bin/sh",
+            ],
+            capture_output=True,
+            check=True,
+            env=env,
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, codec, socket.hex(), binary],
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+            env=env,
+        )
+        if result.returncode == 77:
+            pytest.skip("macOS always uses a UTF-8 filesystem codec")
+        assert result.returncode == 0, result.stderr
+    finally:
+        subprocess.run(
+            [*native, "kill-server"], capture_output=True, check=False, env=env
+        )
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="macOS always uses a UTF-8 filesystem codec"
+)
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "rename-session",
+        "rename-window",
+        "title",
+        "session-cwd",
+        "window-cwd",
+        "split-cwd",
+        "set-env",
+        "get-env",
+        "create-env",
+        "buffer-ops",
+    ],
+)
+def test_typed_text_works_in_an_ascii_python(
+    tmp_path: pathlib.Path, operation: str
+) -> None:
+    """Run a typed command in a process whose filesystem codec is really ASCII."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    env = dict(os.environ, LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0")
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    script = textwrap.dedent(
+        r"""
+        import os
+        import pathlib
+        import shlex
+        import subprocess
+        import sys
+        from libtmux import Format, Server
+
+        operation, socket, binary = sys.argv[1:]
+        assert sys.getfilesystemencoding() == "ascii", sys.getfilesystemencoding()
+        assert os.environ.get("LC_ALL") == "C"
+        assert "TMUX" not in os.environ
+        server = Server(socket_path=socket, tmux_bin=binary, config_file=os.devnull)
+        text = "caf\xe9-\u754c;"
+        key = "LIBTMUX_QA_TEXT"
+
+        try:
+            session = server.new_session("seed", window_command="/bin/sh")
+            window = session.active_window
+            if operation == "rename-session":
+                session.rename_session(text)
+                assert session.session_name == text
+                assert server.has_session(text)
+            elif operation == "rename-window":
+                window.rename_window(text)
+                assert window.window_name == text
+            elif operation == "title":
+                pane = window.active_pane
+                pane.set_title(Format(text))
+                assert pane.pane_title == text
+            elif operation == "set-env":
+                session.set_environment(key, text)
+                result = subprocess.run(
+                    [binary, "-u", "-S" + socket, "show-environment",
+                     "-t", session.session_id, key],
+                    check=True, capture_output=True,
+                )
+                assert result.stdout == (key + "=" + text + "\n").encode()
+            elif operation == "get-env":
+                value = text + "end"
+                subprocess.run(
+                    [binary, "-S" + socket, "set-environment",
+                     "-t", session.session_id, key, value.encode()],
+                    check=True, capture_output=True,
+                )
+                assert session.getenv(key) == value, session.getenv(key)
+                assert session.show_environment()[key] == value
+            elif operation == "create-env":
+                created = server.new_session("with-env", environment={key: text})
+                assert created.getenv(key) == text
+            elif operation == "buffer-ops":
+                server.set_buffer(text, buffer_name=text)
+                assert server.show_buffer(buffer_name=text) == text
+                assert any(text in line for line in server.list_buffers())
+                buf_file = pathlib.Path(socket).parent / "buf.bin"
+                server.save_buffer(buf_file, buffer_name=text)
+                assert buf_file.read_bytes() == text.encode()
+                server.delete_buffer(buffer_name=text)
+                server.load_buffer(buf_file, buffer_name=text)
+                assert server.show_buffer(buffer_name=text) == text
+                window.active_pane.paste_buffer(
+                    buffer_name=text, separator=text, delete_after=True
+                )
+            else:
+                root = pathlib.Path(socket).parent
+                directory = str(root / text)
+                directory_bytes = directory.encode()
+                os.mkdir(directory_bytes)
+                receipt = root / "cwd"
+                command = (
+                    f"pwd -P > {shlex.quote(str(receipt))} && "
+                    f"{shlex.quote(binary)} wait-for -S cwd; exec /bin/sh"
+                )
+                start = Format(directory)
+                if operation == "session-cwd":
+                    server.new_session(
+                        "with-cwd", start_directory=start, window_command=command,
+                    )
+                elif operation == "window-cwd":
+                    session.new_window(start_directory=start, window_shell=command)
+                else:
+                    window.active_pane.split(
+                        start_directory=start, shell=command, attach=False,
+                    )
+                server.wait_for("cwd", timeout=1)
+                assert receipt.read_bytes() == os.path.realpath(directory_bytes) + b"\n"
+        finally:
+            server.cmd("kill-server")
+        """,
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, operation, str(tmp_path / "sock"), binary],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_import_without_stdout_encoding() -> None:
