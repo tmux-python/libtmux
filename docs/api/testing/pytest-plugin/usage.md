@@ -93,11 +93,11 @@ The above will assure the libtmux session launches with `-x 800 -y 600`.
 If you need multiple independent tmux servers in your tests, the {fixture}`TestServer <libtmux.pytest_plugin.TestServer>` provides a factory that creates servers with unique socket names. Each server is automatically cleaned up when the test completes.
 
 ```python
->>> temp_server = Server()
+>>> TestServer = request.getfixturevalue("TestServer")
+>>> temp_server = TestServer()
 >>> temp_session = temp_server.new_session()
 >>> temp_server.is_alive()
 True
->>> temp_server.kill()
 ```
 
 You can also use it with custom configurations, similar to the {ref}`server fixture <setting_a_tmux_configuration>`:
@@ -105,11 +105,11 @@ You can also use it with custom configurations, similar to the {ref}`server fixt
 ```python
 >>> config_path = request.getfixturevalue("tmp_path") / "tmux.conf"
 >>> _ = config_path.write_text("set -g status off")
->>> configured_server = Server(config_file=str(config_path))
+>>> TestServer = request.getfixturevalue("TestServer")
+>>> configured_server = TestServer(config_file=str(config_path))
 >>> _ = configured_server.new_session()
 >>> configured_server.is_alive()
 True
->>> configured_server.kill()
 ```
 
 This is particularly useful when testing interactions between multiple tmux servers or when you need to verify behavior across server restarts.

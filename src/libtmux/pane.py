@@ -753,12 +753,14 @@ class Pane(
 
         Examples
         --------
+        >>> from libtmux.test.retry import retry_until
         >>> pane = window.split(shell='sh')
+        >>> assert retry_until(lambda: pane.capture_pane() == ['$'])
         >>> pane.capture_pane()
         ['$']
 
         >>> pane.send_keys('echo "Hello world"', enter=True)
-
+        >>> assert retry_until(lambda: pane.capture_pane()[-2:] == ['Hello world', '$'])
         >>> pane.capture_pane()
         ['$ echo "Hello world"', 'Hello world', '$']
 
@@ -923,12 +925,14 @@ class Pane(
 
         Examples
         --------
+        >>> from libtmux.test.retry import retry_until
         >>> pane = window.split(shell='sh')
+        >>> assert retry_until(lambda: pane.capture_pane() == ['$'])
         >>> pane.capture_pane()
         ['$']
 
         >>> pane.send_keys('echo "Hello world"', enter=True)
-
+        >>> assert retry_until(lambda: pane.capture_pane()[-2:] == ['Hello world', '$'])
         >>> pane.capture_pane()
         ['$ echo "Hello world"', 'Hello world', '$']
 
