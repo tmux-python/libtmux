@@ -6,6 +6,25 @@
   },
   "capabilities": [
     {
+      "id": "control-mode",
+      "name": "Control mode",
+      "summary": "Attach a library-managed control client and pipeline commands.",
+      "since": "3.7",
+      "handling": "refuse",
+      "apis": [
+        "libtmux.engine.ControlModeEngine"
+      ],
+      "commands": [
+        {
+          "command": "attach-session",
+          "flags": [
+            "-C"
+          ]
+        }
+      ],
+      "error": "libtmux.exc.VersionTooLow"
+    },
+    {
       "id": "run-shell-start-directory",
       "name": "run-shell working directory",
       "summary": "Start a run-shell job in a chosen directory.",
@@ -29,7 +48,6 @@
       "summary": "Expand a format in a run-shell job's working directory.",
       "since": "3.8",
       "handling": "refuse",
-      "error": "libtmux.exc.LibTmuxException",
       "apis": [
         "libtmux.Server.run_shell"
       ],
@@ -40,7 +58,8 @@
             "-c"
           ]
         }
-      ]
+      ],
+      "error": "libtmux.exc.LibTmuxException"
     },
     {
       "id": "run-shell-show-stderr",
@@ -81,7 +100,6 @@
       "summary": "Return a foreground run-shell command's output to the caller.",
       "since": "3.5",
       "handling": "refuse",
-      "error": "libtmux.exc.VersionTooLow",
       "apis": [
         "libtmux.Server.run_shell"
       ],
@@ -89,7 +107,8 @@
         {
           "command": "run-shell"
         }
-      ]
+      ],
+      "error": "libtmux.exc.VersionTooLow"
     },
     {
       "id": "list-keys-format",
@@ -189,7 +208,6 @@
       "summary": "Create a floating pane with new-pane.",
       "since": "3.7",
       "handling": "refuse",
-      "error": "libtmux.exc.LibTmuxException",
       "apis": [
         "libtmux.Pane.new_pane"
       ],
@@ -197,8 +215,30 @@
         {
           "command": "new-pane"
         }
-      ]
+      ],
+      "error": "libtmux.exc.LibTmuxException"
     }
   ],
-  "workarounds": []
+  "workarounds": [
+    {
+      "id": "break-pane-misnames-windows",
+      "name": "break-pane window naming",
+      "summary": "tmux 3.7 crashes on break-pane without -n and ignores -n when given; break_pane supplies a placeholder -n and renames afterwards.",
+      "releases": [
+        "3.7"
+      ],
+      "handling": "repair",
+      "apis": [
+        "libtmux.Pane.break_pane"
+      ],
+      "commands": [
+        {
+          "command": "break-pane",
+          "flags": [
+            "-n"
+          ]
+        }
+      ]
+    }
+  ]
 }

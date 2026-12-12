@@ -68,6 +68,12 @@ handlers.
 Automatic cleanup with temporary sessions and windows.
 :::
 
+:::{grid-item-card} Engines
+:link: engines
+:link-type: doc
+Swap command transports, stream raw bytes, and inspect daemon capabilities.
+:::
+
 :::{grid-item-card} Options & Hooks
 :link: options_and_hooks
 :link-type: doc
@@ -111,6 +117,7 @@ automation_patterns
 context_managers
 logging
 options_and_hooks
+engines
 clients
 format-tokens
 formats

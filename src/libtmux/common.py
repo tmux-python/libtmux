@@ -7,18 +7,26 @@ libtmux.common
 
 from __future__ import annotations
 
-import errno
 import functools
 import logging
-import math
 import pathlib
-import re
-import shutil
 import subprocess
 import sys
-import time
 import typing as t
 import warnings
+from collections.abc import Mapping, Sequence
+
+from libtmux._internal.invocation import validate_timeout as _validate_timeout
+from libtmux._internal.protocols import (
+    SupportsCommandLine,
+    dispatch_command_line,
+    dispatch_execute,
+)
+from libtmux._internal.support.capabilities import (
+    extract_version_token,
+    normalize_version_for_loose,
+)
+from libtmux.engine import DaemonGuard, SubprocessEngine, TmuxEngine, TmuxRequest
 
 from . import exc
 from ._compat import _UNSET, LooseVersion, _UnsetType
@@ -34,11 +42,6 @@ CmdArg: t.TypeAlias = StrPath | int
 
 logger = logging.getLogger(__name__)
 
-_UNUSABLE_TMUX_ERRNOS = frozenset({errno.EACCES, errno.ENOENT, errno.ENOEXEC})
-
-# Older selectors cannot represent a single wait longer than about 24 days.
-_COMMUNICATE_SLICE_SECONDS = 86_400
-
 #: Minimum version of tmux required to run libtmux
 TMUX_MIN_VERSION = "3.3a"
 
@@ -49,12 +52,6 @@ SessionDict = dict[str, t.Any]
 WindowDict = dict[str, t.Any]
 WindowOptionDict = dict[str, t.Any]
 PaneDict = dict[str, t.Any]
-
-
-def _raise_if_unusable_tmux(error: OSError) -> None:
-    """Translate an unavailable executable while preserving its OS diagnostic."""
-    if error.errno in _UNUSABLE_TMUX_ERRNOS:
-        raise exc.TmuxCommandNotFound(str(error)) from error
 
 
 class CmdProtocol(t.Protocol):
@@ -374,24 +371,6 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 
 
-def _validate_timeout(timeout: float | None) -> float | None:
-    """Validate an optional positive finite timeout in seconds."""
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        msg = "timeout must be a float, int, or None"
-        raise TypeError(msg)
-    try:
-        validated = float(timeout)
-    except OverflowError:
-        msg = "timeout must be a positive finite number of seconds"
-        raise ValueError(msg) from None
-    if not math.isfinite(validated) or validated <= 0:
-        msg = "timeout must be a positive finite number of seconds"
-        raise ValueError(msg)
-    return validated
-
-
 def _resolve_timeout(
     timeout: float | _UnsetType | None,
     default: float | None,
@@ -431,8 +410,35 @@ def escape_trailing_separator(value: str) -> str:
     return value
 
 
+def _decode_command_output(output: bytes) -> str:
+    """Decode UTF-8 with subprocess text mode's newline rules."""
+    text = output.decode("utf-8", errors="backslashreplace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 class tmux_cmd:
-    """Run any :term:`tmux(1)` command through :py:mod:`subprocess`.
+    """Run any :term:`tmux(1)` command, returning decoded lines and raw bytes.
+
+    Dispatches through a :class:`~libtmux.engine.TmuxEngine`
+    (:class:`~libtmux.engine.SubprocessEngine` by default) and decodes the raw
+    byte result into ``list[str]`` lines while preserving lossless
+    ``raw_stdout`` and ``raw_stderr`` bytes.
+    The text view normalizes CRLF and lone CR to LF and escapes invalid UTF-8 bytes.
+
+    Attributes
+    ----------
+    cmd : list[str]
+        Full argv dispatched by the engine.
+    stdout : list[str]
+        UTF-8 decoded standard-output lines, trailing empty lines removed.
+    stderr : list[str]
+        UTF-8 decoded standard-error lines, empty lines removed.
+    raw_stdout : bytes
+        Unmodified standard-output bytes from the engine.
+    raw_stderr : bytes
+        Unmodified standard-error bytes from the engine.
+    returncode : int
+        Process exit code.
 
     Parameters
     ----------
@@ -501,105 +507,89 @@ class tmux_cmd:
     """
 
     cmd: list[str]
-    returncode: int | None
+    returncode: int
     stdout: list[str]
     stderr: list[str]
+    raw_stdout: bytes
+    raw_stderr: bytes
+    _process: subprocess.Popen[bytes] | subprocess.Popen[str] | None
 
     def __init__(
         self,
         *args: CmdArg,
         tmux_bin: str | None = None,
+        engine: TmuxEngine | None = None,
+        client_args: Sequence[str] = (),
+        stdin: bytes | None = None,
         timeout: float | None = None,
+        env: Mapping[str, str] | None = None,
+        inherit_env: bool = True,
+        cwd: StrPath | None = None,
+        daemon_guard: DaemonGuard | None = None,
+        _check_socket_path: bool = False,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
-        resolved = tmux_bin or shutil.which("tmux")
-        cmd = [resolved or "tmux", *(str(c) for c in args)]
+        runner: TmuxEngine = (
+            engine if engine is not None else SubprocessEngine.of(tmux_bin)
+        )
+        request = TmuxRequest.from_args(
+            *args,
+            client_args=client_args,
+            stdin=stdin,
+            timeout=validated_timeout,
+            env=env,
+            inherit_env=inherit_env,
+            cwd=cwd,
+            daemon_guard=daemon_guard,
+            _check_socket_path=_check_socket_path,
+        )
 
-        self.cmd = cmd
-
-        if not resolved:
-            msg = "tmux executable not found on PATH"
-            raise exc.TmuxCommandNotFound(msg)
-
-        log_extra = command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
-        if log_extra is not None:
+        rendered_cmd: tuple[str, ...] = ()
+        log_extra: dict[str, str] | None = None
+        if logger.isEnabledFor(logging.DEBUG):
+            rendered_cmd = (
+                dispatch_command_line(runner, request)
+                if isinstance(runner, SupportsCommandLine)
+                else (
+                    "tmux",
+                    *request.client_args,
+                    *request.command_args,
+                )
+            )
+            log_extra = command_extra(rendered_cmd)
             logger.debug("tmux command dispatched", extra=log_extra)
 
-        try:
-            self.process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="backslashreplace",
-            )
-        except OSError as error:
-            _raise_if_unusable_tmux(error)
-            raise
+        result = dispatch_execute(runner, request)
 
-        deadline = (
-            None if validated_timeout is None else time.monotonic() + validated_timeout
-        )
-        try:
-            while True:
-                if deadline is None:
-                    interval = None
-                else:
-                    remaining = deadline - time.monotonic()
-                    interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
-                try:
-                    stdout, stderr = self.process.communicate(timeout=interval)
-                    break
-                except subprocess.TimeoutExpired:
-                    if deadline is not None and time.monotonic() < deadline:
-                        continue
-                    if self.process.poll() is None:
-                        self.process.kill()
-                    self.process.wait()
-                    assert validated_timeout is not None
-                    raise exc.TmuxCommandTimeout(cmd, validated_timeout) from None
-            returncode = self.process.returncode
-        except BaseException as error:
-            try:
-                if not isinstance(error, exc.TmuxCommandTimeout):
-                    if self.process.poll() is None:
-                        self.process.kill()
-                    self.process.wait()
-            finally:
-                # Draining pipes after SIGKILL can hang on an inherited fd.
-                for stream in (
-                    self.process.stdin,
-                    self.process.stdout,
-                    self.process.stderr,
-                ):
-                    if stream is not None:
-                        stream.close()
-            raise
-
-        self.returncode = returncode
-
-        stdout_split = stdout.split("\n")
-        # remove trailing newlines from stdout
+        self.cmd = list(result.argv)
+        self.returncode = result.returncode
+        self._process = result._process
+        self.raw_stdout = result.stdout
+        self.raw_stderr = result.stderr
+        stdout_split = _decode_command_output(self.raw_stdout).split("\n")
         while stdout_split and stdout_split[-1] == "":
             stdout_split.pop()
+        stderr_text = _decode_command_output(self.raw_stderr)
+        self.stderr = [line for line in stderr_text.split("\n") if line]
 
-        stderr_split = stderr.split("\n")
-        self.stderr = list(filter(None, stderr_split))  # filter empty values
-
-        if "has-session" in cmd and len(self.stderr) and not stdout_split:
+        if "has-session" in self.cmd and self.stderr and not stdout_split:
             self.stdout = [self.stderr[0]]
         else:
             self.stdout = stdout_split
 
         if log_extra is not None:
+            completed_base = (
+                command_extra(self.cmd)
+                if tuple(self.cmd) != rendered_cmd
+                else log_extra
+            )
             logger.debug(
                 "tmux command completed",
                 extra={
-                    **log_extra,
+                    **completed_base,
                     "tmux_exit_code": self.returncode,
                     "tmux_stdout": redact_stdout(
-                        cmd,
+                        self.cmd,
                         self.stdout[:LOG_OUTPUT_LINE_LIMIT],
                     ),
                     "tmux_stderr": self.stderr[:LOG_OUTPUT_LINE_LIMIT],
@@ -607,6 +597,29 @@ class tmux_cmd:
                     "tmux_stderr_len": len(self.stderr),
                 },
             )
+
+    @property
+    def process(self) -> subprocess.Popen[bytes] | subprocess.Popen[str]:
+        """Return the finished :class:`subprocess.Popen` when forked.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.LibTmuxException`
+            The active engine executed without forking a local process.
+        """
+        if self._process is None:
+            msg = "engine did not fork a subprocess; tmux_cmd.process is unavailable"
+            raise exc.LibTmuxException(msg)
+        return self._process
+
+
+def _raw_streams(result: object) -> tuple[bytes, bytes] | None:
+    """Return the byte streams when a command result supplies both."""
+    stdout = getattr(result, "raw_stdout", None)
+    stderr = getattr(result, "raw_stderr", None)
+    if isinstance(stdout, bytes) and isinstance(stderr, bytes):
+        return stdout, stderr
+    return None
 
 
 class _TmuxVersionUnavailable(Exception):
@@ -655,11 +668,13 @@ def _query_version(tmux_bin: str | None = None) -> str:
     """
     proc = tmux_cmd("-V", tmux_bin=tmux_bin)
     if proc.stderr:
-        if proc.stderr[0] == "tmux: unknown option -- V":
+        if "unknown option -- V" in proc.stderr[0]:
             raise _TmuxVersionUnavailable
         raise exc.VersionTooLow(proc.stderr)
 
-    return proc.stdout[0].split("tmux ")[1]
+    if not proc.stdout:
+        raise exc.VersionTooLow(["empty output from tmux -V"])
+    return extract_version_token(proc.stdout[0])
 
 
 @functools.cache
@@ -741,9 +756,7 @@ def get_version(tmux_bin: str | None = None) -> LooseVersion:
     if version == "master":
         return LooseVersion(f"{TMUX_MAX_VERSION}-master")
 
-    version = re.sub(r"[a-z-]", "", version)
-
-    return LooseVersion(version)
+    return LooseVersion(normalize_version_for_loose(version))
 
 
 def has_version(version: str, tmux_bin: str | None = None) -> bool:

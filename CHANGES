@@ -13,6 +13,105 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### `tmux_cmd.process` is a read-only property (#739)
+
+{attr}`~libtmux.common.tmux_cmd.process` is read-only. With
+{class}`~libtmux.engine.SubprocessEngine`, its pipes now yield bytes. Read
+`stdout` and `stderr` on the command result for decoded lines. Engines that
+do not spawn a process raise {exc}`~libtmux.exc.LibTmuxException` on access.
+
+Before:
+
+```python
+from libtmux.common import tmux_cmd
+
+proc = tmux_cmd("-V")
+child = proc.process
+```
+
+After:
+
+```python
+>>> from libtmux import exc
+>>> from libtmux.common import tmux_cmd
+>>> from libtmux.test import FakeEngine
+>>> proc = tmux_cmd("list-sessions", engine=FakeEngine(stdout=b"$0\n"))
+>>> try:
+...     _ = proc.process
+... except exc.LibTmuxException as err:
+...     "process is unavailable" in str(err)
+True
+```
+
+### What's new
+
+#### Pluggable raw-byte command engines (#739)
+
+With {class}`~libtmux.engine.SubprocessEngine`, read `raw_stdout` and
+`raw_stderr` for the exact bytes from each pipe. The classic command result's
+`stdout` and `stderr` lists treat CRLF and lone CR as line breaks. Control
+mode preserves carriage returns within its single framed reply. A successful
+reply supplies `raw_stdout` and a failed reply supplies `raw_stderr`.
+{meth}`~libtmux.Server.raise_if_dead` attaches output and diagnostics to
+{exc}`subprocess.CalledProcessError`.
+
+Pass `engine=` to {class}`~libtmux.Server` to route commands through
+{class}`~libtmux.test.FakeEngine`, {class}`~libtmux.test.RecordingEngine`,
+{class}`~libtmux.engine.ExecEngine` (`ExecEngine.docker()`,
+`ExecEngine.ssh()`, `ExecEngine.kubectl()`, `ExecEngine.sandbox()`) for
+container, remote-host, and sandbox transports, or
+{class}`~libtmux.engine.ControlModeEngine` on tmux 3.7+.
+Conflicting server and engine socket settings raise
+{exc}`~libtmux.exc.EngineConfigurationMismatch`, and pairing a command with
+{class}`~libtmux.engine.DaemonGuard` raises
+{exc}`~libtmux.exc.TmuxServerRestarted` when a server restarts mid-workflow.
+See {ref}`engines` for details.
+
+#### Connected daemon capabilities and manifest (#739)
+
+{meth}`Server.capabilities() <libtmux.Server.capabilities>` inspects a live
+daemon's version, `pid`, `start_time`, supported features, and active release
+workarounds via {mod}`libtmux.capabilities` without starting a server or firing
+`after-*` hooks. `capabilities.json` at the repository root publishes the
+shared capability table and workarounds, regenerated via
+`just build-capabilities`.
+
+{meth}`Server.kill() <libtmux.Server.kill>` also accepts `wait=True` to poll
+local daemon exit before returning, used automatically by the pytest plugin
+teardown.
+
+### Fixes
+
+#### Control commands retain delivery status (#739)
+
+{class}`~libtmux.engine.ControlModeEngine` can fall back to a subprocess if
+connection setup fails. A transport error after dispatch propagates to the
+caller. Commands whose replies were lost may already have run. An interrupted
+exchange closes the control client so the next command reads its own reply.
+Bind an injected control client with {meth}`~libtmux.engine.ControlModeEngine.for_server`
+and close it through the same context manager.
+
+#### Command arguments and client context (#739)
+
+{meth}`~libtmux.Server.cmd` forwards native argument vectors. Structured
+{class}`~libtmux.engine.TmuxRequest` commands preserve literal data. A request
+over tmux's message limit raises {exc}`~libtmux.exc.TmuxCommandTooLong`
+before launch. The default {meth}`~libtmux.Server.new_session` removes
+`TMUX` from its child environment. Named sockets use the request environment
+for validation. Formatted inventory queries request UTF-8 output in the C
+locale. Retired tmux 3.9 popup window options raise
+{exc}`~libtmux.exc.UnknownOption`.
+
+### Documentation
+
+#### Engines and capabilities reference (#739)
+
+{ref}`engines` introduces custom transports, raw-byte `stdin` and `stdout`,
+and generation fencing; {ref}`engine-api` and {ref}`capabilities-api` document
+the public modules.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
