@@ -175,6 +175,8 @@ def test_control_mode_escapes_control_characters_in_target(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Control mode routes tmux_target through object_extra scalar escaping."""
+    import contextlib
+
     from libtmux._internal.control_mode import ControlMode
 
     class _DummyServer:
@@ -190,6 +192,13 @@ def test_control_mode_escapes_control_characters_in_target(
         msg = "launch intercepted"
         raise RuntimeError(msg)
 
+    def _stub_endpoint(_server: Server) -> contextlib.AbstractContextManager[list[str]]:
+        return contextlib.nullcontext(["/bin/false", "-L", "sock"])
+
+    monkeypatch.setattr(
+        "libtmux._internal.control_mode._pinned_endpoint",
+        _stub_endpoint,
+    )
     monkeypatch.setattr("libtmux._internal.control_mode.subprocess.Popen", _stop_launch)
     ctl = ControlMode(
         server=t.cast("Server", _DummyServer()),
