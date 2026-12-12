@@ -614,13 +614,12 @@ def test_vt_interactive_picker_lifecycle(
     """Interactive TUI lifecycle: attach, navigate, paste, resize, and exit."""
     from libvt.input import KeyEvent, PasteEvent
     from libvt.modes import Mode
-    from libvt.testing import serialize_vt_snapshot, vt_screen
+    from libvt.testing import vt_screen
 
     scrubs = [
         (r"(?<=Filter:) +PID=\d+", "        PID=<PID>"),
         (r"(?<=Filter: work) +PID=\d+", "         PID=<PID>"),
     ]
-    filtered_scrubs = [(r"(?<=Filter: work) +PID=\d+", "   PID=<PID>")]
     win = session.new_window(
         window_name="vt-picker",
         window_shell=(
@@ -631,6 +630,7 @@ def test_vt_interactive_picker_lifecycle(
     assert pane is not None
     retry_until(lambda: "BOOT_GATE" in "\n".join(pane.capture_pane()))
     win.resize(height=6, width=28)
+    capture_reports_paste = has_gte_version("3.7", tmux_bin=session.server.tmux_bin)
 
     async def _exercise() -> None:
         async with vt_observer(history_lines=0) as observer:
@@ -666,27 +666,27 @@ def test_vt_interactive_picker_lifecycle(
             )
             assert filtered_snap[2, 2].style.reverse is True
             assert Mode.BRACKETED_PASTE in filtered_snap.modes
-            observed_serialized = serialize_vt_snapshot(
-                filtered_snap,
-                scrubbers=filtered_scrubs,
+            captured = pane.capture_vt(history_lines=0)
+            paste_flag = captured.metadata.bracketed_paste_flag
+            assert paste_flag is (True if capture_reports_paste else None)
+            assert (
+                "bracketed_paste_flag" in captured.completeness.unexposed_fields
+            ) == (paste_flag is None)
+
+            captured_snap = captured.snapshot
+            assert (captured_snap.rows, captured_snap.cols) == (
+                filtered_snap.rows,
+                filtered_snap.cols,
             )
-            captured_serialized = serialize_vt_snapshot(
-                pane,
-                scrubbers=filtered_scrubs,
-            )
-            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
-                assert observed_serialized == captured_serialized
-            else:
-                # tmux < 3.7 lacks #{bracket_paste_flag}; live observation retains
-                # ?2004h while capture_vt matches geometry, cursor, cells, and styles.
-                assert (
-                    observed_serialized.replace(
-                        "modes=[BRACKETED_PASTE]",
-                        "modes=[]",
-                        1,
-                    )
-                    == captured_serialized
-                )
+            assert captured_snap.active_is_alt == filtered_snap.active_is_alt
+            assert captured_snap.cursor.row == filtered_snap.cursor.row
+            assert captured_snap.cursor.col == filtered_snap.cursor.col
+            assert captured_snap.cursor.visible == filtered_snap.cursor.visible
+            expected_modes = filtered_snap.modes
+            if paste_flag is None:
+                expected_modes = expected_modes - {Mode.BRACKETED_PASTE}
+            assert captured_snap.modes == expected_modes
+            assert tuple(captured_snap[:]) == tuple(filtered_snap[:])
 
             win.resize(height=6, width=34)
             resized_snap = await handle.wait_until(
@@ -700,7 +700,7 @@ def test_vt_interactive_picker_lifecycle(
                 resized_snap.cursor.visible,
             ) == (5, 33, False)
             assert resized_snap[2, 2].style.reverse is True
-            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+            if capture_reports_paste:
                 assert Mode.BRACKETED_PASTE in resized_snap.modes
             else:
                 # Native resize recapture on tmux < 3.7 omits #{bracket_paste_flag}.
@@ -719,5 +719,9 @@ def test_vt_interactive_picker_lifecycle(
             assert finish_snap.cursor.visible is True
             assert Mode.BRACKETED_PASTE not in finish_snap.modes
             assert "selected=worker" in finish_snap.text
+            restored = pane.capture_vt(history_lines=0)
+            assert restored.metadata.bracketed_paste_flag is (
+                False if capture_reports_paste else None
+            )
 
     asyncio.run(_exercise())
