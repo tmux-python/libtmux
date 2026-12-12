@@ -13,6 +13,46 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### `TmuxTransaction` lifecycles and plain get-or-create handles (#976)
+
+{meth}`Server.transaction() <libtmux.Server.transaction>` opens a
+{class}`~libtmux.TmuxTransaction` ledger in {mod}`libtmux.transaction` that
+tracks newly created and adopted servers, sessions, windows, and panes as
+JSON-serializable {class}`~libtmux.ResourceReceipt` entries (with
+{meth}`~libtmux.Server.adopt` and {meth}`~libtmux.Server.reap`) and unwinds
+uncommitted work in parent-pruned LIFO order unless
+{meth}`TmuxTransaction.commit() <libtmux.TmuxTransaction.commit>` is called.
+Teardown verifies `pid`, `start_time`, and `@libtmux_owner_generation` in a
+single `if-shell -F` submission, raising {exc}`~libtmux.exc.StaleTmuxOwner`
+when a socket's daemon was replaced and collecting sibling failures into
+{exc}`~libtmux.exc.TransactionRollbackError`. See {ref}`context_managers` and
+{ref}`migration-0-71`.
+
+{meth}`Server.connect_or_start() <libtmux.Server.connect_or_start>`,
+{meth}`Server.has_session_strict() <libtmux.Server.has_session_strict>`,
+{meth}`Server.get_or_create_session() <libtmux.Server.get_or_create_session>`,
+{meth}`Server.get_session() <libtmux.Server.get_session>`,
+{meth}`Session.get_or_create_window() <libtmux.Session.get_or_create_window>`,
+and {meth}`Session.get_window() <libtmux.Session.get_window>` return plain
+handles carrying {attr}`~libtmux.Session.created` and `kill_on_exit` state,
+preserving `exit-empty` on pre-existing CLI servers and reporting unreachable
+or broken sockets through {exc}`~libtmux.exc.TmuxSessionLookupError`.
+
+### Fixes
+
+- {meth}`~libtmux.Server.new_session` parses multiline formatted output through
+  `parse_formatted_records()` in {mod}`libtmux.neo` and maps `duplicate session:`
+  races to {exc}`~libtmux.exc.TmuxSessionExists`.
+- {class}`~libtmux.common.tmux_cmd` scrubs `$TMUX` per subprocess and passes
+  `-u` when `LC_ALL`, `LC_CTYPE`, and `LANG` omit UTF-8.
+- {class}`~libtmux.common.tmux_cmd` validates environment and path inputs
+  through {exc}`~libtmux.exc.TmuxEnvironmentError`.
+- {meth}`~libtmux.Pane.__repr__` and {meth}`~libtmux.Window.__repr__` render
+  cached identifiers without spawning subprocesses, and control-mode pipe
+  streams close on exit.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)

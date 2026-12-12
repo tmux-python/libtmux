@@ -90,6 +90,12 @@ Attached terminal. Read read-only state, theme, termtype.
 Base classes and command execution.
 :::
 
+:::{grid-item-card} Transactions
+:link: libtmux.transaction
+:link-type: doc
+Compensating {class}`~libtmux.TmuxTransaction` LIFO rollback and receipts.
+:::
+
 :::{grid-item-card} Neo
 :link: libtmux.neo
 :link-type: doc
@@ -173,6 +179,7 @@ Window <libtmux.window>
 Pane <libtmux.pane>
 Client <libtmux.client>
 Common <libtmux.common>
+Transactions <libtmux.transaction>
 Neo <libtmux.neo>
 Options <libtmux.options>
 Hooks <libtmux.hooks>

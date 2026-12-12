@@ -11,6 +11,7 @@ import errno
 import functools
 import logging
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -55,6 +56,115 @@ def _raise_if_unusable_tmux(error: OSError) -> None:
     """Translate an unavailable executable while preserving its OS diagnostic."""
     if error.errno in _UNUSABLE_TMUX_ERRNOS:
         raise exc.TmuxCommandNotFound(str(error)) from error
+
+
+def _validate_environment_mapping(
+    environment: t.Mapping[str, str] | None,
+) -> dict[str, str] | None:
+    """Validate an environment mapping for tmux ``-e`` or ``subprocess.Popen``."""
+    if environment is None:
+        return None
+    validated: dict[str, str] = {}
+    for key, value in environment.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            msg = "environment variable names and values must be strings"
+            raise exc.TmuxEnvironmentError(msg)
+        if not key:
+            msg = "environment variable name cannot be empty"
+            raise exc.TmuxEnvironmentError(msg)
+        if "=" in key:
+            msg = f"environment variable name cannot contain '=': {key!r}"
+            raise exc.TmuxEnvironmentError(msg)
+        if "\x00" in key or "\x00" in value:
+            msg = f"environment variable {key!r} cannot contain NUL bytes"
+            raise exc.TmuxEnvironmentError(msg)
+        validated[key] = value
+    return validated
+
+
+def _validate_cwd(cwd: StrPath | None) -> StrPath | None:
+    """Validate an optional subprocess working directory."""
+    if cwd is None:
+        return None
+    _fsencode_safe(cwd)
+    return cwd
+
+
+def _fsencode_safe(value: StrPath) -> bytes:
+    """Encode *value* for POSIX exec/cwd, falling back to UTF-8 on ASCII fsencoding."""
+    raw = os.fspath(value)
+    if isinstance(raw, bytes):
+        encoded = raw
+    else:
+        try:
+            encoded = os.fsencode(raw)
+        except UnicodeEncodeError:
+            encoded = raw.encode("utf-8", errors="surrogateescape")
+    if b"\x00" in encoded:
+        msg = "tmux command arguments and paths cannot contain NUL bytes"
+        raise exc.TmuxEnvironmentError(msg)
+    return encoded
+
+
+def _stringify_cmd_arg(value: CmdArg) -> str:
+    """Convert a command argument to ``str`` while validating NUL-freedom."""
+    if isinstance(value, int):
+        return str(value)
+    raw = os.fspath(value)
+    encoded = _fsencode_safe(raw)
+    if isinstance(raw, str):
+        return raw
+    return os.fsdecode(encoded)
+
+
+def _as_raw_bytes(data: bytes | str) -> bytes:
+    """Convert subprocess pipe output to raw bytes across bytes and text mocks."""
+    if isinstance(data, bytes):
+        return data
+    return data.encode("utf-8", errors="surrogateescape")
+
+
+def _tmux_needs_utf8_flag(env: t.Mapping[str, str] | None = None) -> bool:
+    """Return True when the child environment would not enable ``CLIENT_UTF8``."""
+    effective = os.environ if env is None else env
+    if effective.get("TMUX"):
+        return False
+    locale_value = (
+        effective.get("LC_ALL")
+        or effective.get("LC_CTYPE")
+        or effective.get("LANG")
+        or ""
+    ).upper()
+    return "UTF-8" not in locale_value and "UTF8" not in locale_value
+
+
+def _has_leading_utf8_or_version_flag(args: t.Sequence[str]) -> bool:
+    """Return True when leading client flags already include ``-u`` or ``-V``."""
+    if list(args) == ["-V"]:
+        return True
+    idx = 0
+    value_flags = frozenset("cfLST")
+    flag_chars = frozenset("28CDdhlNquUvV")
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--" or len(tok) <= 1 or not tok.startswith("-"):
+            break
+        step = 1
+        is_client_opt = True
+        for pos, ch in enumerate(tok[1:], start=1):
+            if ch in {"u", "V"}:
+                return True
+            if ch in flag_chars:
+                continue
+            if ch in value_flags:
+                step = 1 if pos + 1 < len(tok) else 2
+                break
+            is_client_opt = False
+            break
+        if not is_client_opt:
+            break
+        idx += step
+    return False
 
 
 class CmdProtocol(t.Protocol):
@@ -126,6 +236,7 @@ class EnvironmentMixin(CmdMixin):
         ValueError
             If tmux returns an error.
         """
+        _validate_environment_mapping({name: value})
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
@@ -169,6 +280,7 @@ class EnvironmentMixin(CmdMixin):
         ValueError
             If tmux returns an error.
         """
+        _validate_environment_mapping({name: ""})
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
@@ -193,6 +305,7 @@ class EnvironmentMixin(CmdMixin):
         ValueError
             If tmux returns an error.
         """
+        _validate_environment_mapping({name: ""})
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
@@ -366,10 +479,8 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
     .. versionadded:: 0.57
     """
     if proc.stderr:
-        from libtmux.neo import _is_target_not_found_error
-
         stderr = "\n".join(proc.stderr)
-        if _is_target_not_found_error(stderr):
+        if exc.is_target_not_found_error(stderr):
             raise exc.TmuxObjectDoesNotExist._from_stderr(stderr, subcommand)
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 
@@ -504,16 +615,60 @@ class tmux_cmd:
     returncode: int | None
     stdout: list[str]
     stderr: list[str]
+    _raw_stdout: bytes
+    _raw_stderr: bytes
+    raw_stdout: bytes
+    raw_stderr: bytes
 
     def __init__(
         self,
         *args: CmdArg,
         tmux_bin: str | None = None,
         timeout: float | None = None,
+        env: t.Mapping[str, str] | None = None,
+        inherit_env: bool = False,
+        scrub_tmux_env: bool = False,
+        cwd: StrPath | None = None,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
-        resolved = tmux_bin or shutil.which("tmux")
-        cmd = [resolved or "tmux", *(str(c) for c in args)]
+        validated_env = _validate_environment_mapping(env)
+        proc_env: dict[str, str] | None = None
+        if validated_env is None and not scrub_tmux_env:
+            proc_env = None
+        elif inherit_env or validated_env is None:
+            merged = dict(os.environ)
+            if scrub_tmux_env:
+                merged.pop("TMUX", None)
+            if validated_env is not None:
+                merged.update(validated_env)
+            proc_env = {
+                os.fsdecode(_fsencode_safe(k)): os.fsdecode(_fsencode_safe(v))
+                for k, v in merged.items()
+            }
+        else:
+            merged = dict(validated_env)
+            if scrub_tmux_env:
+                merged.pop("TMUX", None)
+            proc_env = {
+                os.fsdecode(_fsencode_safe(k)): os.fsdecode(_fsencode_safe(v))
+                for k, v in merged.items()
+            }
+        encoded_cwd = _fsencode_safe(cwd) if cwd is not None else None
+        str_args = [_stringify_cmd_arg(c) for c in args]
+
+        search_path = (
+            proc_env.get("PATH")
+            if proc_env is not None and "PATH" in proc_env
+            else None
+        )
+        resolved = tmux_bin or shutil.which("tmux", path=search_path)
+        prefix_flags = (
+            ["-u"]
+            if not _has_leading_utf8_or_version_flag(str_args)
+            and _tmux_needs_utf8_flag(proc_env)
+            else []
+        )
+        cmd = [resolved or "tmux", *prefix_flags, *str_args]
 
         self.cmd = cmd
 
@@ -521,19 +676,35 @@ class tmux_cmd:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
 
+        popen_cmd: list[str] | list[bytes]
+        try:
+            for token in cmd:
+                os.fsencode(token)
+            popen_cmd = cmd
+        except UnicodeEncodeError:
+            popen_cmd = [_fsencode_safe(token) for token in cmd]
+
         log_extra = command_extra(cmd) if logger.isEnabledFor(logging.DEBUG) else None
         if log_extra is not None:
             logger.debug("tmux command dispatched", extra=log_extra)
 
         try:
-            self.process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="backslashreplace",
-            )
+            if proc_env is None and encoded_cwd is None:
+                self.process: subprocess.Popen[bytes] | subprocess.Popen[str] = (
+                    subprocess.Popen(
+                        popen_cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                )
+            else:
+                self.process = subprocess.Popen(
+                    popen_cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=proc_env,
+                    cwd=encoded_cwd,
+                )
         except OSError as error:
             _raise_if_unusable_tmux(error)
             raise
@@ -549,7 +720,7 @@ class tmux_cmd:
                     remaining = deadline - time.monotonic()
                     interval = min(max(remaining, 0.0), _COMMUNICATE_SLICE_SECONDS)
                 try:
-                    stdout, stderr = self.process.communicate(timeout=interval)
+                    out_raw, err_raw = self.process.communicate(timeout=interval)
                     break
                 except subprocess.TimeoutExpired:
                     if deadline is not None and time.monotonic() < deadline:
@@ -577,20 +748,23 @@ class tmux_cmd:
                         stream.close()
             raise
 
+        finally:
+            for stream in (
+                self.process.stdin,
+                self.process.stdout,
+                self.process.stderr,
+            ):
+                if stream is not None:
+                    stream.close()
+
         self.returncode = returncode
-
-        stdout_split = stdout.split("\n")
-        # remove trailing newlines from stdout
-        while stdout_split and stdout_split[-1] == "":
-            stdout_split.pop()
-
-        stderr_split = stderr.split("\n")
-        self.stderr = list(filter(None, stderr_split))  # filter empty values
-
-        if "has-session" in cmd and len(self.stderr) and not stdout_split:
-            self.stdout = [self.stderr[0]]
-        else:
-            self.stdout = stdout_split
+        raw_stdout_bytes = _as_raw_bytes(out_raw)
+        raw_stderr_bytes = _as_raw_bytes(err_raw)
+        self._populate_result(
+            returncode=returncode,
+            raw_stdout=raw_stdout_bytes,
+            raw_stderr=raw_stderr_bytes,
+        )
 
         if log_extra is not None:
             logger.debug(
@@ -607,6 +781,62 @@ class tmux_cmd:
                     "tmux_stderr_len": len(self.stderr),
                 },
             )
+
+    def _populate_result(
+        self,
+        *,
+        returncode: int | None,
+        raw_stdout: bytes,
+        raw_stderr: bytes,
+    ) -> None:
+        """Populate decoded and raw output attributes uniformly."""
+        self.returncode = returncode
+        self._raw_stdout = raw_stdout
+        self._raw_stderr = raw_stderr
+        self.raw_stdout = raw_stdout
+        self.raw_stderr = raw_stderr
+
+        stdout = (
+            raw_stdout.decode("utf-8", errors="backslashreplace")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
+        stderr = (
+            raw_stderr.decode("utf-8", errors="backslashreplace")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        )
+
+        stdout_split = stdout.split("\n")
+        while stdout_split and stdout_split[-1] == "":
+            stdout_split.pop()
+
+        stderr_split = stderr.split("\n")
+        self.stderr = list(filter(None, stderr_split))
+
+        if "has-session" in self.cmd and len(self.stderr) and not stdout_split:
+            self.stdout = [self.stderr[0]]
+        else:
+            self.stdout = stdout_split
+
+    @classmethod
+    def _from_completed(
+        cls,
+        *,
+        argv: t.Sequence[str],
+        raw_stdout: bytes,
+        raw_stderr: bytes,
+        returncode: int | None,
+    ) -> tmux_cmd:
+        """Build a ``tmux_cmd`` from an engine execution result without spawning."""
+        instance = cls.__new__(cls)
+        instance.cmd = [str(part) for part in argv]
+        instance._populate_result(
+            returncode=returncode,
+            raw_stdout=raw_stdout,
+            raw_stderr=raw_stderr,
+        )
+        return instance
 
 
 class _TmuxVersionUnavailable(Exception):

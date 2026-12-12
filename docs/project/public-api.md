@@ -13,6 +13,7 @@ This includes:
 | {class}`~libtmux.Session` | `from libtmux.session import Session` |
 | {class}`~libtmux.Window` | `from libtmux.window import Window` |
 | {class}`~libtmux.Pane` | `from libtmux.pane import Pane` |
+| {mod}`libtmux.transaction` | `from libtmux.transaction import ResourceReceipt, TmuxTransaction` |
 | Common | `from libtmux.common import ...` |
 | Neo | `from libtmux.neo import ...` |
 | Options | `from libtmux.options import ...` |

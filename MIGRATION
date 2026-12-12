@@ -118,6 +118,59 @@ sections below for detailed migration examples and code samples.
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+(migration-0-71)=
+
+## libtmux 0.71.0: Ambient `$TMUX` isolation and `TmuxTransaction` lifecycles
+
+### Bare `Server()` inside a non-default `$TMUX` pane emits `FutureWarning`
+
+When Python runs inside a tmux pane attached to a non-default socket (`tmux -L`
+or `tmux -S`), constructing a bare {class}`~libtmux.Server` without
+`socket_name` or `socket_path` currently inherits `$TMUX` and warns with
+{exc}`FutureWarning`. A future release will connect bare `Server()` to the
+default tmux socket instead.
+
+**Migrate:** call {meth}`Server.from_env() <libtmux.Server.from_env>` when
+targeting the current pane's server, or pass `Server(socket_name="default")`
+for the default server:
+
+```python
+>>> from libtmux.server import Server as TmuxServer
+>>> socket_path = server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
+>>> env = {"TMUX": f"{socket_path},1,0", "TMUX_PANE": pane.pane_id}
+>>> TmuxServer.from_env(env).is_alive()
+True
+```
+
+### Entering `with` on an unowned looked-up handle emits `FutureWarning`
+
+Entering `with` directly on an unowned handle obtained from `server.sessions`,
+`Session.from_session_id()`, `session.windows`, or
+`new_window(select_existing=True)` on reuse (`created=False`,
+`kill_on_exit=None`) emits {exc}`FutureWarning` and will leave borrowed objects
+running in a future release.
+
+**Migrate:**
+
+- For multi-step setup with automatic compensating rollback before
+  {meth}`~libtmux.TmuxTransaction.commit`, use
+  {meth}`~libtmux.Server.transaction`.
+- For plain idempotent reuse, use {meth}`~libtmux.Server.get_or_create_session`
+  and {meth}`~libtmux.Session.get_or_create_window`.
+- To adopt and destroy a pre-existing object with daemon-generation fencing,
+  use {meth}`~libtmux.Server.adopt` and {meth}`~libtmux.Server.reap` (or
+  `tx.adopt()`):
+
+```python
+>>> _ = server.connect_or_start()
+>>> pre_existing = server.new_session(session_name="to-clean")
+>>> receipt = server.adopt(pre_existing)
+>>> server.reap(receipt)
+True
+>>> server.has_session_strict("to-clean")
+False
+```
+
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
 ### An unusable tmux binary raises `TmuxCommandNotFound`
