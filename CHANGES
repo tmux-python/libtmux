@@ -37,8 +37,8 @@ After, the representation needs no tmux client.
 #### A failed creation can leave a live session (#951)
 
 {meth}`~libtmux.Server.new_session` raises
-{exc}`~libtmux.exc.LibTmuxException` for an incomplete creation record or a
-nonzero exit. A `ValueError` handler alone misses the failure. Check the
+{exc}`~libtmux.exc.LibTmuxException` for an unverifiable creation record
+or a nonzero exit. A `ValueError` handler alone misses the failure. Check the
 original socket and launch identity before retrying. See {ref}`migration`.
 
 ### What's new
@@ -52,8 +52,10 @@ server or `Server(socket_name="default")` for the default server.
 #### Control cleanup of sessions, windows and panes (#963)
 
 {class}`~libtmux.Session`, {class}`~libtmux.Window` and {class}`~libtmux.Pane`
-record whether a handle created its object. Entering `with` on a borrowed
-handle without `kill_on_exit` warns and still closes the object on exit.
+record whether a handle created its object. {meth}`~libtmux.Pane.break_pane`
+also accepts `kill_on_exit`. It distinguishes new windows from moved ones.
+Entering `with` on a borrowed handle without `kill_on_exit` warns and still
+closes the object on exit.
 Pass `kill_on_exit=False` to preserve it. Cleanup checks the daemon and
 native ID on the original socket, even after a rename or restart.
 
@@ -73,14 +75,16 @@ raises {exc}`~libtmux.exc.TmuxSessionLookupError`. Timeouts preserve
 
 ### Fixes
 
-#### Read the creation reply once (#951)
+#### Verify the creation reply (#951)
 
 {meth}`~libtmux.Server.new_session` returns the native ID and path when the
 directory contains a newline or an `after-new-session` hook prints output.
 On a bare server, duplicate checks and the returned handle use the default
 socket selected for creation. With `kill_session=True`, replacement runs in
 one tmux command sequence so removing the last session keeps its daemon
-alive for creation. An exact name ending in `;` stays intact.
+alive for creation. An exact name ending in `;` stays intact. If tmux cuts
+a successful reply short, libtmux can recover the record by reading the
+same ID on the original daemon. It never repeats creation.
 
 #### Check text delivery before pressing Enter (#948)
 

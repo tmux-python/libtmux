@@ -947,6 +947,123 @@ def test_new_session_returns_populated_session(
         )
 
 
+@pytest.mark.parametrize("replace", [False, True], ids=["same-daemon", "replaced"])
+def test_truncated_session_reply_checks_daemon_and_id(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replace: bool,
+) -> None:
+    """A successful client can print a prefix of the requested fields."""
+    owner = TestServer(socket_path=tmp_path / "owner")
+    other = TestServer(socket_path=tmp_path / "peer")
+    peer = other.new_session("worker")
+    route = tmp_path / "route"
+    route.symlink_to(tmp_path / "owner")
+    owner.new_session("anchor")
+    other.new_session("same-id")
+    # Route through a live socket while retaining an independent lookup path.
+    server = Server(socket_path=route, config_file=os.devnull)
+    native = server.cmd
+    attempts = 0
+
+    def partial(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        nonlocal attempts
+        proc = native(cmd, *args, target=target, timeout=timeout)
+        if cmd == "new-session":
+            attempts += 1
+            proc._raw_stdout = b"|".join(proc._raw_stdout.split(b"|")[:8]) + b"|\n"
+            proc.stdout = [proc._raw_stdout.decode().rstrip()]
+            if replace:
+                route.unlink()
+                route.symlink_to(tmp_path / "peer")
+        return proc
+
+    monkeypatch.setattr(server, "cmd", partial)
+    if replace:
+        with pytest.raises(exc.LibTmuxException, match="creation reply"):
+            server.new_session("worker")
+    else:
+        result = server.new_session("worker")
+        assert result.session_name == "worker"
+        assert result.pid != peer.pid
+        current = owner.sessions.get(session_name="worker")
+        assert current is not None
+        assert result.session_id == current.session_id
+    assert attempts == 1
+    assert owner.has_session_strict("worker")
+    assert other.has_session_strict("same-id")
+
+
+@pytest.mark.parametrize("kind", ["window", "pane"])
+@pytest.mark.parametrize("replace", [False, True], ids=["socket-directory", "replaced"])
+def test_creation_checks_the_socket_before_adopting_an_id(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    replace: bool,
+) -> None:
+    """Two daemons can report the same ID between creation and lookup."""
+    roots = [tmp_path / "a", tmp_path / "b"]
+    paths: list[pathlib.Path] = []
+    for root in roots:
+        root.mkdir()
+        path = resolve_socket_path("worker", {"TMUX_TMPDIR": str(root)})
+        path.parent.mkdir(mode=0o700)
+        paths.append(path)
+    owner, other = (TestServer(socket_path=path) for path in paths)
+    seed = owner.new_session("seed")
+    peer = other.new_session("seed")
+    monkeypatch.setenv("TMUX_TMPDIR", str(roots[0]))
+    route = tmp_path / "route"
+    route.symlink_to(paths[0])
+    selector = Server(socket_path=route) if replace else Server(socket_name="worker")
+    source = selector.sessions.get(session_name="seed")
+    assert source is not None
+    command = "new-window" if kind == "window" else "split-window"
+    native = selector.cmd
+
+    def change_endpoint(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        proc = native(cmd, *args, target=target, timeout=timeout)
+        if cmd == command:
+            if replace:
+                route.unlink()
+                route.symlink_to(paths[1])
+            else:
+                monkeypatch.setenv("TMUX_TMPDIR", str(roots[1]))
+        return proc
+
+    def create(session: Session) -> Window | Pane:
+        if kind == "window":
+            return session.new_window(window_name="work")
+        return session.active_window.split()
+
+    victim = create(peer)
+    monkeypatch.setattr(selector, "cmd", change_endpoint)
+    if replace:
+        with pytest.raises(exc.LibTmuxException, match="daemon"):
+            create(source)
+    else:
+        with create(source) as created:
+            monkeypatch.setenv("TMUX_TMPDIR", str(roots[0]))
+            assert created.created
+            assert created.pid == seed.pid
+        assert len(owner.windows) == len(owner.panes) == 1
+    victim.refresh()
+    assert victim.pid == peer.pid
+
+
 def test_new_session_rejects_a_creation_reply_with_nonzero_status(
     server: Server,
     session: Session,

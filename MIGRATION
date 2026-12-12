@@ -179,6 +179,9 @@ A handle returned by {meth}`~libtmux.Server.new_session`, a newly created
 window or a split pane has `created=True`. A second handle looked up by ID
 has `created=False`, even when this process created the object. Reusing a
 window with `select_existing=True` also returns a borrowed handle.
+{meth}`~libtmux.Pane.break_pane` returns an owned window when tmux creates
+one. Breaking out a window's only pane moves the existing window. Pass
+`kill_on_exit=False` to preserve that window across versions.
 
 In 0.71, entering `with` on a borrowed {class}`~libtmux.Session`,
 {class}`~libtmux.Window` or {class}`~libtmux.Pane` warns and **still closes
@@ -254,8 +257,11 @@ $ PYTHONWARNINGS='error:Server() without socket_name:FutureWarning' python app.p
 ### Recover after an incomplete creation reply (#951)
 
 A path containing a newline or output from an `after-new-session` hook can
-now be read from the creation reply. If the reply is incomplete or the
-client exits unsuccessfully, {meth}`~libtmux.Server.new_session` can raise
+now be read from the creation reply. If tmux stops expanding a long format
+early, libtmux can read the record once more using the session ID, daemon
+PID and start time from the reply. It never issues a second `new-session`.
+If the identity cannot be confirmed or the client exits unsuccessfully,
+{meth}`~libtmux.Server.new_session` can raise
 {exc}`~libtmux.exc.LibTmuxException` after tmux has created the session.
 A handler for `ValueError` alone misses this case. A timeout can also leave
 a live session.
@@ -266,8 +272,8 @@ result. A duplicate name does not identify the object as yours. Reserve
 and creates its replacement in one command sequence, keeping the daemon
 alive even for the last session. Creation can still fail after removal.
 
-Supply a fresh marker during creation if a launcher needs to reconcile a failed
-attempt. Use a fixed server and a plain, exact session name. If creation
+Supply a fresh marker during creation if a launcher needs to reconcile a
+failed attempt. Use a fixed server and a plain, exact session name. If creation
 raises, preserve the original error. Run the same read-only check shown
 after this successful launch with the original marker.
 

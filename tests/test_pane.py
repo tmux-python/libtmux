@@ -1633,6 +1633,7 @@ def test_break_pane_basic(session: Session) -> None:
     assert len(window.panes) == 2
 
     new_window = new_pane.break_pane()
+    assert new_window.created is True
     session.refresh()
 
     assert len(session.windows) == initial_window_count + 1
@@ -1662,10 +1663,24 @@ def test_break_pane_returns_relinked_window(
     window = pane.break_pane(window_name=window_name)
 
     assert window.window_id == expected.window_id
+    assert window.created is False
     assert window.session_id == destination.session_id
     assert [member.pane_id for member in window.panes] == [pane.pane_id]
     if window_name is not None:
         assert window.window_name == window_name
+
+
+def test_break_pane_explicit_context_cleanup(session: Session) -> None:
+    """Explicit cleanup choices cover both a new window and a moved one."""
+    pane = session.active_window.split()
+    with pane.break_pane(kill_on_exit=False) as created:
+        assert created.created
+    created.refresh()
+    pane.refresh()
+    with pane.break_pane(kill_on_exit=True) as moved:
+        assert not moved.created
+        assert moved.window_id == created.window_id
+    assert all(window.window_id != created.window_id for window in session.windows)
 
 
 def test_break_pane_rejects_silent_failure(

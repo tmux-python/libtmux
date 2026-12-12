@@ -54,6 +54,7 @@ from libtmux.formats import Format, _session_lookup_format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import (
     _is_target_not_found_error,
+    fetch_obj,
     fetch_objs,
     get_output_format,
     parse_output,
@@ -86,7 +87,7 @@ _NEW_SESSION_REPLY_PREFIX = "libtmux-session|"
 
 
 def _parse_new_session_reply(
-    proc: tmux_cmd, fields: tuple[str, ...], tmux_version: str
+    proc: tmux_cmd, fields: tuple[str, ...], tmux_version: str, server: Server
 ) -> OutputRaw:
     """Parse the creation record before any output from the after hook."""
     streams = _raw_streams(proc)
@@ -113,6 +114,31 @@ def _parse_new_session_reply(
             .decode("utf-8", errors="surrogateescape")
             for field, value in zip(fields, values[:-1], strict=True)
         }
+    # tmux 3.8 can stop expanding a long format at its time limit and
+    # still report success. Only recover a row for the original daemon and ID.
+    if (
+        streams is not None
+        and raw.startswith(prefix)
+        and raw.endswith(b"|\n")
+        and 3 < len(values) <= len(fields)
+        and re.fullmatch(rb"\$[0-9]+", values[0])
+        and values[1].isdigit()
+        and values[2].isdigit()
+    ):
+        session_id, pid, start = (value.decode("ascii") for value in values[:3])
+        try:
+            row = fetch_obj(
+                server=server,
+                obj_key="session_id",
+                obj_id=session_id,
+                list_cmd="list-sessions",
+                list_extra_args=("-f", f"#{{==:#{{session_id}},{session_id}}}"),
+            )
+        except exc.TmuxObjectDoesNotExist:
+            pass
+        else:
+            if row.get("pid") == pid and row.get("start_time") == start:
+                return row
     msg = "tmux output could not be parsed: expected a complete creation reply"
     raise exc.LibTmuxException(msg, subcommand="new-session")
 
@@ -1007,6 +1033,15 @@ class Server(
         if self.socket_name:
             return str(resolve_socket_path(self.socket_name))
         return str(resolve_ambient_socket_path().absolute())
+
+    def _at_socket(self, path: str) -> Server:
+        """Keep a multi-command operation on its original socket."""
+        if self._resolved_socket_address() == path:
+            return self
+        server = copy.copy(self)
+        server.socket_name = None
+        server.socket_path = path
+        return server
 
     def _close_context(
         self,
@@ -3455,6 +3490,8 @@ class Server(
         try:
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
             fields, _ = get_output_format("list-sessions", tmux_version)
+            identity = ("session_id", "pid", "start_time")
+            fields = (*identity, *(field for field in fields if field not in identity))
             format_string = _NEW_SESSION_REPLY_PREFIX + "".join(
                 f"#{{s/!/!e/;s/[|]/!p/:{field}}}|" for field in fields
             )
@@ -3503,6 +3540,7 @@ class Server(
             if window_command:
                 tmux_args += (escape_trailing_separator(window_command),)
 
+            address = creator._resolved_socket_address()
             command = "new-session"
             if replace_existing is not None:
                 # Keep the daemon alive between removing its last session and
@@ -3533,7 +3571,8 @@ class Server(
                 )
                 raise exc.LibTmuxException(msg, subcommand="new-session")
 
-            session_data = _parse_new_session_reply(proc, fields, tmux_version)
+            creator = creator._at_socket(address)
+            session_data = _parse_new_session_reply(proc, fields, tmux_version, creator)
             if replace_existing is not None:
                 logger.info(
                     "existing session killed",
