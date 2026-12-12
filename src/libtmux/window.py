@@ -264,6 +264,12 @@ class Window(
                 FutureWarning,
                 stacklevel=2,
             )
+        if (
+            self._context_origin is None
+            and self.window_id
+            and self.kill_on_exit is not False
+        ):
+            self.refresh()
         return self
 
     def __exit__(
@@ -284,7 +290,9 @@ class Window(
             The traceback of the exception that was raised
         """
         if self.kill_on_exit is not False:
-            self.server._close_context("window", self.window_id, self._context_origin)
+            self.server._close_context(
+                "window", self.window_id, self._context_origin, exc_value
+            )
 
     def refresh(self) -> None:
         """Refresh window attributes from tmux.

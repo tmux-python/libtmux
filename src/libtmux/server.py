@@ -1000,13 +1000,24 @@ class Server(
     #
     # Command
     #
+    def _resolved_socket_address(self) -> str:
+        """Resolve the client selector before tmux escapes its format fields."""
+        if self.socket_path:
+            return str(pathlib.Path(self.socket_path).absolute())
+        if self.socket_name:
+            return str(resolve_socket_path(self.socket_name))
+        return str(resolve_ambient_socket_path().absolute())
+
     def _close_context(
         self,
         kind: t.Literal["session", "window", "pane"],
         target: str | None,
-        origin: tuple[str | None, str | None, str | None],
+        origin: tuple[str, str, str] | None,
+        body_error: BaseException | None,
     ) -> None:
         """Check the original daemon and target in the same tmux command."""
+        if origin is None:
+            return
         path, pid, start = origin
         prefix = {"session": "$", "window": "@", "pane": "%"}[kind]
         if (
@@ -1022,7 +1033,7 @@ class Server(
             return
 
         server = self
-        if self.socket_path != path:
+        if not self.socket_path or self._resolved_socket_address() != path:
             # A named socket follows TMUX_TMPDIR. An existing handle must not.
             server = copy.copy(self)
             server.socket_name = None
@@ -1030,13 +1041,18 @@ class Server(
         condition = (
             f"#{{==:#{{pid}}:#{{start_time}}:#{{{kind}_id}},{pid}:{start}:{target}}}"
         )
-        proc = server.cmd(
-            "if-shell", "-F", "-t", target, condition, f"kill-{kind} -t '{target}'"
-        )
-        stderr = "\n".join(proc.stderr)
-        if _is_daemon_not_up_error(stderr) or _is_target_not_found_error(stderr):
-            return
-        _raise_if_command_failed(proc, "if-shell")
+        try:
+            proc = server.cmd(
+                "if-shell", "-F", "-t", target, condition, f"kill-{kind} -t '{target}'"
+            )
+            stderr = "\n".join(proc.stderr)
+            if _is_daemon_not_up_error(stderr) or _is_target_not_found_error(stderr):
+                return
+            _raise_if_command_failed(proc, "if-shell")
+        except (exc.LibTmuxException, OSError) as error:
+            if body_error is None:
+                raise
+            body_error.add_note(f"tmux {kind} cleanup failed: {error}")
 
     def _socket_args(self) -> list[str]:
         """Return this server's ``-S``/``-L`` flags, measuring the socket path.
@@ -1293,7 +1309,7 @@ class Server(
         if exact:
             target_session = f"={target_session}"
 
-        proc = self.cmd("has-session", target=target_session)
+        proc = self.cmd("has-session", target=escape_trailing_separator(target_session))
 
         return bool(not proc.returncode)
 
@@ -3413,26 +3429,14 @@ class Server(
 
         # A Format's name is known only after tmux expands it; tmux validates
         # it then and refuses a duplicate itself.
+        replace_existing: str | None = None
         if isinstance(session_name, str):
             session_check_name(session_name)
-
             if creator.has_session(session_name):
-                if kill_session:
-                    proc = creator.cmd("kill-session", target=f"={session_name}")
-                    raise_if_stderr(proc, "kill-session")
-                    logger.info(
-                        "existing session killed",
-                        extra=object_extra(
-                            "kill-session",
-                            socket=creator.socket_path or creator.socket_name,
-                            session=session_name,
-                        ),
-                    )
-                else:
+                if not kill_session:
                     msg = f"Session named {session_name} exists"
-                    raise exc.TmuxSessionExists(
-                        msg,
-                    )
+                    raise exc.TmuxSessionExists(msg)
+                replace_existing = session_name
 
         logger.debug(
             "creating session",
@@ -3499,16 +3503,28 @@ class Server(
             if window_command:
                 tmux_args += (escape_trailing_separator(window_command),)
 
+            command = "new-session"
+            if replace_existing is not None:
+                # Keep the daemon alive between removing its last session and
+                # creating the replacement. tmux stops the batch if removal fails.
+                command = "kill-session"
+                tmux_args = (
+                    "-t",
+                    escape_trailing_separator(f"={replace_existing}"),
+                    ";",
+                    "new-session",
+                    *tmux_args,
+                )
             if not attach:
                 if self._timeout is not None:
                     _ensure_server_cmd_supports_timeout(self)
-                proc = creator.cmd("new-session", *tmux_args)
+                proc = creator.cmd(command, *tmux_args)
             elif _should_omit_unbounded_timeout(self):
-                proc = creator.cmd("new-session", *tmux_args)
+                proc = creator.cmd(command, *tmux_args)
             else:
-                proc = creator.cmd("new-session", *tmux_args, timeout=None)
+                proc = creator.cmd(command, *tmux_args, timeout=None)
 
-            raise_if_stderr(proc, "new-session")
+            raise_if_stderr(proc, command)
 
             if proc.returncode != 0:
                 msg = (
@@ -3518,6 +3534,15 @@ class Server(
                 raise exc.LibTmuxException(msg, subcommand="new-session")
 
             session_data = _parse_new_session_reply(proc, fields, tmux_version)
+            if replace_existing is not None:
+                logger.info(
+                    "existing session killed",
+                    extra=object_extra(
+                        "kill-session",
+                        socket=creator.socket_path or creator.socket_name,
+                        session=replace_existing,
+                    ),
+                )
 
         finally:
             if env:

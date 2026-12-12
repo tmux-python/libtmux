@@ -254,6 +254,16 @@ class Session(
                 FutureWarning,
                 stacklevel=2,
             )
+        if self._context_origin is None and self.kill_on_exit is not False:
+            if self.session_name is not None:
+                match = self.server.sessions.get(
+                    session_name=self.session_name, default=None
+                )
+                if match is not None and self.session_id in (None, match.session_id):
+                    self.session_id = match.session_id
+                    self._context_origin = match._context_origin
+            elif self.session_id and self.kill_on_exit is True:
+                self.refresh()
         return self
 
     def __exit__(
@@ -274,7 +284,9 @@ class Session(
             The traceback of the exception that was raised
         """
         if self.kill_on_exit is not False:
-            self.server._close_context("session", self.session_id, self._context_origin)
+            self.server._close_context(
+                "session", self.session_id, self._context_origin, exc_value
+            )
 
     def refresh(self) -> None:
         """Refresh session attributes from tmux.

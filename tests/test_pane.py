@@ -172,17 +172,11 @@ def test_capture_pane(session: Session) -> None:
     )
     pane = session.active_window.active_pane
     assert pane is not None
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == "$"
-    pane.send_keys(
-        r'printf "\n%s\n" "Hello World !"',
-        literal=True,
-        suppress_history=False,
-    )
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == r'$ printf "\n%s\n" "Hello World !"{}'.format(
-        "\n\nHello World !\n$",
-    )
+    retry_until(lambda: pane.capture_pane() == ["$"], 2, raises=True)
+    command = r'printf "\n%s\n" "Hello World !"'
+    pane.send_keys(command, literal=True, suppress_history=False)
+    expected = [f"$ {command}", "", "Hello World !", "$"]
+    retry_until(lambda: pane.capture_pane() == expected, 2, raises=True)
 
 
 def test_capture_pane_checked_blank_screen(session: Session) -> None:
@@ -391,11 +385,9 @@ def test_capture_pane_start(session: Session) -> None:
     )
     pane = session.active_window.active_pane
     assert pane is not None
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == "$"
+    retry_until(lambda: pane.capture_pane() == ["$"], 2, raises=True)
     pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == '$ printf "%s"\n$'
+    retry_until(lambda: pane.capture_pane() == ['$ printf "%s"', "$"], 2, raises=True)
     pane.send_keys("clear -x", literal=True, suppress_history=False)
 
     def wait_until_pane_cleared() -> bool:
@@ -436,11 +428,9 @@ def test_capture_pane_end(session: Session) -> None:
     )
     pane = session.active_window.active_pane
     assert pane is not None
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == "$"
+    retry_until(lambda: pane.capture_pane() == ["$"], 2, raises=True)
     pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == '$ printf "%s"\n$'
+    retry_until(lambda: pane.capture_pane() == ['$ printf "%s"', "$"], 2, raises=True)
     pane_contents = "\n".join(pane.capture_pane(end=0))
     assert pane_contents == '$ printf "%s"'
     pane_contents = "\n".join(pane.capture_pane(end="-"))

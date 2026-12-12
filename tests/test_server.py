@@ -2623,6 +2623,20 @@ def test_list_clients(server: Server) -> None:
     assert isinstance(result, list)
 
 
+def _remaining_client(server: Server) -> str:
+    """Wait for detached clients to disappear from the daemon's list."""
+    names: list[str] = []
+
+    def one_left() -> bool:
+        nonlocal names
+        result = server.cmd("list-clients", "-F", "#{client_name}")
+        names = result.stdout
+        return result.returncode == 0 and len(names) == 1
+
+    retry_until(one_left, seconds=2, raises=True)
+    return names[0]
+
+
 def test_detach_client_target_client_spans_sessions(
     control_mode: t.Callable[..., t.Any],
     server: Server,
@@ -2649,9 +2663,7 @@ def test_detach_client_target_client_spans_sessions(
 
         server.detach_client(target_client=elsewhere.client_name)
 
-        after = server.cmd("list-clients", "-F", "#{client_name}").stdout
-        assert elsewhere.client_name not in after
-        assert len(after) == 1
+        assert _remaining_client(server) != elsewhere.client_name
 
 
 def test_detach_client_no_target_uses_active(
@@ -2665,8 +2677,7 @@ def test_detach_client_no_target_uses_active(
 
         server.detach_client()
 
-        after = server.cmd("list-clients", "-F", "#{client_name}").stdout
-        assert len(after) == 1
+        assert _remaining_client(server) in before
 
 
 def test_detach_all_clients_keep_client_spans_sessions(
@@ -2692,8 +2703,7 @@ def test_detach_all_clients_keep_client_spans_sessions(
 
         server.detach_all_clients(keep_client=keep.client_name)
 
-        after = server.cmd("list-clients", "-F", "#{client_name}").stdout
-        assert after == [keep.client_name]
+        assert _remaining_client(server) == keep.client_name
 
 
 def test_detach_all_clients_no_keep_preserves_one(
@@ -2707,8 +2717,7 @@ def test_detach_all_clients_no_keep_preserves_one(
 
         server.detach_all_clients()
 
-        after = server.cmd("list-clients", "-F", "#{client_name}").stdout
-        assert len(after) == 1
+        assert _remaining_client(server) in before
 
 
 def test_new_session_client_flags(
@@ -3055,6 +3064,19 @@ def test_client_session_prefix_match_warns(server: Server, method: str) -> None:
         pytest.raises(exc.LibTmuxException),
     ):
         getattr(server, method)("foo")
+
+
+@pytest.mark.parametrize("name", ["worker", "worker;"])
+def test_new_session_replaces_the_last_session_on_the_same_daemon(
+    server: Server, name: str
+) -> None:
+    """A separate kill can make the last session's daemon exit during creation."""
+    original = server.new_session(name)
+    replacement = server.new_session(name, kill_session=True)
+    assert replacement.pid == original.pid
+    assert replacement.session_id != original.session_id
+    assert replacement.session_name == name
+    assert server.has_session_strict(name)
 
 
 def test_new_session_kill_session_matches_name_exactly(
@@ -3645,6 +3667,121 @@ def test_context_exit_checks_original_daemon(
 
     replacement.refresh()
     assert replacement.pid == peer.cmd("display-message", "-p", "#{pid}").stdout[0]
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("kind", ["session", "window", "pane"])
+def test_context_exit_for_direct_handle(
+    server: Server, kind: str, refresh: bool
+) -> None:
+    """A caller can construct a handle with only a server and a native ID."""
+    from libtmux import Session
+
+    seed = server.new_session("seed")
+    handle: Session | Window | Pane
+    if kind == "session":
+        session = server.new_session("temporary")
+        handle = Session(
+            server=server, session_id=session.session_id, kill_on_exit=True
+        )
+    elif kind == "window":
+        window = seed.new_window(window_name="temporary")
+        handle = Window(server=server, window_id=window.window_id, kill_on_exit=True)
+    else:
+        pane = seed.active_window.split()
+        handle = Pane(server=server, pane_id=pane.pane_id, kill_on_exit=True)
+    if refresh:
+        handle.refresh()
+    with handle:
+        pass
+    assert len(server.sessions) == len(server.windows) == len(server.panes) == 1
+    assert server.has_session_strict("seed")
+
+
+def test_context_exit_uses_unescaped_socket_name(
+    TestServer: ServerFactory, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some tmux releases escape dollar signs in the socket_path format."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    name = "work$HOME"
+    path = resolve_socket_path(name)
+    path.parent.mkdir(mode=0o700)
+    owner = TestServer(socket_path=path)
+    owner.new_session("seed")
+    selected = Server(socket_name=name, config_file=os.devnull)
+    with selected.new_session("temporary"):
+        assert owner.has_session_strict("temporary")
+    assert not owner.has_session_strict("temporary")
+    assert owner.has_session_strict("seed")
+
+
+def test_unowned_session_id_alone_does_not_authorize_cleanup(server: Server) -> None:
+    """Implicit 0.71 teardown still requires a matching session name."""
+    from libtmux import Session
+
+    job = server.new_session("job")
+    for name in (None, "missing"):
+        handle = Session(server=server, session_id=job.session_id, session_name=name)
+        with pytest.warns(FutureWarning, match="kill_on_exit"), handle:
+            pass
+        assert server.has_session_strict("job")
+    named = Session(server=server, session_name="job")
+    with pytest.warns(FutureWarning, match="kill_on_exit"), named:
+        pass
+    assert not server.has_session("job")
+
+
+def test_context_exit_uses_an_exact_name_for_a_partial_session(server: Server) -> None:
+    """Never infer the target of a partial handle from a name prefix."""
+    from libtmux import Session
+
+    server.new_session("workers")
+    with Session(server=server, session_name="work", kill_on_exit=True):
+        pass
+    assert server.has_session_strict("workers")
+    server.new_session("work")
+    with Session(server=server, session_name="work", kill_on_exit=True):
+        pass
+    assert not server.has_session_strict("work")
+    assert server.has_session_strict("workers")
+
+
+def test_context_exit_keeps_short_relative_selector(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absolute path can exceed the socket limit for a usable relative path."""
+    folder = tmp_path / ("d" * SOCKET_PATH_MAX_BYTES)
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    server = Server(socket_path="sock", config_file=os.devnull)
+    try:
+        server.new_session("seed")
+        with server.new_session("temporary"):
+            pass
+        assert not server.has_session_strict("temporary")
+    finally:
+        server.kill()
+
+
+def test_context_exit_preserves_body_error(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second failure while closing keeps the body exception primary."""
+    owned = server.new_session("temporary")
+    failure = ValueError("body failed")
+
+    def unavailable(*args: str, **kwargs: str) -> t.NoReturn:
+        msg = "connection refused"
+        raise exc.LibTmuxException(msg)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Server, "cmd", unavailable)
+        with pytest.raises(ValueError, match="body failed") as error, owned:
+            raise failure
+        assert error.value is failure
+        assert "connection refused" in failure.__notes__[0]
+        with pytest.raises(exc.LibTmuxException, match="connection refused"), owned:
+            pass
 
 
 def test_context_exit_keeps_creation_socket(

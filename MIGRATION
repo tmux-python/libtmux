@@ -209,7 +209,13 @@ False
 Assigning `handle.kill_on_exit = False` on 0.70 does not change cleanup.
 Use the keyword on 0.71 or later. Cleanup checks the original daemon and
 native ID together. If a different daemon reuses that ID, the replacement
-survives. Keep the original handle even if the object is renamed.
+survives. Keep the original handle even if the object is renamed. For a
+manually constructed session, an ID alone does not opt in to implicit
+cleanup. Use `kill_on_exit=True` for an explicit request.
+
+If both the block and cleanup fail, the block's exception propagates with
+a note about the cleanup failure. Without a block error, cleanup errors
+propagate directly.
 
 ### Find implicit defaults in tests
 
@@ -255,8 +261,12 @@ A handler for `ValueError` alone misses this case. A timeout can also leave
 a live session.
 
 Keep {exc}`~libtmux.exc.TmuxSessionExists` separate from an uncertain
-result. A duplicate name does not identify the object as yours. Supply a
-fresh marker during creation if a launcher needs to reconcile a failed
+result. A duplicate name does not identify the object as yours. Reserve
+`kill_session=True` for deliberate replacement. It removes the exact name
+and creates its replacement in one command sequence, keeping the daemon
+alive even for the last session. Creation can still fail after removal.
+
+Supply a fresh marker during creation if a launcher needs to reconcile a failed
 attempt. Use a fixed server and a plain, exact session name. If creation
 raises, preserve the original error. Run the same read-only check shown
 after this successful launch with the original marker.

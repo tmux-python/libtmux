@@ -78,7 +78,9 @@ raises {exc}`~libtmux.exc.TmuxSessionLookupError`. Timeouts preserve
 {meth}`~libtmux.Server.new_session` returns the native ID and path when the
 directory contains a newline or an `after-new-session` hook prints output.
 On a bare server, duplicate checks and the returned handle use the default
-socket selected for creation.
+socket selected for creation. With `kill_session=True`, replacement runs in
+one tmux command sequence so removing the last session keeps its daemon
+alive for creation. An exact name ending in `;` stays intact.
 
 #### Check text delivery before pressing Enter (#948)
 

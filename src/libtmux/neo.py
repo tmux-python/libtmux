@@ -863,7 +863,16 @@ class Obj:
 
     def __post_init__(self) -> None:
         """Keep the original daemon identity if a refresh sees a reused ID."""
-        self._context_origin = (self.socket_path, self.pid, self.start_time)
+        self._context_origin: tuple[str, str, str] | None = None
+        self._remember_context_origin()
+
+    def _remember_context_origin(self) -> None:
+        if self._context_origin is None and self.pid and self.start_time:
+            self._context_origin = (
+                self.server._resolved_socket_address(),
+                self.pid,
+                self.start_time,
+            )
 
     def _refresh(
         self,
@@ -912,6 +921,7 @@ class Obj:
         for k in fields:
             if k not in obj:
                 setattr(self, k, None)
+        self._remember_context_origin()
 
 
 @functools.cache
