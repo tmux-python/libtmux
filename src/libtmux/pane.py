@@ -1035,11 +1035,16 @@ class Pane(
 
         Examples
         --------
+        >>> from libtmux.test.retry import retry_until
         >>> pane = window.split(shell='sh')
+        >>> retry_until(lambda: pane.capture_pane() == ["$"], 3)
+        True
         >>> pane.capture_pane()
         ['$']
 
         >>> pane.send_keys('echo "Hello world"', enter=True)
+        >>> retry_until(lambda: pane.capture_pane()[-2:] == ["Hello world", "$"], 3)
+        True
 
         >>> pane.capture_pane()
         ['$ echo "Hello world"', 'Hello world', '$']
