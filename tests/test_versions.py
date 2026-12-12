@@ -626,6 +626,33 @@ def test_kill_does_not_retry_a_vanished_daemon(
     assert server.has_session_strict("replacement")
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_has_session_checks_a_disconnected_probe_once(
+    server: Server, monkeypatch: pytest.MonkeyPatch, persistent: bool
+) -> None:
+    """The last session can exit while the next lookup probes the daemon."""
+    run = versions._run
+    probes = 0
+
+    def disconnect(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal probes
+        if _is_probe(argv):
+            probes += 1
+            if persistent or probes == 1:
+                return subprocess.CompletedProcess(
+                    argv, 1, "", "server exited unexpectedly\n"
+                )
+        return run(argv)
+
+    monkeypatch.setattr(versions, "_run", disconnect)
+    if persistent:
+        with pytest.raises(exc.LibTmuxException, match="server exited unexpectedly"):
+            server.has_session("gone")
+    else:
+        assert not server.has_session("gone")
+    assert probes == 2
+
+
 @pytest.mark.parametrize("warm", [False, True])
 @pytest.mark.parametrize("persistent", [False, True])
 def test_startup_rechecks_a_disconnected_probe(
