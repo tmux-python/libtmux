@@ -963,16 +963,21 @@ def test_new_window_select_existing_context_exit_kills_reused_window(
     session: Session,
     by: str,
 ) -> None:
-    """Entering ``with`` on a reused window kills it on exit."""
+    """Entering ``with`` on a reused window warns and kills it during deprecation."""
     existing = session.new_window(window_name="kept", window_index="6")
+    assert existing.created is True
 
-    with session.new_window(
-        window_name="kept" if by == "name" else None,
-        window_index="6" if by == "index" else "",
-        select_existing=True,
-    ) as reused:
+    with (
+        pytest.warns(FutureWarning, match="kill_on_exit"),
+        session.new_window(
+            window_name="kept" if by == "name" else None,
+            window_index="6" if by == "index" else "",
+            select_existing=True,
+        ) as reused,
+    ):
         assert reused.window_id == existing.window_id
 
+    assert reused.created is False
     assert existing not in session.windows
 
 
@@ -1191,3 +1196,70 @@ def test_hash_in_start_directory_is_literal(
         ) and split.pane_current_path == str(directory)
 
     retry_until(started_there, 2, raises=True)
+
+
+def test_session_context_manager_warns_on_unowned_and_respects_kill_on_exit(
+    server: Server,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Unowned ``Session`` warns on ``with``; ``kill_on_exit`` overrides cleanly."""
+    created_sess = server.new_session(session_name="owned-sess")
+    assert created_sess.created is True
+    assert created_sess.session_id is not None
+
+    looked_up = server.sessions.get(session_id=created_sess.session_id)
+    assert looked_up is not None
+    assert looked_up.created is False
+
+    preserved = Session.from_session_id(
+        server=server,
+        session_id=created_sess.session_id,
+        kill_on_exit=False,
+    )
+    recwarn.clear()
+    with preserved:
+        assert preserved in server.sessions
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert created_sess in server.sessions
+
+    with pytest.warns(FutureWarning, match="kill_on_exit") as caught, looked_up:
+        assert looked_up in server.sessions
+    assert len(caught) == 1
+    assert "kill_on_exit=True" in str(caught[0].message)
+    assert "kill_on_exit=False" in str(caught[0].message)
+    assert created_sess not in server.sessions
+
+    keep_owned = server.new_session(
+        session_name="owned-kept",
+        kill_on_exit=False,
+    )
+    recwarn.clear()
+    with keep_owned:
+        assert keep_owned in server.sessions
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert keep_owned in server.sessions
+
+    assert keep_owned.session_id is not None
+    explicit_kill = Session.from_session_id(
+        server=server,
+        session_id=keep_owned.session_id,
+        kill_on_exit=True,
+    )
+    recwarn.clear()
+    with explicit_kill:
+        assert explicit_kill in server.sessions
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert keep_owned not in server.sessions
+
+
+def test_session_context_exit_targets_session_id_after_external_rename(
+    server: Server,
+) -> None:
+    """``Session.__exit__`` kills by ``session_id`` even when renamed externally."""
+    with server.new_session(session_name="orig-name") as owned:
+        assert owned.session_id is not None
+        server.cmd("rename-session", "-t", owned.session_id, "renamed-outside")
+        decoy = server.new_session(session_name="orig-name")
+
+    assert owned not in server.sessions
+    assert decoy in server.sessions

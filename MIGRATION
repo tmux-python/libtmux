@@ -102,6 +102,13 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
+### Upcoming Default Behavior Changes
+
+| Operation | 0.71.0 with `FutureWarning` | 0.72.0 | Explicit choice |
+| --- | --- | --- | --- |
+| Bare `Server()` inside a non-default pane | Follows `TMUX` for commands and lists | Targets `-L default` | `Server.from_env()` or `Server(socket_name="default")` |
+| `with` on a looked-up or reused session, window or pane | Closes on exit | Preserves on exit | `kill_on_exit=True` or `kill_on_exit=False` |
+
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
@@ -117,6 +124,199 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.71.0
+
+### Choose the socket before importing a client (#961)
+
+{class}`~libtmux.Server` without a socket selector emits a `FutureWarning`
+when `$TMUX` names a non-default socket. In 0.71, bare commands and listings
+still follow the enclosing pane. Bare session creation uses the default
+server, including its duplicate check and the handle it returns. In 0.72,
+bare commands and listings also use the default server.
+
+Two servers can both have a window named `jobs:worker`. If a program reads
+one with Python and pastes with a separate `tmux` command, a missed socket
+selector can send the text to the other window. Pick one of these policies
+for the whole operation, including lookup, buffers and cleanup.
+
+| Intended server | Python | Native command prefix |
+| --- | --- | --- |
+| Default in a stable socket directory | `Server(socket_name="default")` | `tmux -L default` |
+| Enclosing pane | `Server.from_env()` | `tmux -S` with the returned server's `socket_path` |
+| Fixed socket across changes to `TMUX_TMPDIR` | `Server(socket_path=path)` | `tmux -S` with the same absolute path |
+
+{meth}`~libtmux.Server.from_env` needs a valid `TMUX` value. A program that
+also runs outside tmux can choose its fallback explicitly. Using
+{meth}`~libtmux.Server.cmd` for native commands keeps the selection in one
+place.
+
+```python
+>>> import os
+>>> from libtmux.server import Server as TmuxServer
+>>> def select_server():
+...     if os.environ.get("TMUX"):
+...         return TmuxServer.from_env()
+...     return TmuxServer(socket_name="default")
+>>> with monkeypatch.context() as env:
+...     env.setenv("TMUX", f"{session.socket_path},1,0")
+...     selected = select_server()
+...     selected.socket_path == session.socket_path
+...     env.delenv("TMUX")
+...     select_server().socket_name
+True
+'default'
+```
+
+A client constructed at import time can raise before the application starts
+when warnings are errors. For a process dedicated to the default server,
+launching it with `TMUX` and `TMUX_PANE` unset also keeps unqualified native
+commands on the default server. Leave the parent shell's environment intact.
+
+### Decide who closes a borrowed object (#963)
+
+A handle returned by {meth}`~libtmux.Server.new_session`, a newly created
+window or a split pane has `created=True`. A second handle looked up by ID
+has `created=False`, even when this process created the object. Reusing a
+window with `select_existing=True` also returns a borrowed handle.
+
+In 0.71, entering `with` on a borrowed {class}`~libtmux.Session`,
+{class}`~libtmux.Window` or {class}`~libtmux.Pane` warns and **still closes
+the object on exit**. In 0.72, the default preserves borrowed objects.
+Freshly created objects close on exit in both versions. A server retains
+its separate `kill_on_exit=False` default.
+
+To keep a shared object alive across versions, use the lookup result directly
+or wrap it in {func}`contextlib.nullcontext`. For cleanup, keep the original
+creation handle. From 0.71, pass `kill_on_exit=False` to preserve a lookup or
+`kill_on_exit=True` to request teardown explicitly.
+
+```python
+>>> from libtmux import Session
+>>> with server.new_session("temporary") as owned:
+...     borrowed = Session.from_session_id(
+...         server, owned.session_id, kill_on_exit=False
+...     )
+...     with borrowed:
+...         print(owned.created, borrowed.created)
+...     server.has_session_strict("temporary")
+True False
+True
+>>> server.has_session_strict("temporary")
+False
+```
+
+Assigning `handle.kill_on_exit = False` on 0.70 does not change cleanup.
+Use the keyword on 0.71 or later. Cleanup checks the original daemon and
+native ID together. If a different daemon reuses that ID, the replacement
+survives. Keep the original handle even if the object is renamed.
+
+### Find implicit defaults in tests
+
+Use message filters to locate calls that rely on either default. The warning
+points to the caller, so a module filter for `libtmux` can miss it.
+
+```python
+>>> import warnings
+>>> from libtmux.server import Server as TmuxServer
+>>> with warnings.catch_warnings():
+...     warnings.filterwarnings(
+...         "error", r"Server\(\) without socket_name", FutureWarning
+...     )
+...     warnings.filterwarnings(
+...         "error", r"Entering 'with' on an unowned", FutureWarning
+...     )
+...     explicit = TmuxServer(socket_name="default")
+```
+
+The equivalent pytest settings belong in `pyproject.toml`.
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = [
+    'error:Server\(\) without socket_name:FutureWarning',
+    "error:Entering 'with' on an unowned:FutureWarning",
+]
+```
+
+For a single run, `PYTHONWARNINGS` matches a literal message prefix.
+
+```console
+$ PYTHONWARNINGS='error:Server() without socket_name:FutureWarning' python app.py
+```
+
+### Recover after an incomplete creation reply (#951)
+
+A path containing a newline or output from an `after-new-session` hook can
+now be read from the creation reply. If the reply is incomplete or the
+client exits unsuccessfully, {meth}`~libtmux.Server.new_session` can raise
+{exc}`~libtmux.exc.LibTmuxException` after tmux has created the session.
+A handler for `ValueError` alone misses this case. A timeout can also leave
+a live session.
+
+Keep {exc}`~libtmux.exc.TmuxSessionExists` separate from an uncertain
+result. A duplicate name does not identify the object as yours. Supply a
+fresh marker during creation if a launcher needs to reconcile a failed
+attempt. Use a fixed server and a plain, exact session name. If creation
+raises, preserve the original error. Run the same read-only check shown
+after this successful launch with the original marker.
+
+```python
+>>> import uuid
+>>> attempt = uuid.uuid4().hex
+>>> name = "worker"
+>>> job = server.new_session(name, environment={"JOB_ATTEMPT": attempt})
+>>> reply = server.cmd("show-environment", "-t", f"={name}", "JOB_ATTEMPT")
+>>> matches = (
+...     reply.returncode == 0
+...     and not reply.stderr
+...     and reply.stdout == [f"JOB_ATTEMPT={attempt}"]
+... )
+>>> matches
+True
+```
+
+A match identifies the attempt at the time of the read. Check that setup
+finished before resuming. A missing marker, failed probe or different
+daemon leaves ownership uncertain. Avoid automatic retries and deletion by
+name. In particular, `kill_session=True` can remove an existing session
+before a replacement fails.
+
+### Distinguish an empty result from a failed read (#949, #952, #955)
+
+{attr}`~libtmux.Server.attached_sessions` includes each session with one or
+more clients once. Use {attr}`~libtmux.Server.sessions` for all sessions.
+
+Before removing saved state, call
+{meth}`~libtmux.Server.has_session_strict` with the literal session name. A
+negative result means the responding daemon confirmed absence. Leave the
+record intact on a lookup or transport error. A shorter prefix and a
+native ID are both treated as names.
+
+```python
+>>> _ = server.new_session("worker-long")
+>>> server.has_session_strict("worker-long")
+True
+>>> server.has_session_strict("worker-l")
+False
+```
+
+Pass `check=True` to {meth}`~libtmux.Pane.capture_pane` when a blank screen
+and a failed read require different actions. A blank screen returns `[]`.
+A missing target or transport failure raises. Successful capture into a
+named buffer returns `None`.
+
+### Update pane logging and command doubles (#948, #950)
+
+`repr(pane)` and `str(pane)` show the stored ID, such as `Pane(%2)`. Read
+{attr}`~libtmux.Pane.window` and {attr}`~libtmux.Pane.session` explicitly
+while the pane exists if a log needs their names.
+
+{meth}`~libtmux.Pane.send_keys` raises on a failed text send before pressing
+Enter, even with empty standard error. Inspect the pane before resending.
+Command doubles for input and creation need an integer `returncode`, with
+`0` for success. Strict reads need the original output bytes to distinguish
+a valid reply from text that lost its delimiters.
 
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 

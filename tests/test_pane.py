@@ -6,6 +6,7 @@ import logging
 import pathlib
 import shutil
 import subprocess
+import types
 import typing as t
 
 import pytest
@@ -13,13 +14,13 @@ import pytest
 from libtmux import exc
 from libtmux.common import has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
+from libtmux.pane import Pane
 from libtmux.test.retry import retry_until
 from tests.terminal import attached_terminal
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
     from libtmux.common import CmdArg, tmux_cmd
-    from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
 
@@ -37,6 +38,29 @@ def test_send_keys(session: Session) -> None:
 
     pane.send_keys("c-a", literal=False)
     assert "c-a" not in pane_contents, "should not print to pane"
+
+
+def test_send_keys_raises_before_enter_on_quiet_failure(tmp_path: pathlib.Path) -> None:
+    """Report the literal send's exit status before sending Enter."""
+    from libtmux import Pane
+    from libtmux.server import Server
+
+    binary = tmp_path / "tmux"
+    binary.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *"send-keys "*" Enter") : > "$0.entered";;\n'
+        "  *) exit 7;;\n"
+        "esac\n"
+    )
+    binary.chmod(0o700)
+    server = Server(socket_path=tmp_path / "socket", tmux_bin=binary)
+    pane = Pane(server=server, pane_id="%0")
+
+    with pytest.raises(exc.LibTmuxException, match="send-keys: exited with status 7"):
+        pane.send_keys("echo readiness", literal=True)
+
+    assert not binary.with_suffix(".entered").exists()
 
 
 @pytest.mark.parametrize(
@@ -159,6 +183,200 @@ def test_capture_pane(session: Session) -> None:
     assert pane_contents == r'$ printf "\n%s\n" "Hello World !"{}'.format(
         "\n\nHello World !\n$",
     )
+
+
+def test_capture_pane_checked_blank_screen(session: Session) -> None:
+    """A pane running cat without input has no lines to return."""
+    window = session.new_window(window_shell="exec cat")
+    pane = window.active_pane
+    assert pane is not None
+
+    assert pane.capture_pane(check=True) == []
+    assert pane.capture_pane(check=True, pending=True) == []
+    assert pane.capture_pane(check=True, to_buffer="checked") is None
+    assert session.server.cmd("show-buffer", "-b", "checked").returncode == 0
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_capture_pane_preserves_named_buffer_behavior(
+    session: Session, check: bool
+) -> None:
+    """Buffer capture writes the same screen and keeps the None return value."""
+    from libtmux.common import _raw_streams
+
+    pane = session.active_window.split(shell="exec cat")
+    direct = _raw_streams(pane.cmd("capture-pane", "-p"))
+    assert direct is not None
+    contents, _ = direct
+    assert contents
+    assert pane.capture_pane(to_buffer="reviewed", check=check) is None
+
+    result = session.server.cmd("save-buffer", "-b", "reviewed", "-")
+    assert result.returncode == 0
+    saved = _raw_streams(result)
+    assert saved == (contents, b"")
+    assert session.server.cmd("delete-buffer", "-b", "reviewed").returncode == 0
+
+
+def test_capture_pane_checked_calls_the_normal_scoped_override(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Checked capture dispatches through the original socket and pane target."""
+    pane = session.active_window.split(shell="exec cat")
+    real_cmd = session.server.cmd
+    seen: list[tuple[str, str | int | None]] = []
+
+    def record(
+        command: str, *args: StrPath | int, target: str | int | None = None
+    ) -> tmux_cmd:
+        seen.append((command, target))
+        return real_cmd(command, *args, target=target)
+
+    monkeypatch.setattr(session.server, "cmd", record)
+    assert pane.capture_pane(check=True) == []
+    assert seen == [("capture-pane", pane.pane_id)]
+
+
+def test_capture_pane_checked_rejects_text_only_override(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decoded lines alone cannot establish a successful capture."""
+    pane = session.active_window.split(shell="exec cat")
+    real_cmd = pane.cmd
+
+    def text_only(command: str, *args: StrPath | int) -> tmux_cmd:
+        result = real_cmd(command, *args)
+        return t.cast(
+            "tmux_cmd",
+            types.SimpleNamespace(
+                stdout=result.stdout, stderr=result.stderr, returncode=result.returncode
+            ),
+        )
+
+    monkeypatch.setattr(pane, "cmd", text_only)
+    assert pane.capture_pane() == []
+    with pytest.raises(exc.LibTmuxException, match="raw capture output"):
+        pane.capture_pane(check=True)
+
+
+def test_capture_pane_checked_respects_quiet_alternate_screen(session: Session) -> None:
+    """Only tmux's quiet alternate-screen case succeeds with an empty capture."""
+    pane = session.active_window.split(shell="exec cat")
+
+    assert pane.capture_pane(alternate_screen=True) == []
+    with pytest.raises(exc.LibTmuxException, match="no alternate screen"):
+        pane.capture_pane(alternate_screen=True, check=True)
+    assert pane.capture_pane(alternate_screen=True, quiet=True, check=True) == []
+
+    pane.kill()
+    with pytest.raises(exc.TmuxObjectDoesNotExist, match="can't find pane"):
+        pane.capture_pane(alternate_screen=True, quiet=True, check=True)
+
+
+def test_capture_pane_checked_distinguishes_sessionless_and_stopped_server(
+    server: Server,
+) -> None:
+    """A running server without a target and an unreachable server differ."""
+    session = server.new_session(session_name="checked")
+    pane = session.active_pane
+    assert pane is not None
+    assert server.cmd("set-option", "-s", "exit-empty", "off").returncode == 0
+    session.kill()
+    assert server.is_alive()
+    assert not server.sessions
+
+    assert pane.capture_pane() == []
+    with pytest.raises(exc.TmuxObjectDoesNotExist, match="no current target"):
+        pane.capture_pane(check=True)
+
+    server.kill()
+
+    assert pane.capture_pane() == []
+    with pytest.raises(exc.TmuxTransportError, match="capture-pane:"):
+        pane.capture_pane(check=True)
+
+
+@pytest.mark.parametrize(
+    ("status", "diagnostic", "message"),
+    [
+        (7, "", "tmux exited with status 7"),
+        (0, "", "tmux wrote a blank diagnostic to stderr"),
+        (0, "capture warning", "capture warning"),
+        (1, "no current target", "no current target"),
+    ],
+)
+def test_capture_pane_checked_rejects_partial_output(
+    tmp_path: pathlib.Path,
+    status: int,
+    diagnostic: str,
+    message: str,
+) -> None:
+    """A test client exposes failure channels tmux rarely emits together."""
+    from libtmux.pane import Pane
+    from libtmux.server import Server
+
+    tmux = tmp_path / "tmux"
+    tmux.write_text(
+        "#!/bin/sh\n"
+        "printf '%s\\n' partial-output\n"
+        f"printf '%s\\n' '{diagnostic}' >&2\n"
+        f"exit {status}\n",
+        encoding="utf-8",
+    )
+    tmux.chmod(0o700)
+    server = Server(socket_path=tmp_path / "unused.sock", tmux_bin=tmux)
+    pane = Pane(server=server, pane_id="%0")
+
+    assert pane.capture_pane() == ["partial-output"]
+    with pytest.raises(exc.LibTmuxException, match=f"capture-pane: {message}") as error:
+        pane.capture_pane(check=True)
+    assert type(error.value) is exc.LibTmuxException
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr"),
+    [
+        ("\\n", "can't find pane: %0\\n"),
+        ("", "can't find pane: %0\\n\\n"),
+        ("", "can't find pane: %1\\n"),
+    ],
+)
+def test_checked_capture_requires_a_clean_absence_reply(
+    tmp_path: pathlib.Path, stdout: str, stderr: str
+) -> None:
+    """Partial output or a different target cannot confirm this pane is gone."""
+    from libtmux.pane import Pane
+    from libtmux.server import Server
+
+    tmux = tmp_path / "tmux"
+    tmux.write_text(
+        f"""#!/bin/sh
+printf '%b' "{stdout}"
+printf '%b' "{stderr}" >&2
+exit 1
+""",
+        encoding="utf-8",
+    )
+    tmux.chmod(0o700)
+    pane = Pane(
+        server=Server(socket_path=tmp_path / "socket", tmux_bin=tmux), pane_id="%0"
+    )
+    with pytest.raises(exc.LibTmuxException) as error:
+        pane.capture_pane(check=True)
+    assert type(error.value) is exc.LibTmuxException
+
+
+@pytest.mark.parametrize("pane_id", [None, "", "0", "%0:.0"])
+def test_capture_pane_checked_requires_a_pane_id(
+    session: Session,
+    pane_id: str | None,
+) -> None:
+    """A missing or composite target cannot read the current pane by accident."""
+    from libtmux.pane import Pane
+
+    pane = Pane(server=session.server, pane_id=pane_id)
+    with pytest.raises(ValueError, match="pane_id"):
+        pane.capture_pane(check=True)
 
 
 def test_capture_pane_start(session: Session) -> None:
@@ -1734,6 +1952,31 @@ def test_pane_refresh_raises_when_pane_id_is_none(session: Session) -> None:
         pane.refresh()
 
 
+def test_pane_repr_uses_cached_identity(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject subprocess launches to verify repr and str can run during teardown."""
+    window = session.new_window()
+    pane = window.active_pane
+    assert pane is not None
+    expected = f"Pane({pane.pane_id})"
+
+    def unexpected_process(*args: object, **kwargs: object) -> t.NoReturn:
+        pytest.fail("formatting a pane started a subprocess")
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", unexpected_process)
+        assert repr(pane) == expected
+
+    window.kill()
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", unexpected_process)
+        assert str(pane) == expected
+        assert repr(pane) == expected
+
+
 class CaptureFlagWarnCase(t.NamedTuple):
     """Test case for capture_pane() 3.7 flag warn-and-ignore paths."""
 
@@ -2083,8 +2326,13 @@ def test_capture_pane_on_a_closed_pane_raises(session: Session) -> None:
     pane = session.active_window.split()
     pane.kill()
 
-    with pytest.raises(exc.TmuxObjectDoesNotExist, match="can't find pane"):
-        pane.capture_pane()
+    for check in (False, True):
+        with pytest.raises(exc.TmuxObjectDoesNotExist, match="can't find pane"):
+            pane.capture_pane(check=check)
+    sibling = session.active_pane
+    assert sibling is not None
+    assert sibling.pane_id != pane.pane_id
+    assert isinstance(sibling.capture_pane(check=True), list)
 
 
 def test_send_keys_to_a_closed_pane_raises(session: Session) -> None:
@@ -2121,3 +2369,59 @@ def test_command_error_other_than_a_missing_target_stays_generic(
         pane.send_keys("", copy_mode_cmd="no-such-copy-command", enter=False)
 
     assert type(excinfo.value) is exc.LibTmuxException
+
+
+def test_pane_context_manager_warns_on_unowned_and_respects_kill_on_exit(
+    session: Session,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Unowned ``Pane`` warns on ``with``; ``kill_on_exit`` overrides cleanly."""
+    win = session.new_window(window_name="pane-ctx")
+    created_pane = win.split()
+    assert created_pane.created is True
+    assert created_pane.pane_id is not None
+
+    preserved = Pane.from_pane_id(
+        server=session.server,
+        pane_id=created_pane.pane_id,
+        kill_on_exit=False,
+    )
+    assert preserved.created is False
+    recwarn.clear()
+    with preserved:
+        assert preserved in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert created_pane in win.panes
+
+    looked_up = win.panes.get(pane_id=created_pane.pane_id)
+    assert looked_up is not None
+    assert looked_up.created is False
+    with pytest.warns(FutureWarning, match="kill_on_exit"), looked_up:
+        assert looked_up in win.panes
+    assert created_pane not in win.panes
+
+    keep_owned = win.split(kill_on_exit=False)
+    recwarn.clear()
+    with keep_owned:
+        assert keep_owned in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert keep_owned in win.panes
+
+    assert keep_owned.pane_id is not None
+    explicit_kill = Pane.from_pane_id(
+        server=session.server,
+        pane_id=keep_owned.pane_id,
+        kill_on_exit=True,
+    )
+    recwarn.clear()
+    with explicit_kill:
+        assert explicit_kill in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert keep_owned not in win.panes
+
+    # Exiting a nested Pane context after its enclosing window closed succeeds.
+    disposable_win = session.new_window(window_name="ancestor-closed")
+    with disposable_win.split() as child_pane:
+        assert child_pane.created is True
+        disposable_win.kill()
+    assert disposable_win not in session.windows

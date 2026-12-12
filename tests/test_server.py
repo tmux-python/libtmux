@@ -8,9 +8,11 @@ import functools
 import logging
 import os
 import pathlib
+import shlex
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -27,10 +29,13 @@ from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
-from libtmux.common import tmux_cmd
+from libtmux.common import escape_trailing_separator, tmux_cmd
+from libtmux.formats import Format
 from libtmux.pane import Pane
 from libtmux.server import Server
+from libtmux.test.retry import retry_until
 from libtmux.window import Window
+from tests.terminal import attached_terminal
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
@@ -47,6 +52,366 @@ def test_has_session(server: Server, session: Session) -> None:
     assert session_name is not None
     assert server.has_session(session_name)
     assert not server.has_session("asdf2314324321")
+
+
+def test_has_session_strict_exact_name(server: Server) -> None:
+    """A prefix match alone does not establish that the requested name exists."""
+    server.new_session("worker-live", window_command="/bin/cat")
+
+    assert server.has_session("worker", exact=False)
+    assert server.has_session_strict("worker") is False
+    assert server.has_session_strict("worker-live") is True
+
+
+@pytest.mark.parametrize("name", ["invalid\0name", "\ud800"])
+def test_has_session_strict_rejects_unusable_names(server: Server, name: str) -> None:
+    """A name that cannot reach tmux raises a session-name error."""
+    with pytest.raises(exc.BadSessionName):
+        server.has_session_strict(name)
+
+
+def test_has_session_strict_sqlite_registry_retains_uncertain_and_deletes_misses(
+    server: Server,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Uncertain lookups retain all 60 SQLite rows; confirmed misses remove 30."""
+    live_names = [f"job-live-{index:02d}" for index in range(30)]
+    gone_names = [f"job-gone-{index:02d}" for index in range(30)]
+    for name in live_names:
+        server.new_session(name, window_command="/bin/cat")
+
+    db_path = tmp_path / "sessions.sqlite3"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE sessions (name TEXT PRIMARY KEY)")
+        conn.executemany(
+            "INSERT INTO sessions (name) VALUES (?)",
+            [(name,) for name in [*live_names, *gone_names]],
+        )
+
+    malformed = tmp_path / "malformed-tmux"
+    malformed.write_text("#!/bin/sh\nprintf 'unexpected\\n'\n", encoding="utf-8")
+    malformed.chmod(0o700)
+
+    def sweep(target: Server) -> None:
+        with sqlite3.connect(db_path) as conn:
+            names = [
+                row[0]
+                for row in conn.execute("SELECT name FROM sessions ORDER BY name")
+            ]
+            for name in names:
+                try:
+                    exists = target.has_session_strict(name)
+                except (exc.LibTmuxException, OSError):
+                    continue
+                if not exists:
+                    conn.execute("DELETE FROM sessions WHERE name = ?", (name,))
+
+    sweep(Server(socket_path=tmp_path / "missing.sock"))
+    sweep(Server(socket_path=tmp_path / "malformed.sock", tmux_bin=str(malformed)))
+    with sqlite3.connect(db_path) as conn:
+        retained = [
+            row[0] for row in conn.execute("SELECT name FROM sessions ORDER BY name")
+        ]
+    assert len(retained) == 60
+
+    sweep(server)
+    with sqlite3.connect(db_path) as conn:
+        surviving = [
+            row[0] for row in conn.execute("SELECT name FROM sessions ORDER BY name")
+        ]
+    assert surviving == live_names
+
+
+def test_has_session_strict_uses_original_cmd_signature(
+    server: Server, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An existing command override still owns lookup dispatch."""
+    real_cmd = server.cmd
+    calls: list[tuple[type[str], str]] = []
+
+    def record(command: str, *args: StrPath | int) -> tmux_cmd:
+        calls.append((type(command), command))
+        return real_cmd(command, *args)
+
+    assert session.session_name is not None
+    monkeypatch.setattr(server, "cmd", record)
+    assert server.has_session_strict(session.session_name) is True
+    assert calls == [(str, "display-message")]
+
+
+def test_has_session_strict_rejects_text_only_override(
+    server: Server, session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An override's normalized output cannot establish session absence."""
+    real_cmd = server.cmd
+
+    def text_only(command: str, *args: StrPath | int) -> tmux_cmd:
+        result = real_cmd(command, *args)
+        return t.cast(
+            "tmux_cmd",
+            types.SimpleNamespace(
+                cmd=result.cmd,
+                returncode=result.returncode,
+                stdout=result.stdout,
+                stderr=result.stderr,
+            ),
+        )
+
+    monkeypatch.setattr(server, "cmd", text_only)
+    with pytest.raises(
+        exc.TmuxSessionLookupError, match="raw session lookup output"
+    ) as err:
+        server.has_session_strict("missing")
+    assert err.value.returncode == 0
+    assert err.value.stdout == ("0",)
+
+
+def test_has_session_strict_treats_ids_as_names(
+    server: Server, session: Session
+) -> None:
+    """A live ID matches only when a session also has that literal name."""
+    session_id = session.session_id
+    assert session_id is not None
+    assert server.has_session(session_id)
+    assert server.has_session_strict(session_id) is False
+
+    created = server.cmd("new-session", "-d", "-s", session_id, "/bin/cat")
+    assert created.returncode == 0, created.stderr
+    assert server.has_session_strict(session_id) is True
+
+
+def test_has_session_strict_treats_format_text_as_literal(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Match stored names with format metacharacters even in the C locale."""
+    server = session.server
+    name = "café##[red],%Y}#{session_name};"
+    # An option supplies the name as data to new-session's format expansion.
+    option = server.cmd(
+        "set-option",
+        "-g",
+        "@literal-name",
+        escape_trailing_separator(name),
+    )
+    assert option.returncode == 0, option.stderr
+    created = server.cmd(
+        "-u",
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{session_name}",
+        "-s",
+        "#{@literal-name}",
+        "/bin/cat",
+    )
+    assert created.stdout == [name], created.stderr
+
+    monkeypatch.setenv("LC_ALL", "C")
+    assert server.has_session_strict(name) is True
+    assert server.has_session_strict(name[:-1]) is False
+
+
+def test_has_session_strict_accepts_long_name_with_percent_signs(
+    server: Server,
+) -> None:
+    """Look up a valid name whose naive quoting exceeds tmux's command limit."""
+    name = "%" * 3072
+    session = server.new_session(session_name=Format(name), window_command="/bin/cat")
+    assert session.session_name == name
+
+    assert server.has_session_strict(name) is True
+    assert server.has_session_strict(name[:-1]) is False
+
+
+def test_has_session_strict_treats_delimiters_as_literal(session: Session) -> None:
+    """Look up stored names even when they contain target separators."""
+    server = session.server
+    name = "worker:0.1"
+    created = server.cmd(
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{session_name}",
+        "-s",
+        name,
+        "/bin/cat",
+    )
+    if created.returncode != 0:
+        assert created.stderr[0].startswith("invalid session name:")
+        assert server.has_session_strict(name) is False
+        return
+    (stored_name,) = created.stdout
+
+    assert server.has_session_strict(stored_name) is True
+    missing_name = name if name != stored_name else "worker:0.2"
+    assert server.has_session_strict(missing_name) is False
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="requires ASCII filesystem encoding"
+)
+def test_has_session_strict_accepts_unicode_from_ascii_python(server: Server) -> None:
+    """Encode a Unicode session name for tmux independently of Python's locale."""
+    name = "café-界"
+    created = server.cmd("-u", "new-session", "-d", "-s", name, "/bin/cat")
+    assert created.returncode == 0, created.stderr
+    assert server.socket_name is not None
+
+    script = (
+        "import os\n"
+        "import sys\n"
+        "from libtmux import Server\n"
+        "assert sys.getfilesystemencoding() == 'ascii'\n"
+        "server = Server(socket_name=sys.argv[1])\n"
+        f"assert server.has_session_strict({name!a})\n"
+        f"assert server.has_session_strict(os.fsdecode({name!a}.encode()))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-c", script, server.socket_name],
+        env={**os.environ, "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
+        capture_output=True,
+        check=False,
+        timeout=1,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8")
+
+
+def test_has_session_strict_reachable_empty_server(server: Server) -> None:
+    """An answering server with zero sessions can confirm absence."""
+    worker = server.new_session("worker", window_command="/bin/cat")
+    assert server.cmd("set-option", "-s", "exit-empty", "off").returncode == 0
+    worker.kill()
+
+    assert server.has_session_strict("worker") is False
+    assert server.has_session_strict("") is False
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can connect to a mode-000 socket")
+def test_has_session_strict_permission_denied(
+    server: Server,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A denied native lookup raises and the existing session survives."""
+    assert server.socket_name is not None
+    assert session.session_name is not None
+    socket_path = resolve_socket_path(server.socket_name)
+    mode = stat.S_IMODE(socket_path.stat().st_mode)
+    monkeypatch.setenv("LC_ALL", "C")
+
+    socket_path.chmod(0)
+    try:
+        with pytest.raises(
+            exc.TmuxSessionLookupError, match="Permission denied"
+        ) as err:
+            server.has_session_strict(session.session_name)
+        assert err.value.returncode == 1
+        assert any("Permission denied" in line for line in err.value.stderr)
+        assert f"-L{server.socket_name}" in err.value.argv
+    finally:
+        socket_path.chmod(mode)
+
+    assert (
+        session.session_id
+        in server.cmd(
+            "list-sessions",
+            "-F",
+            "#{session_id}",
+        ).stdout
+    )
+    assert server.has_session_strict(session.session_name) is True
+
+
+def test_has_session_strict_live_unlinked_socket(
+    server: Server, session: Session
+) -> None:
+    """Losing the socket pathname leaves the lookup uncertain."""
+    assert server.socket_name is not None
+    assert session.session_name is not None
+    socket_path = resolve_socket_path(server.socket_name)
+    alternate = socket_path.with_name(f"{socket_path.name}.alternate")
+    socket_path.rename(alternate)
+    try:
+        assert server.has_session(session.session_name) is False
+        with pytest.raises(exc.TmuxSessionLookupError) as err:
+            server.has_session_strict(session.session_name)
+        assert err.value.returncode == 1
+        assert err.value.stderr
+        assert Server(socket_path=alternate).has_session_strict(session.session_name)
+    finally:
+        alternate.rename(socket_path)
+
+
+@pytest.mark.parametrize(
+    ("body", "exit_code", "stdout", "stderr"),
+    [
+        ("exit 0", 0, (), ()),
+        ("printf 'yes\\n'", 0, ("yes",), ()),
+        ("printf '1\\n0\\n'", 0, ("1", "0"), ()),
+        (
+            "printf '0\\n'; printf 'unexpected diagnostic\\n' >&2",
+            0,
+            ("0",),
+            ("unexpected diagnostic",),
+        ),
+        ("printf '0\\n'; exit 1", 1, ("0",), ()),
+        ("printf '0'", 0, ("0",), ()),
+        ("printf '0\\n\\n'", 0, ("0",), ()),
+        ("printf '0\\r'", 0, ("0",), ()),
+        ("printf '0\\r\\n'", 0, ("0",), ()),
+        ("printf '0\\n'; printf '\\n' >&2", 0, ("0",), ()),
+    ],
+    ids=[
+        "empty",
+        "unexpected",
+        "multiple-results",
+        "stderr",
+        "nonzero",
+        "missing-line-ending",
+        "extra-line-ending",
+        "carriage-return",
+        "crlf",
+        "blank-stderr",
+    ],
+)
+def test_has_session_strict_rejects_invalid_reply(
+    tmp_path: pathlib.Path,
+    body: str,
+    exit_code: int,
+    stdout: tuple[str, ...],
+    stderr: tuple[str, ...],
+) -> None:
+    """A process fixture emits replies a successful lookup cannot produce."""
+    executable = tmp_path / "tmux"
+    executable.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    executable.chmod(0o700)
+    server = Server(socket_path=tmp_path / "sock", tmux_bin=str(executable))
+
+    legacy_result = server.cmd("list-sessions")
+    assert legacy_result.stdout == list(stdout)
+    assert legacy_result.stderr == list(stderr)
+
+    with pytest.raises(exc.TmuxSessionLookupError) as err:
+        server.has_session_strict("worker")
+    assert err.value.returncode == exit_code
+    assert err.value.stdout == stdout
+    assert err.value.stderr == stderr
+
+
+def test_has_session_strict_timeout(tmp_path: pathlib.Path) -> None:
+    """A listening socket that withholds a tmux reply hits the configured deadline."""
+    socket_path = tmp_path / "sock"
+    with socket.socket(socket.AF_UNIX) as silent:
+        silent.bind(str(socket_path))
+        silent.listen()
+        server = Server(socket_path=socket_path, timeout=0.05)
+        with pytest.raises(exc.TmuxCommandTimeout) as err:
+            server.has_session_strict("worker")
+
+    assert err.value.timeout == 0.05
 
 
 def test_socket_name(server: Server) -> None:
@@ -374,7 +739,8 @@ def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
         m.setenv("TMUX_TMPDIR", str(deep))
         m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
 
-        myserver = Server()
+        with pytest.warns(FutureWarning, match="without socket_name"):
+            myserver = Server()
 
         assert myserver._socket_args() == []
         assert myserver.is_alive()
@@ -493,13 +859,174 @@ def test_new_session(server: Server) -> None:
     assert server.has_session("test_new_session")
 
 
-def test_new_session_returns_populated_session(server: Server) -> None:
-    """Server.new_session returns Session populated from -P output."""
-    session = server.new_session(session_name="test_populated")
-    assert session.session_id is not None
-    assert session.session_name == "test_populated"
-    assert session.window_id is not None
-    assert session.pane_id is not None
+def _native_session_path(worker: Session, workdir: pathlib.Path) -> str:
+    """Read the native field with its original line endings."""
+    assert worker.session_id is not None
+    server = worker.server
+    assert server.socket_name is not None
+    output = subprocess.check_output(
+        [
+            server.tmux_bin or "tmux",
+            "-u",
+            "-L",
+            server.socket_name,
+            "display-message",
+            "-p",
+            "-t",
+            worker.session_id,
+            "#{session_path}",
+        ],
+        timeout=1,
+    )
+    requested = os.fsencode(workdir) + b"\n"
+    # tmux 3.4, 3.5 and 3.5a print CR as backslash and r.
+    assert output in (requested, requested.replace(b"\r", rb"\r"))
+    return os.fsdecode(output.removesuffix(b"\n"))
+
+
+@pytest.mark.parametrize(
+    "directory",
+    ["week", "week\nnotes", "week\rnotes", "week\r\nnotes", "week␞|!p!enotes"],
+    ids=["plain", "lf", "cr", "crlf", "literal-separator"],
+)
+def test_new_session_returns_populated_session(
+    directory: str,
+    server: Server,
+    session: Session,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Check the native path and exact pane cwd when a creation hook prints."""
+    from libtmux.formats import FORMAT_SEPARATOR
+
+    workdir = tmp_path.resolve() / directory
+    workdir.mkdir()
+    if "\r" in directory:
+        workdir.with_name(directory.replace("\r", r"\r")).mkdir()
+    cwd_file = tmp_path / "pane-cwd"
+    signal_cwd = shlex.join([server.tmux_bin or "tmux", "wait-for", "-S", "cwd-ready"])
+    window_command = (
+        f"pwd -P > {shlex.quote(str(cwd_file))} && {signal_cwd}; exec /bin/cat"
+    )
+    hook = server.cmd(
+        "set-hook", "-g", "after-new-session", "display-message -p hook-output|extra"
+    )
+    assert hook.returncode == 0, hook.stderr
+    with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+        worker = server.new_session(
+            "worker", start_directory=workdir, window_command=window_command
+        )
+
+    commands = [
+        subcommand
+        for record in caplog.records
+        if record.name == "libtmux.common"
+        and record.msg == "tmux command dispatched"
+        and (subcommand := getattr(record, "tmux_subcommand", None)) is not None
+    ]
+    assert commands == ["has-session", "new-session"]
+    assert any(
+        "hook-output|extra" in getattr(record, "tmux_stdout", ())
+        for record in caplog.records
+    )
+    server.wait_for("cwd-ready", timeout=1)
+    assert cwd_file.read_bytes() == os.fsencode(workdir) + b"\n"
+    native_path = _native_session_path(worker, workdir)
+    assert worker.session_path == native_path
+    assert worker.session_name == "worker"
+    assert worker.window_id is not None
+    assert worker.pane_id is not None
+    native = server.cmd("list-sessions", "-F", "#{session_id} #{session_name}")
+    assert native.stdout.count(f"{worker.session_id} worker") == 1
+    assert f"{session.session_id} {session.session_name}" in native.stdout
+    if FORMAT_SEPARATOR not in native_path:
+        listed = server.sessions.get(session_id=worker.session_id)
+        assert listed is not None
+        assert listed.session_path == native_path.replace("\r\n", "\n").replace(
+            "\r", "\n"
+        )
+
+
+def test_new_session_rejects_a_creation_reply_with_nonzero_status(
+    server: Server,
+    session: Session,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client forwards a real creation reply and then reports failure."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    native = shlex.quote(binary)
+    client = tmp_path / "tmux"
+    client.write_text(
+        "#!/bin/sh\n"
+        'for argument in "$@"; do\n'
+        '  if [ "$argument" = new-session ]; then\n'
+        f'    {native} "$@" || exit "$?"\n'
+        "    exit 41\n"
+        "  fi\n"
+        "done\n"
+        f'exec {native} "$@"\n',
+    )
+    client.chmod(0o700)
+    monkeypatch.setattr(server, "tmux_bin", str(client))
+    with (
+        caplog.at_level(logging.DEBUG, logger="libtmux.common"),
+        pytest.raises(exc.LibTmuxException, match=r"status 41.*may have created"),
+    ):
+        server.new_session("status-check", window_command="exec cat")
+
+    assert [
+        subcommand
+        for record in caplog.records
+        if record.name == "libtmux.common"
+        and record.msg == "tmux command dispatched"
+        and (subcommand := getattr(record, "tmux_subcommand", None)) is not None
+    ] == ["has-session", "new-session"]
+    (receipt,) = [
+        record
+        for record in caplog.records
+        if record.name == "libtmux.common"
+        and record.msg == "tmux command completed"
+        and getattr(record, "tmux_subcommand", None) == "new-session"
+    ]
+    assert getattr(receipt, "tmux_exit_code", None) == 41
+    assert getattr(receipt, "tmux_stdout", None)
+    assert getattr(receipt, "tmux_stderr", None) == []
+    result = server.cmd("list-sessions", "-F", "#{session_id} #{session_name}")
+    assert result.returncode == 0
+    (survivor,) = [row for row in result.stdout if row.endswith(" status-check")]
+    native_id, _ = survivor.split(" ", 1)
+    assert native_id.startswith("$")
+    assert f"{session.session_id} {session.session_name}" in result.stdout
+
+
+def test_new_session_preserves_text_only_cmd_override(
+    server: Server, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old override still receives the ordinary command and owns dispatch."""
+    real_cmd = server.cmd
+    recorded: list[str] = []
+
+    def record(
+        command: str, *args: StrPath | int, target: str | int | None = None
+    ) -> tmux_cmd:
+        recorded.append(command)
+        result = real_cmd(command, *args, target=target)
+        return t.cast(
+            "tmux_cmd",
+            types.SimpleNamespace(
+                stdout=result.stdout, stderr=result.stderr, returncode=result.returncode
+            ),
+        )
+
+    workdir = tmp_path.resolve() / "week\nnotes"
+    workdir.mkdir()
+    monkeypatch.setattr(server, "cmd", record)
+    worker = server.new_session("worker", start_directory=workdir)
+    assert recorded == ["has-session", "new-session"]
+    assert worker.session_path == _native_session_path(worker, workdir)
 
 
 def test_sessions_property_hydrates_cross_scope(server: Server) -> None:
@@ -633,6 +1160,26 @@ def test_no_server_sessions(server: Server) -> None:
 def test_no_server_attached_sessions(server: Server) -> None:
     """Verify ``Server.attached_sessions`` returns empty list without tmux server."""
     assert server.attached_sessions == []
+
+
+def test_attached_sessions_counts_sessions_once(
+    server: Server, session: Session
+) -> None:
+    """An attached session appears once, even when two clients share it."""
+    server.new_session("detached")
+    session_id = session.session_id
+    assert session_id is not None
+    assert server.attached_sessions == []
+
+    with attached_terminal(server, session):
+        assert [item.session_id for item in server.attached_sessions] == [session_id]
+        with attached_terminal(server, session):
+            assert server.cmd(
+                "display-message", "-p", "-t", session_id, "#{session_attached}"
+            ).stdout == ["2"]
+            assert [item.session_id for item in server.attached_sessions] == [
+                session_id
+            ]
 
 
 def test_no_server_is_alive(server: Server) -> None:
@@ -2534,7 +3081,7 @@ def test_wait_for_deadline_reaps_only_its_client(
 ) -> None:
     """A missing signal expires with TmuxCommandTimeout and leaves server alive."""
     server.new_session(session_name="bounded-wait", window_command="cat")
-    processes: list[subprocess.Popen[str]] = []
+    processes: list[subprocess.Popen[bytes]] = []
     spawn = subprocess.Popen
 
     def record(
@@ -2542,17 +3089,11 @@ def test_wait_for_deadline_reaps_only_its_client(
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         process = spawn(
             command,
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         processes.append(process)
         return process
@@ -2659,34 +3200,25 @@ def test_wait_for_deadline_receives_a_signal_after_registration(
     """A same-invocation readiness signal precedes the native blocking wait."""
     server.new_session(session_name="registered-wait", window_command="cat")
     spawn = subprocess.Popen
-    clients: list[subprocess.Popen[str]] = []
+    clients: list[subprocess.Popen[bytes]] = []
 
     def record(
         command: list[str],
         *,
         stdout: int | None = None,
         stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
+    ) -> subprocess.Popen[bytes]:
         if command[-2:] != ["wait-for", "registered-main"]:
             return spawn(
                 command,
                 stdout=stdout,
                 stderr=stderr,
-                text=text,
-                encoding=encoding,
-                errors=errors,
             )
         prefix = command[:-2]
         client = spawn(
             [*prefix, "wait-for", "-S", "registered-armed", ";", *command[-2:]],
             stdout=stdout,
             stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
         )
         clients.append(client)
         try:
@@ -2725,21 +3257,19 @@ def test_wait_for_deadline_closes_a_pipe_held_after_client_exit(
 ) -> None:
     """A pipe holder cannot turn expiry cleanup into an unbounded post-kill drain."""
     spawn = subprocess.Popen
-    clients: list[subprocess.Popen[str]] = []
+    clients: list[subprocess.Popen[bytes]] = []
     holders: list[subprocess.Popen[bytes]] = []
 
-    def record(*_args: object, **_kwargs: object) -> subprocess.Popen[str]:
+    def record(*_args: object, **_kwargs: object) -> subprocess.Popen[bytes]:
         read_fd, write_fd = os.pipe()
         try:
             client = spawn(
                 [sys.executable, "-c", "import time; time.sleep(5)"],
                 stdout=write_fd,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
             )
             clients.append(client)
-            client.stdout = os.fdopen(read_fd, encoding="utf-8")
+            client.stdout = os.fdopen(read_fd, "rb")
             holders.append(spawn(["cat"], stdin=subprocess.PIPE, stdout=write_fd))
         finally:
             os.close(write_fd)
@@ -3021,3 +3551,167 @@ def test_custom_wildcard_server_cmd_rejects_server_timeout_configuration(
     scoped_sess = TmuxSession(server=stock_timed, session_id="$1")
     with pytest.raises(NotImplementedError, match="explicit timeout"):
         scoped_sess.cmd("display-message", "-p", "hi")
+
+
+def test_bare_server_warns_on_non_default_inherited_tmux(
+    monkeypatch: pytest.MonkeyPatch,
+    session: Session,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Bare ``Server()`` warns only when ``$TMUX`` changes the target."""
+    socket_path = session.server.cmd(
+        "display-message",
+        "-p",
+        "#{socket_path}",
+    ).stdout[0]
+
+    with monkeypatch.context() as m:
+        m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
+        with pytest.warns(FutureWarning, match=r"Server\.from_env\(\)") as caught:
+            inherited_server = Server()
+
+        assert len(caught) == 1
+        assert socket_path in str(caught[0].message)
+        assert "socket_name='default'" in str(caught[0].message)
+        assert inherited_server._socket_args() == []
+        assert inherited_server.is_alive()
+
+        recwarn.clear()
+        explicit_env_server = Server.from_env()
+        explicit_default = Server(socket_name="default")
+        assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+        assert explicit_env_server.socket_path == socket_path
+        assert explicit_default.socket_name == "default"
+
+
+def test_bare_server_does_not_warn_outside_tmux_or_on_default_socket(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Bare ``Server()`` stays quiet when ``$TMUX`` is unset or names ``default``."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+
+    recwarn.clear()
+    _ = Server()
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+
+    default_sock = tmp_path.resolve() / f"tmux-{os.geteuid()}" / "default"
+    monkeypatch.setenv("TMUX", f"{default_sock},1234,0")
+    recwarn.clear()
+    _ = Server()
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+
+
+@pytest.mark.parametrize("kind", ["session", "window", "pane"])
+def test_context_exit_checks_original_daemon(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    kind: str,
+) -> None:
+    """A replacement daemon can reuse every native ID on the same socket."""
+    path = tmp_path / "first"
+    peer_path = tmp_path / "second"
+    first = TestServer(socket_path=path)
+    peer = TestServer(socket_path=peer_path)
+
+    def create(server: Server) -> Session | Window | Pane:
+        session = server.new_session(session_name="same")
+        if kind == "session":
+            return session
+        if kind == "window":
+            return session.new_window(window_name="same")
+        return session.active_window.split()
+
+    owned = create(first)
+    replacement = create(peer)
+    assert owned.pid != replacement.pid
+    assert (owned.session_id, owned.window_id, owned.pane_id) == (
+        replacement.session_id,
+        replacement.window_id,
+        replacement.pane_id,
+    )
+    first.kill()
+    assert retry_until(lambda: not first.is_alive(), seconds=3)
+    path.unlink(missing_ok=True)
+    path.symlink_to(peer_path)
+    try:
+        with owned:
+            owned.refresh()
+            assert owned.pid == replacement.pid
+    finally:
+        path.unlink(missing_ok=True)
+
+    replacement.refresh()
+    assert replacement.pid == peer.cmd("display-message", "-p", "#{pid}").stdout[0]
+
+
+def test_context_exit_keeps_creation_socket(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Overlapping session IDs on two socket roots belong to different daemons."""
+    first = tmp_path / "a"
+    second = tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.setenv("TMUX_TMPDIR", str(first))
+    resolve_socket_path("shared").parent.mkdir(mode=0o700)
+    owner = TestServer(socket_path=resolve_socket_path("shared"))
+    owner.new_session("anchor")
+    selected = Server(socket_name="shared", config_file=os.devnull)
+    with selected.new_session("temporary") as created:
+        monkeypatch.setenv("TMUX_TMPDIR", str(second))
+        resolve_socket_path("shared").parent.mkdir(mode=0o700)
+        peer = TestServer(socket_path=resolve_socket_path("shared"))
+        peer.new_session("anchor")
+        other = peer.new_session("unrelated")
+        assert other.session_id == created.session_id
+        assert other.pid != created.pid
+
+    assert peer.has_session("unrelated")
+    assert not owner.has_session("temporary")
+
+
+def test_context_exit_ignores_unrelated_listing_fields(
+    server: Server,
+    tmp_path: pathlib.Path,
+) -> None:
+    """A format separator in a path must not prevent cleanup of a known ID."""
+    directory = tmp_path / "one␞two"
+    directory.mkdir()
+    server.new_session("keep")
+    with server.new_session("ephemeral", start_directory=directory) as owned:
+        assert owned.session_id is not None
+    assert not server.has_session("ephemeral")
+    assert server.has_session("keep")
+
+
+def test_bare_session_creation_checks_and_returns_the_creation_socket(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inherited session sharing the name and ID must survive replacement."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    resolve_socket_path("default").parent.mkdir(mode=0o700)
+    default = TestServer(socket_path=resolve_socket_path("default"))
+    work = TestServer(socket_path=tmp_path / "work")
+    for endpoint in (default, work):
+        endpoint.new_session("anchor")
+        endpoint.new_session("same")
+    work.new_session("unrelated")
+    monkeypatch.setenv("TMUX", f"{work.socket_path},1,0")
+    with pytest.warns(FutureWarning, match="without socket_name"):
+        server = Server(config_file=os.devnull)
+    with server.new_session("same", kill_session=True) as created:
+        assert created.cmd("display-message", "-p", "#{session_name}").stdout == [
+            "same"
+        ]
+        assert default.has_session("same")
+        assert work.has_session("same")
+
+    assert not default.has_session("same")
+    assert work.has_session("unrelated")

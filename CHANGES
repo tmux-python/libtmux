@@ -13,6 +13,84 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### Pane representations show the stored ID (#950)
+
+`repr(pane)` and `str(pane)` display the stored pane ID even after the pane
+closes. Code that needs live names can read {attr}`~libtmux.Pane.window`
+and {attr}`~libtmux.Pane.session` before closing the pane.
+
+Before, formatting the pane included both parents.
+
+```python
+repr(pane)  # 'Pane(%1 Window(@1 1:..., Session($1 ...)))'
+```
+
+After, the representation needs no tmux client.
+
+```python
+>>> repr(pane)
+'Pane(%...)'
+```
+
+#### A failed creation can leave a live session (#951)
+
+{meth}`~libtmux.Server.new_session` raises
+{exc}`~libtmux.exc.LibTmuxException` for an incomplete creation record or a
+nonzero exit. A `ValueError` handler alone misses the failure. Check the
+original socket and launch identity before retrying. See {ref}`migration`.
+
+### What's new
+
+#### Choose the server explicitly inside a pane (#961)
+
+Bare {class}`~libtmux.Server` emits a `FutureWarning` when `TMUX` selects
+a non-default socket. Use {meth}`~libtmux.Server.from_env` for the enclosing
+server or `Server(socket_name="default")` for the default server.
+
+#### Control cleanup of sessions, windows and panes (#963)
+
+{class}`~libtmux.Session`, {class}`~libtmux.Window` and {class}`~libtmux.Pane`
+record whether a handle created its object. Entering `with` on a borrowed
+handle without `kill_on_exit` warns and still closes the object on exit.
+Pass `kill_on_exit=False` to preserve it. Cleanup checks the daemon and
+native ID on the original socket, even after a rename or restart.
+
+#### Require a successful pane capture (#952)
+
+Pass `check=True` to {meth}`~libtmux.Pane.capture_pane` to distinguish a
+blank screen (`[]`) from a failed read. A missing pane or sessionless server
+raises {exc}`~libtmux.exc.TmuxObjectDoesNotExist`. A connection failure raises
+{exc}`~libtmux.exc.TmuxTransportError`.
+
+#### Confirm exact session absence (#955)
+
+{meth}`~libtmux.Server.has_session_strict` returns `False` only when the
+responding daemon confirms that the exact name is absent. A malformed reply
+raises {exc}`~libtmux.exc.TmuxSessionLookupError`. Timeouts preserve
+{exc}`~libtmux.exc.TmuxCommandTimeout`.
+
+### Fixes
+
+#### Read the creation reply once (#951)
+
+{meth}`~libtmux.Server.new_session` returns the native ID and path when the
+directory contains a newline or an `after-new-session` hook prints output.
+On a bare server, duplicate checks and the returned handle use the default
+socket selected for creation.
+
+#### Check text delivery before pressing Enter (#948)
+
+{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise on
+a nonzero exit even with empty standard error. A failed text send stops
+before Enter.
+
+#### List sessions with attached clients (#949)
+
+{attr}`~libtmux.Server.attached_sessions` returns each session with one or
+more attached clients once. Detached sessions are excluded.
+
 ### Documentation
 
 #### Type text and search in copy mode (#992)

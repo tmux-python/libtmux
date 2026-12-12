@@ -7,10 +7,12 @@ libtmux.server
 
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import typing as t
@@ -22,6 +24,7 @@ from libtmux._internal.env import (
     TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
+    inherited_tmux_socket_path,
     resolve_ambient_socket_path,
     resolve_socket_path,
     socket_path_from_env,
@@ -36,7 +39,9 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
+    _raise_if_command_failed,
     _raise_if_unusable_tmux,
+    _raw_streams,
     _resolve_timeout,
     _validate_timeout,
     get_version,
@@ -45,9 +50,14 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import OptionScope
-from libtmux.formats import Format
+from libtmux.formats import Format, _session_lookup_format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import fetch_objs, get_output_format, parse_output
+from libtmux.neo import (
+    _is_target_not_found_error,
+    fetch_objs,
+    get_output_format,
+    parse_output,
+)
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -66,11 +76,45 @@ if t.TYPE_CHECKING:
     import types
     from typing import Self, TypeAlias
 
-    from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
+    from libtmux.neo import ListCmd, ListExtraArgs, OutputRaw, OutputsRaw
 
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+_NEW_SESSION_REPLY_PREFIX = "libtmux-session|"
+
+
+def _parse_new_session_reply(
+    proc: tmux_cmd, fields: tuple[str, ...], tmux_version: str
+) -> OutputRaw:
+    """Parse the creation record before any output from the after hook."""
+    streams = _raw_streams(proc)
+    if streams is None:
+        # Custom command results can still provide their original text view.
+        text = "\n".join(proc.stdout)
+        if not text.startswith(_NEW_SESSION_REPLY_PREFIX):
+            return parse_output(text, "list-sessions", tmux_version)
+        raw = (text + "\n").encode("utf-8", errors="surrogateescape")
+    else:
+        raw, _ = streams
+
+    prefix = _NEW_SESSION_REPLY_PREFIX.encode("ascii")
+    values = raw.removeprefix(prefix).split(b"|", len(fields))
+    if (
+        raw.startswith(prefix)
+        and len(values) == len(fields) + 1
+        and values[-1].startswith(b"\n")
+        and re.fullmatch(rb"\$[0-9]+", values[fields.index("session_id")])
+    ):
+        return {
+            field: value.replace(b"!p", b"|")
+            .replace(b"!e", b"!")
+            .decode("utf-8", errors="surrogateescape")
+            for field, value in zip(fields, values[:-1], strict=True)
+        }
+    msg = "tmux output could not be parsed: expected a complete creation reply"
+    raise exc.LibTmuxException(msg, subcommand="new-session")
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -521,7 +565,7 @@ class Server(
     Window(@1 1:..., Session($1 ...))
 
     >>> server.sessions[0].active_pane
-    Pane(%1 Window(@1 1:..., Session($1 ...)))
+    Pane(%1)
 
     Look one session up in the list. With ``default=None`` a miss gives
     ``None``:
@@ -674,6 +718,27 @@ class Server(
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
+        else:
+            inherited = inherited_tmux_socket_path()
+            if inherited is not None:
+                default_socket = resolve_socket_path()
+                normalized = (
+                    inherited.parent.resolve()
+                    if inherited.parent.exists()
+                    else inherited.parent
+                ) / inherited.name
+                if normalized != default_socket:
+                    warnings.warn(
+                        "Server() without socket_name or socket_path "
+                        f"currently follows $TMUX ({inherited}) instead of "
+                        f"the default server ({default_socket}); a future "
+                        "release will target the default server. Use "
+                        "Server.from_env() to connect to $TMUX, or "
+                        "Server(socket_name='default') to target the default "
+                        "server now.",
+                        FutureWarning,
+                        stacklevel=2,
+                    )
 
         if config_file:
             self.config_file = config_file
@@ -935,6 +1000,44 @@ class Server(
     #
     # Command
     #
+    def _close_context(
+        self,
+        kind: t.Literal["session", "window", "pane"],
+        target: str | None,
+        origin: tuple[str | None, str | None, str | None],
+    ) -> None:
+        """Check the original daemon and target in the same tmux command."""
+        path, pid, start = origin
+        prefix = {"session": "$", "window": "@", "pane": "%"}[kind]
+        if (
+            not path
+            or not pid
+            or not start
+            or not target
+            or not target.startswith(prefix)
+            or not all(
+                part.isascii() and part.isdecimal() for part in (pid, start, target[1:])
+            )
+        ):
+            return
+
+        server = self
+        if self.socket_path != path:
+            # A named socket follows TMUX_TMPDIR. An existing handle must not.
+            server = copy.copy(self)
+            server.socket_name = None
+            server.socket_path = path
+        condition = (
+            f"#{{==:#{{pid}}:#{{start_time}}:#{{{kind}_id}},{pid}:{start}:{target}}}"
+        )
+        proc = server.cmd(
+            "if-shell", "-F", "-t", target, condition, f"kill-{kind} -t '{target}'"
+        )
+        stderr = "\n".join(proc.stderr)
+        if _is_daemon_not_up_error(stderr) or _is_target_not_found_error(stderr):
+            return
+        _raise_if_command_failed(proc, "if-shell")
+
     def _socket_args(self) -> list[str]:
         """Return this server's ``-S``/``-L`` flags, measuring the socket path.
 
@@ -1059,7 +1162,7 @@ class Server(
 
         >>> Pane.from_pane_id(pane_id=window.cmd(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=window.server)
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
 
         Bound a blocking command with a per-call timeout:
 
@@ -1142,8 +1245,13 @@ class Server(
         )
 
     @property
-    def attached_sessions(self) -> list[Session]:
-        """Return active :class:`Session` instances.
+    def attached_sessions(self) -> QueryList[Session]:
+        """Return each session with at least one attached client.
+
+        Filtering :attr:`sessions` preserves its error and timeout behavior.
+        To check a session already in that inventory, read its
+        :attr:`~libtmux.Session.session_attached` field. Tmux reports the
+        number of attached clients as a decimal string.
 
         Examples
         --------
@@ -1152,13 +1260,17 @@ class Server(
 
         Returns
         -------
-        list[:class:`Session`]
-            Sessions that are attached.
+        :class:`~libtmux._internal.query_list.QueryList` of :class:`Session`
+            Attached sessions from the same inventory as :attr:`sessions`.
         """
-        return self.sessions.filter(session_attached__noeq="1")
+        return self.sessions.filter(
+            lambda session: session.session_attached not in (None, "", "0"),
+        )
 
     def has_session(self, target_session: str, exact: bool = True) -> bool:
-        """Return True if session exists.
+        """Check whether tmux resolves a session target.
+
+        Use :meth:`has_session_strict` when a negative answer must confirm absence.
 
         Parameters
         ----------
@@ -1184,6 +1296,71 @@ class Server(
         proc = self.cmd("has-session", target=target_session)
 
         return bool(not proc.returncode)
+
+    def has_session_strict(self, session_name: str) -> bool:
+        """Check whether the responding tmux server has this literal session name.
+
+        A successful reply returns ``True`` for an exact match and ``False``
+        for a missing name, including when the server has no sessions. The
+        comparison uses the name as stored by tmux. For example, ``"$1"``
+        refers to a session named ``"$1"``. The result describes the daemon
+        that answered this call and can change immediately afterward.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.BadSessionName`
+            When the name contains a null byte or cannot be encoded as UTF-8.
+        :exc:`~libtmux.exc.TmuxSessionLookupError`
+            When the client reports a failure or the reply is malformed.
+            A command override that returns only decoded lines also raises.
+            A name near tmux's command size limit can exceed it when quoted.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the command exceeds :attr:`timeout`.
+        :exc:`~libtmux.exc.TmuxCommandNotFound`
+            When the client executable cannot be found or executed.
+        :exc:`~libtmux.exc.SocketPathTooLong`
+            When the socket path cannot fit in a UNIX socket address.
+        OSError
+            When the operating system rejects the client launch for another reason.
+
+        Examples
+        --------
+        >>> _ = server.new_session("worker-live")
+        >>> server.has_session_strict("worker-live")
+        True
+        >>> server.has_session_strict("worker")
+        False
+        """
+        if "\0" in session_name:
+            raise exc.BadSessionName(reason="contains a null byte")
+
+        try:
+            session_name.encode("utf-8", errors="surrogateescape")
+        except UnicodeEncodeError as error:
+            raise exc.BadSessionName(reason="cannot be encoded as UTF-8") from error
+
+        format_arg = _format_text(_session_lookup_format(session_name))
+        proc = self.cmd("display-message", "-p", "-F", format_arg)
+        streams = _raw_streams(proc)
+        if proc.returncode == 0 and streams in ((b"0\n", b""), (b"1\n", b"")):
+            return streams == (b"1\n", b"")
+
+        if proc.stderr:
+            diagnostic = "\n".join(proc.stderr)
+        elif proc.returncode != 0:
+            diagnostic = f"tmux exited with status {proc.returncode}"
+        elif streams is None:
+            diagnostic = "command did not return raw session lookup output"
+        else:
+            diagnostic = "unexpected session lookup reply"
+        message = f"{self!r} ({diagnostic})"
+        raise exc.TmuxSessionLookupError(
+            message,
+            argv=proc.cmd,
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+        )
 
     def kill(self) -> None:
         """Kill tmux server.
@@ -3122,12 +3299,17 @@ class Server(
         detach_others: bool | None = None,
         no_size: bool | None = None,
         client_flags: str | None = None,
+        kill_on_exit: bool | None = None,
         **kwargs: object,
     ) -> Session:
         """Create new session, returns new :class:`Session`.
 
-        Uses ``-P`` flag to print session info, ``-F`` for return formatting
-        returns new Session object.
+        The ID, name, and working directory come from the creation reply.
+        The path preserves embedded line feeds. tmux 3.4, 3.5, and 3.5a
+        render carriage returns as a backslash followed by the letter r.
+        Output printed by an ``after-new-session`` hook follows the record.
+        When the client reports failure, the daemon may already have created
+        the session. The method sends the creation command once.
 
         ``$ tmux new-session -d`` will create the session in the background
         ``$ tmux new-session -Ad`` will move to the session name if it already
@@ -3186,6 +3368,9 @@ class Server(
             ``read-only``.
 
             .. versionadded:: 0.56
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills this session.
+            ``None`` (the default) follows :attr:`Session.created`.
 
         Returns
         -------
@@ -3219,20 +3404,27 @@ class Server(
             )
             raise ValueError(msg)
 
+        # Creation omits TMUX even on a bare handle. Check for duplicates
+        # and bind the result on the same server that receives new-session.
+        creator = self
+        if not self.socket_path and not self.socket_name and os.environ.get("TMUX"):
+            creator = copy.copy(self)
+            creator.socket_name = "default"
+
         # A Format's name is known only after tmux expands it; tmux validates
         # it then and refuses a duplicate itself.
         if isinstance(session_name, str):
             session_check_name(session_name)
 
-            if self.has_session(session_name):
+            if creator.has_session(session_name):
                 if kill_session:
-                    proc = self.cmd("kill-session", target=f"={session_name}")
+                    proc = creator.cmd("kill-session", target=f"={session_name}")
                     raise_if_stderr(proc, "kill-session")
                     logger.info(
                         "existing session killed",
                         extra=object_extra(
                             "kill-session",
-                            socket=self.socket_path or self.socket_name,
+                            socket=creator.socket_path or creator.socket_name,
                             session=session_name,
                         ),
                     )
@@ -3246,7 +3438,7 @@ class Server(
             "creating session",
             extra=object_extra(
                 "new-session",
-                socket=self.socket_path or self.socket_name,
+                socket=creator.socket_path or creator.socket_name,
                 session=None if session_name is None else str(session_name),
             ),
         )
@@ -3258,7 +3450,10 @@ class Server(
 
         try:
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
-            _fields, format_string = get_output_format("list-sessions", tmux_version)
+            fields, _ = get_output_format("list-sessions", tmux_version)
+            format_string = _NEW_SESSION_REPLY_PREFIX + "".join(
+                f"#{{s/!/!e/;s/[|]/!p/:{field}}}|" for field in fields
+            )
 
             tmux_args: tuple[str | int, ...] = (
                 "-P",
@@ -3307,29 +3502,39 @@ class Server(
             if not attach:
                 if self._timeout is not None:
                     _ensure_server_cmd_supports_timeout(self)
-                proc = self.cmd("new-session", *tmux_args)
+                proc = creator.cmd("new-session", *tmux_args)
             elif _should_omit_unbounded_timeout(self):
-                proc = self.cmd("new-session", *tmux_args)
+                proc = creator.cmd("new-session", *tmux_args)
             else:
-                proc = self.cmd("new-session", *tmux_args, timeout=None)
+                proc = creator.cmd("new-session", *tmux_args, timeout=None)
 
             raise_if_stderr(proc, "new-session")
 
-            session_stdout = proc.stdout[0]
+            if proc.returncode != 0:
+                msg = (
+                    f"tmux exited with status {proc.returncode}. "
+                    "The server may have created a session."
+                )
+                raise exc.LibTmuxException(msg, subcommand="new-session")
+
+            session_data = _parse_new_session_reply(proc, fields, tmux_version)
 
         finally:
             if env:
                 os.environ["TMUX"] = env
 
-        session_data = parse_output(session_stdout, "list-sessions", tmux_version)
-
-        session = Session(server=self, **session_data)
+        session = Session(
+            server=creator,
+            kill_on_exit=kill_on_exit,
+            _created=True,
+            **session_data,
+        )
 
         logger.info(
             "session created",
             extra=object_extra(
                 "new-session",
-                socket=self.socket_path or self.socket_name,
+                socket=creator.socket_path or creator.socket_name,
                 session=session.session_name,
                 target=session.session_id,
             ),
@@ -3666,11 +3871,18 @@ class Server(
         Inside one, ``$TMUX`` names the socket outright and the directory is
         not consulted:
 
-        >>> with monkeypatch.context() as m:
+        >>> import warnings
+        >>> with (
+        ...     monkeypatch.context() as m,
+        ...     warnings.catch_warnings(record=True) as seen,
+        ... ):
+        ...     warnings.simplefilter("always", FutureWarning)
         ...     m.setenv("TMUX", "/tmp/tmux-1000/inherited,8421,0")
         ...     m.setenv("TMUX_TMPDIR", "/usr")
         ...     Server()
         Server(socket_path=/tmp/tmux-1000/inherited)
+        >>> seen[0].category is FutureWarning
+        True
         """
         if self.socket_name is not None:
             return f"{self.__class__.__name__}(socket_name={self.socket_name})"
