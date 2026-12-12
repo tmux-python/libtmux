@@ -932,19 +932,31 @@ class Pane(
 
         Examples
         --------
-        >>> pane = window.split(shell='sh')
+        >>> import shutil
+        >>> from libtmux.test.retry import retry_until
+        >>> pane = window.split(
+        ...     shell=f"{shutil.which('env')} PROMPT_COMMAND='' PS1='READY>' sh",
+        ... )
+        >>> retry_until(lambda: pane.capture_pane() == ['READY>'], 2, raises=True)
+        True
         >>> pane.capture_pane()
-        ['$']
+        ['READY>']
 
         >>> pane.send_keys('echo "Hello world"', enter=True)
+        >>> retry_until(
+        ...     lambda: pane.capture_pane()[-2:] == ['Hello world', 'READY>'],
+        ...     2,
+        ...     raises=True,
+        ... )
+        True
 
         >>> pane.capture_pane()
-        ['$ echo "Hello world"', 'Hello world', '$']
+        ['READY>echo "Hello world"', 'Hello world', 'READY>']
 
         >>> print('\n'.join(pane.capture_pane()))  # doctest: +NORMALIZE_WHITESPACE
-        $ echo "Hello world"
+        READY>echo "Hello world"
         Hello world
-        $
+        READY>
 
         Flag-only invocation — reset terminal state without sending any keys:
 
