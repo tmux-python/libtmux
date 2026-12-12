@@ -39,9 +39,9 @@ Issues = "https://github.com/tmux-python/libtmux/issues"
 [dependency-groups]
 dev = [
   # Docs (via gp-sphinx)
-  "gp-sphinx==0.1.0a39",
-  "sphinx-autodoc-api-style==0.1.0a39",
-  "sphinx-autodoc-pytest-fixtures==0.1.0a39",
+  "gp-sphinx==0.1.0a40",
+  "sphinx-autodoc-api-style==0.1.0a40",
+  "sphinx-autodoc-pytest-fixtures==0.1.0a40",
   "sphinx-autobuild",
   "types-docutils",
   # Testing
@@ -61,9 +61,9 @@ dev = [
 ]
 
 docs = [
-  "gp-sphinx==0.1.0a39",
-  "sphinx-autodoc-api-style==0.1.0a39",
-  "sphinx-autodoc-pytest-fixtures==0.1.0a39",
+  "gp-sphinx==0.1.0a40",
+  "sphinx-autodoc-api-style==0.1.0a40",
+  "sphinx-autodoc-pytest-fixtures==0.1.0a40",
   "sphinx-autobuild",
 ]
 testing = [
