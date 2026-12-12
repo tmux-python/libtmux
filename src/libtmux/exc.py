@@ -264,6 +264,37 @@ class TmuxCommandNotFound(LibTmuxException):
     """Application binary for tmux not found or not executable."""
 
 
+class TmuxSessionLookupError(LibTmuxException):
+    """Tmux did not provide a valid answer to an exact session lookup.
+
+    Attributes
+    ----------
+    argv : tuple[str, ...]
+        Lookup command, including any socket flags.
+    returncode : int or None
+        Client exit status, if available.
+    stdout : tuple[str, ...]
+        Output lines from the client.
+    stderr : tuple[str, ...]
+        Diagnostic lines from the client.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        argv: Sequence[str] = (),
+        returncode: int | None = None,
+        stdout: Sequence[str] = (),
+        stderr: Sequence[str] = (),
+    ) -> None:
+        super().__init__(message, subcommand="display-message")
+        self.argv = tuple(argv)
+        self.returncode = returncode
+        self.stdout = tuple(stdout)
+        self.stderr = tuple(stderr)
+
+
 class TmuxTransportError(LibTmuxException):
     """Transport failed to communicate with the tmux client or server.
 
