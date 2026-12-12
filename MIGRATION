@@ -233,7 +233,7 @@ Check a running server explicitly on both releases. Handle
 ...     try:
 ...         endpoint.raise_if_dead()
 ...     except exc.VersionTooLow:
-...         return "incompatible"
+...         return "version-check-failed"
 ...     except (exc.LibTmuxException, subprocess.CalledProcessError, OSError):
 ...         return "unavailable"
 ...     return "ready"
@@ -241,17 +241,24 @@ Check a running server explicitly on both releases. Handle
 'ready'
 ```
 
-To locate affected reads during the warning period, use a targeted filter.
-The warning points to the caller.
+To find affected calls in 0.72, record the warnings where the read
+happens. This also covers nested `QueryList` lookups, which can treat a
+warning promoted to an exception as a missing attribute.
 
 ```python
 >>> import warnings
->>> with warnings.catch_warnings():
+>>> with warnings.catch_warnings(record=True) as reports:
 ...     warnings.filterwarnings(
-...         "error", r"(Server|Window)\..*connected to an unsupported tmux",
+...         "always", r"(Server|Window)\..*connected to an unsupported tmux",
 ...         FutureWarning,
 ...     )
 ...     current = server.sessions
+>>> affected = [
+...     report for report in reports
+...     if "connected to an unsupported tmux" in str(report.message)
+... ]
+>>> bool(affected)
+False
 ```
 
 Compare the installed client with the daemon on the affected socket. Run
@@ -296,10 +303,32 @@ True
 | `has_version()`, `has_gt_version()`, `has_gte_version()`, `has_lt_version()` and `has_lte_version()` to choose library flags | Call the typed operation. libtmux checks support on the selected daemon. |
 | `has_minimum_version()`, `TMUX_MIN_VERSION` or `TMUX_MAX_VERSION` to decide whether to use a server | Call `server.raise_if_dead()` and handle `VersionTooLow`. |
 
-The diagnostic string is unsuitable for alphabetical comparisons. For
-example, tmux 3.10 follows 3.9. If a plugin enforces a separate client
-version policy, keep its own comparison rule and test patch letters and
-development builds. A raw `tmux -c` invocation falls outside checked
+A test suite that treats deprecations as errors can fail at
+`has_gte_version()` before it reaches the operation under test. For a
+matrix of known stable clients, compare the numeric components when
+selecting expected output. This example groups patch releases with their
+minor version. It deliberately leaves release candidates and development
+builds unclassified.
+
+```python
+>>> import re
+>>> def stable_series(report):
+...     match = re.fullmatch(r"([0-9]+)\.([0-9]+)[a-z]?", report)
+...     if match is None:
+...         return None
+...     return int(match[1]), int(match[2])
+>>> stable_series("3.10") > stable_series("3.9")
+True
+>>> stable_series("3.3a")
+(3, 3)
+>>> stable_series("next-3.9") is None
+True
+```
+
+Use this comparison only for tests that launch the daemon with that
+executable and need the major and minor numbers. It cannot distinguish
+3.3 from 3.3a for the compatibility check. Call `server.raise_if_dead()`
+to check a live daemon. A raw `tmux -c` invocation falls outside checked
 command dispatch. Use {meth}`~libtmux.Server.run_shell` to run a shell
 command on the selected daemon.
 
