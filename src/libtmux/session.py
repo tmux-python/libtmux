@@ -1291,17 +1291,15 @@ class Session(
 
         # Catch empty string and default (`None`)
         if start_directory:
-            window_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
-            )
+            window_args += (f"-c{_format_path_arg(start_directory)}",)
 
         window_args += (f"-F{_creation_format('window', '#{window_id}')}",)
         if window_name is not None:
-            window_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
+            window_args += ("-n", _format_arg(window_name))
 
         if environment:
             for k, v in environment.items():
-                window_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                window_args += (f"-e{k}={v}",)
 
         if direction is not None:
             window_args += (WINDOW_DIRECTION_FLAG_MAP[direction],)
@@ -1331,7 +1329,7 @@ class Session(
             window_args += (f"-t{self.session_id}:{window_index}",)
 
         if window_shell:
-            window_args += (escape_trailing_separator(window_shell),)
+            window_args += (window_shell,)
 
         window_args = ("-t", target, *window_args)
         with _creation(

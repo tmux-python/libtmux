@@ -84,8 +84,9 @@ a per-call startup nonce before accepting whole-daemon ownership. Known
 receipts retain guarded rollback after client failure, interruption, or failed
 materialization.
 
-Discovery and lifecycle identity checks retain their fields with a `C` client
-locale.
+On tmux 3.4, lookup matches window names and pane keys containing `$HOME`
+even though tmux prints `\$HOME`. Discovery and lifecycle identity checks
+retain their fields with a `C` client locale.
 
 #### Ordinary examples with or without a running server (#771)
 
@@ -97,6 +98,9 @@ README's ordinary example creates or reuses a session and window, with test
 endpoint selection and teardown supplied by the external harness.
 
 #### Recovery after failed creation (#771)
+
+A trailing `;` in a name, start directory, environment value, or shell
+command stays literal during creation.
 
 Session, window, and pane creation retain the creating daemon's token and
 object ID before decoding snapshots. Failed readback or context entry rolls

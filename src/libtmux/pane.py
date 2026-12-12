@@ -1520,16 +1520,14 @@ class Pane(
         tmux_args += ("-P", f"-F{_creation_format('pane', ''.join(tmux_formats))}")
 
         if start_directory:
-            tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
-            )
+            tmux_args += (f"-c{_format_path_arg(start_directory)}",)
 
         if not attach:
             tmux_args += ("-d",)
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (f"-e{k}={v}",)
 
         if empty:
             if self._supports_version("3.7"):
@@ -1550,7 +1548,7 @@ class Pane(
             if self._supports_version("3.7"):
                 for flag, value in styling.items():
                     if value is not None:
-                        tmux_args += (flag, escape_trailing_separator(value))
+                        tmux_args += (flag, value)
                 if keep:
                     tmux_args += ("-k",)
             else:
@@ -1560,7 +1558,7 @@ class Pane(
                 )
 
         if shell:
-            tmux_args += (escape_trailing_separator(shell),)
+            tmux_args += (shell,)
 
         if target is None:
             target = self.pane_id

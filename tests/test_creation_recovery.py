@@ -432,8 +432,18 @@ def test_creation_matches_native_names_and_preserves_environment(
             "#{window_name}",
         )
         assert native.returncode == 0 and native.stdout
-        assert window.window_name == name
         assert window.window_name == native.stdout[0]
+        # tmux 3.4 adds a backslash before $HOME when printing values.
+        # Compare the stored name inside the server.
+        assert window.window_id is not None
+        stored = server.cmd(
+            "display-message",
+            "-p",
+            "-t",
+            window.window_id,
+            "#{==:#{window_name}," + server_module._format_arg(name) + "}",
+        )
+        assert stored.stdout == ["1"]
         pane = window.active_pane
         assert pane is not None
         command = 'printf "%s" "$LIBTMUX_CREATION_TEST"'

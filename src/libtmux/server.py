@@ -3574,27 +3574,33 @@ class Server(
         if client_flags is not None:
             tmux_args += ("-f", client_flags)
         if session_name is not None:
-            tmux_args += (escape_trailing_separator(f"-s{_format_arg(session_name)}"),)
+            tmux_args += (f"-s{_format_arg(session_name)}",)
         if not attach:
             tmux_args += ("-d",)
         if start_directory:
             tmux_args += (
                 "-c",
-                escape_trailing_separator(_format_path_arg(start_directory)),
+                _format_path_arg(start_directory),
             )
         if window_name:
-            tmux_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
+            tmux_args += ("-n", _format_arg(window_name))
         if x is not None:
             tmux_args += ("-x", x)
         if y is not None:
             tmux_args += ("-y", y)
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (f"-e{k}={v}",)
         if window_command:
-            tmux_args += (escape_trailing_separator(window_command),)
+            tmux_args += (window_command,)
 
         if use_direct_cmd:
+            # Only direct argv needs a trailing separator escaped. _creation
+            # quotes each argument inside an if-shell command string.
+            tmux_args = tuple(
+                escape_trailing_separator(arg) if isinstance(arg, str) else arg
+                for arg in tmux_args
+            )
             if not attach:
                 if self._timeout is not None:
                     _ensure_server_cmd_supports_timeout(self)
