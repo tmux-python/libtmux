@@ -1064,6 +1064,59 @@ def test_creation_checks_the_socket_before_adopting_an_id(
     assert victim.pid == peer.pid
 
 
+def test_break_pane_retains_its_socket_without_a_reply(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Older tmux can move a sole pane without printing a window ID."""
+    roots = [tmp_path / "a", tmp_path / "b"]
+    servers: list[Server] = []
+    for root in roots:
+        root.mkdir()
+        path = resolve_socket_path("worker", {"TMUX_TMPDIR": str(root)})
+        path.parent.mkdir(mode=0o700)
+        servers.append(TestServer(socket_path=path))
+    owner, other = servers
+    first = owner.new_session("seed")
+    original = first.active_window
+    keep = first.new_window(window_name="keep")
+    peer = other.new_session("seed")
+    peer_pane = peer.active_pane
+    assert peer_pane is not None
+    new_pane = peer.new_window().active_pane
+    assert new_pane is not None
+    peer_pane.swap(target=new_pane, detach=True)
+
+    monkeypatch.setenv("TMUX_TMPDIR", str(roots[0]))
+    selector = Server(socket_name="worker")
+    source = selector.sessions.get(session_name="seed")
+    assert source is not None
+    pane = source.active_pane
+    assert pane is not None and pane.window_id == original.window_id
+    native = selector.cmd
+
+    def switch_after_break(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        proc = native(cmd, *args, target=target, timeout=timeout)
+        if cmd == "break-pane":
+            proc.stdout = []
+            monkeypatch.setenv("TMUX_TMPDIR", str(roots[1]))
+        return proc
+
+    monkeypatch.setattr(selector, "cmd", switch_after_break)
+    with pane.break_pane(kill_on_exit=False) as moved:
+        assert moved.window_id == original.window_id
+        assert not moved.created
+        assert moved.pid == original.pid
+    keep.refresh()
+    assert keep.window_name == "keep"
+
+
 def test_new_session_rejects_a_creation_reply_with_nonzero_status(
     server: Server,
     session: Session,

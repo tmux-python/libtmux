@@ -2758,7 +2758,7 @@ class Pane(
         # version string to gate the workaround on the literal 3.7 release only.
         breaks_without_name = get_version_str(tmux_bin=self.server.tmux_bin) == "3.7"
 
-        tmux_args: tuple[str, ...] = ("-P", "-F#{window_id}")
+        tmux_args: tuple[str, ...] = ("-P", "-F#{window_id}:#{pid}:#{start_time}")
 
         if detach:
             tmux_args += ("-d",)
@@ -2775,26 +2775,36 @@ class Pane(
         self.refresh()
         original = self.window_id
         daemon = (self.pid, self.start_time)
-        proc = self.server.cmd("break-pane", *tmux_args)
+        proc = self.server._at_socket(address).cmd("break-pane", *tmux_args)
 
         raise_if_stderr(proc, "break-pane")
         if proc.returncode != 0:
             msg = f"tmux exited with status {proc.returncode}"
             raise exc.LibTmuxException(msg, subcommand="break-pane")
 
-        window_id = proc.stdout[0].strip() if proc.stdout else None
-        if not window_id:
-            # tmux through 3.5 relinks a sole pane before printing its window ID.
-            self.refresh()
-            window_id = self.window_id
-            if not window_id:
+        server = self.server._at_socket(address)
+        reply = proc.stdout[0] if proc.stdout else ""
+        window_id, _, stamp = reply.partition(":")
+        if stamp != f"{self.pid}:{self.start_time}":
+            # Through 3.5 a sole pane moves without a reply. Hook output
+            # cannot identify a new window, so confirm the original one.
+            if self.pane_id is None:
+                msg = "tmux moved an unidentified pane"
+                raise exc.LibTmuxException(msg, subcommand="break-pane")
+            moved = self.from_pane_id(server, self.pane_id)
+            if (
+                not original
+                or moved.window_id != original
+                or (moved.pid, moved.start_time) != daemon
+            ):
                 msg = "tmux moved the pane but its destination window is unknown"
                 raise exc.LibTmuxException(msg, subcommand="break-pane")
+            window_id = original
 
         from libtmux.window import Window
 
         window = Window.from_window_id(
-            server=self.server._at_socket(address),
+            server=server,
             window_id=window_id,
             kill_on_exit=kill_on_exit,
         )

@@ -56,11 +56,9 @@ a command, or to feed a keystroke a running program is waiting on. Pass
 `enter=False` to type without pressing Enter:
 
 ```python
+>>> from libtmux.test.retry import retry_until
 >>> pane.send_keys('echo "waiting"', enter=False)
-
->>> # Text is typed but not executed
->>> output = pane.capture_pane()
->>> 'waiting' in '\\n'.join(output)
+>>> retry_until(lambda: any("waiting" in line for line in pane.capture_pane()), 3)
 True
 ```
 
