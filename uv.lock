@@ -2,7 +2,8 @@ version = 1
 revision = 5
 requires-python = ">=3.11, <4.0"
 resolution-markers = [
-    "python_full_version >= '3.11.5'",
+    "python_full_version >= '3.12'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12'",
     "python_full_version < '3.11.5'",
 ]
 
@@ -14,6 +15,7 @@ exclude-newer-span = "P3D"
 gp-furo-theme = false
 gp-libs = false
 gp-sphinx = false
+libvt = false
 sphinx-autodoc-api-style = false
 sphinx-autodoc-argparse = false
 sphinx-autodoc-docutils = false
@@ -526,6 +528,11 @@ name = "libtmux"
 version = "0.70.0"
 source = { editable = "." }
 
+[package.optional-dependencies]
+vt = [
+    { name = "libvt", marker = "python_full_version >= '3.12'" },
+]
+
 [package.dev-dependencies]
 coverage = [
     { name = "codecov" },
@@ -569,6 +576,8 @@ testing = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "libvt", marker = "python_full_version >= '3.12' and extra == 'vt'", specifier = ">=0.0.1a8,<0.1" }]
+provides-extras = ["vt"]
 
 [package.metadata.requires-dev]
 coverage = [
@@ -610,6 +619,15 @@ testing = [
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
+]
+
+[[package]]
+name = "libvt"
+version = "0.0.1a8"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/f8/4b2aaae3a219296223a09396504379476716c7b7b307e51ec749f5cbed38/libvt-0.0.1a8.tar.gz", hash = "sha256:fb7d668928a1d027ebf68ca1a0bb2326a584a66ba5be026d7ce7d9757c1799c5", size = 1550161, upload-time = "2026-12-07T02:43:19.391Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fc/a7/e5cde04d59757f9f8db99c7f6851a84a9e36f35c4fa13746549e074ed9a9/libvt-0.0.1a8-py3-none-any.whl", hash = "sha256:aa3fdd4458c35a688387789bad58572d980bdbf342c2ed9019367bc8030027de", size = 316939, upload-time = "2026-12-07T02:43:18.169Z" },
 ]
 
 [[package]]
@@ -1066,7 +1084,8 @@ name = "soupsieve"
 version = "4.1.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.11.5'",
+    "python_full_version >= '3.12'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0c/68/ea74670eae744f7da505778c4e555dbd7b59bf4458342f56fded9fac09f0/soupsieve-4.1.4.tar.gz", hash = "sha256:9f12cb9fabef3bbde8eea07539412512960fe2320d67834b3c5be71d9aea522f", size = 189763, upload-time = "2026-12-01T16:02:51.365Z" }
 wheels = [
