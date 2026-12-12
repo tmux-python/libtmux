@@ -112,11 +112,12 @@ def test_session_cleanup_keeps_captured_endpoint(
     server.new_session(session_name="keeper", window_command="cat")
     result = server.create_session("owned", window_command="cat")
     original = result.value.server
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "other-root"))
-    monkeypatch.setattr(server, "socket_name", "other-endpoint")
-    result.close()
-    assert not original.has_session("owned")
-    assert original.has_session("keeper")
+    with monkeypatch.context() as patch:
+        patch.setenv("TMUX_TMPDIR", str(tmp_path / "other-root"))
+        patch.setattr(server, "socket_name", "other-endpoint")
+        result.close()
+        assert not original.has_session("owned")
+        assert original.has_session("keeper")
 
 
 @pytest.mark.parametrize("replacement", ["session", "daemon", "token"])
