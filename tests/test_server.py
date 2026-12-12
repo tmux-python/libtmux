@@ -3632,6 +3632,7 @@ def test_get_or_create_session_returns_a_concurrent_creator(
         window_name: str | Format | None = None,
         window_command: str | None = None,
         environment: t.Mapping[str, str] | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Session:
         winners.append(real_new_session(session_name="get-or-create-race"))
         if not precheck:
@@ -3646,6 +3647,7 @@ def test_get_or_create_session_returns_a_concurrent_creator(
             window_name=window_name,
             window_command=window_command,
             environment=environment,
+            kill_on_exit=kill_on_exit,
         )
 
     monkeypatch.setattr(server, "new_session", racing_new_session)
