@@ -40,7 +40,7 @@ from libtmux.constants import (
 )
 from libtmux.formats import FORMAT_SEPARATOR, Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
+from libtmux.neo import Obj, _created_row, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
@@ -1713,8 +1713,6 @@ class Pane(
         (True, True,
         False, True)
         """
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if direction:
@@ -1738,7 +1736,7 @@ class Pane(
         if zoom:
             tmux_args += ("-Z",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", "-F#{pane_id}:#{pid}:#{start_time}")
 
         if start_directory:
             tmux_args += (
@@ -1783,6 +1781,7 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        address = self.server._resolved_socket_address()
         pane_cmd = self.cmd("split-window", *tmux_args, target=target)
 
         if pane_cmd.stderr:
@@ -1795,18 +1794,13 @@ class Pane(
                 self.window.panes,
             )
 
-        pane_output = pane_cmd.stdout[0]
-
-        pane_formatters = dict(
-            zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        pane = self.from_pane_id(
-            server=self.server,
-            pane_id=pane_formatters["pane_id"],
+        server = self.server._at_socket(address)
+        pane = type(self)(
+            server=server,
             kill_on_exit=kill_on_exit,
+            _created=True,
+            **_created_row(server, pane_cmd, "pane"),
         )
-        pane._created = True
 
         logger.info(
             "pane created",
@@ -1922,8 +1916,6 @@ class Pane(
             msg = "new_pane (floating panes) requires tmux 3.7+"
             raise exc.LibTmuxException(msg)
 
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if width is not None:
@@ -1947,7 +1939,7 @@ class Pane(
         if keep:
             tmux_args += ("-k",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", "-F#{pane_id}:#{pid}:#{start_time}")
 
         if start_directory:
             tmux_args += (
@@ -1967,22 +1959,18 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        address = self.server._resolved_socket_address()
         pane_cmd = self.cmd("new-pane", *tmux_args, target=target)
 
         raise_if_stderr(pane_cmd, "new-pane")
 
-        pane_output = pane_cmd.stdout[0]
-
-        pane_formatters = dict(
-            zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        pane = self.from_pane_id(
-            server=self.server,
-            pane_id=pane_formatters["pane_id"],
+        server = self.server._at_socket(address)
+        pane = type(self)(
+            server=server,
             kill_on_exit=kill_on_exit,
+            _created=True,
+            **_created_row(server, pane_cmd, "pane"),
         )
-        pane._created = True
 
         logger.info(
             "floating pane created",
@@ -2830,6 +2818,7 @@ class Pane(
         *,
         detach: bool = True,
         window_name: str | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Break this pane out into its own window via ``$ tmux break-pane``.
 
@@ -2839,6 +2828,9 @@ class Pane(
             Do not switch to the new window (``-d`` flag), default True.
         window_name : str, optional
             Name for the new window (``-n`` flag).
+        kill_on_exit : bool, optional
+            Override context cleanup for the returned window. A moved
+            window has ``created=False``.
 
         Returns
         -------
@@ -2871,7 +2863,11 @@ class Pane(
 
         tmux_args += ("-s", str(self.pane_id))
 
-        # Use server.cmd to avoid auto-adding -t from self.cmd
+        # A swap can leave this handle's cached window ID stale.
+        address = self.server._resolved_socket_address()
+        self.refresh()
+        original = self.window_id
+        daemon = (self.pid, self.start_time)
         proc = self.server.cmd("break-pane", *tmux_args)
 
         raise_if_stderr(proc, "break-pane")
@@ -2890,7 +2886,15 @@ class Pane(
 
         from libtmux.window import Window
 
-        window = Window.from_window_id(server=self.server, window_id=window_id)
+        window = Window.from_window_id(
+            server=self.server._at_socket(address),
+            window_id=window_id,
+            kill_on_exit=kill_on_exit,
+        )
+        if (window.pid, window.start_time) != daemon:
+            msg = "tmux daemon changed during break-pane"
+            raise exc.LibTmuxException(msg, subcommand="break-pane")
+        window._created = original is not None and window_id != original
 
         if window_name is not None and breaks_without_name:
             window.rename_window(window_name)

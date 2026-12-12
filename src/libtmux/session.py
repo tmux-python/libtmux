@@ -23,9 +23,9 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import WINDOW_DIRECTION_FLAG_MAP, OptionScope, WindowDirection
-from libtmux.formats import FORMAT_SEPARATOR, Format
+from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, fetch_obj, fetch_objs
+from libtmux.neo import Obj, _created_row, fetch_obj, fetch_objs
 from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
 from libtmux.window import Window
@@ -1312,7 +1312,7 @@ class Session(
                 escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
             )
 
-        window_args += ("-F#{window_id}",)  # output
+        window_args += ("-F#{window_id}:#{pid}:#{start_time}",)
         if window_name is not None:
             window_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
 
@@ -1352,22 +1352,18 @@ class Session(
         if window_shell:
             window_args += (escape_trailing_separator(window_shell),)
 
+        address = self.server._resolved_socket_address()
         cmd = self.cmd("new-window", *window_args, target=target)
 
         raise_if_stderr(cmd, "new-window")
 
-        window_output = cmd.stdout[0]
-
-        window_formatters = dict(
-            zip(["window_id"], window_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        window = Window.from_window_id(
-            server=self.server,
-            window_id=window_formatters["window_id"],
+        server = self.server._at_socket(address)
+        window = Window(
+            server=server,
             kill_on_exit=kill_on_exit,
+            _created=True,
+            **_created_row(server, cmd, "window"),
         )
-        window._created = True
 
         logger.info(
             "window created",
