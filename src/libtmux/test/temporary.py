@@ -8,7 +8,7 @@ import typing as t
 from libtmux.test.random import get_test_session_name, get_test_window_name
 
 if t.TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Mapping
 
     from libtmux._internal.types import StrPath
     from libtmux.constants import WindowDirection
@@ -28,11 +28,12 @@ def temp_session(
     window_command: str | None = None,
     x: int | DashLiteral | None = None,
     y: int | DashLiteral | None = None,
-    environment: dict[str, str] | None = None,
+    environment: Mapping[str, str] | None = None,
     *args: object,
     detach_others: bool | None = None,
     no_size: bool | None = None,
     client_flags: str | None = None,
+    kill_on_exit: bool | None = None,
     **kwargs: object,
 ) -> Generator[Session, None, None]:
     """
@@ -83,6 +84,7 @@ def temp_session(
         detach_others=detach_others,
         no_size=no_size,
         client_flags=client_flags,
+        kill_on_exit=kill_on_exit,
         **kwargs,
     )
 
@@ -103,7 +105,7 @@ def temp_window(
     attach: bool = False,
     window_index: str = "",
     window_shell: str | None = None,
-    environment: dict[str, str] | None = None,
+    environment: Mapping[str, str] | None = None,
     direction: WindowDirection | None = None,
     target_window: str | None = None,
     kill_existing: bool | None = None,
@@ -141,7 +143,7 @@ def temp_window(
 
     >>> with temp_window(session) as window:
     ...     window.split()
-    Pane(%4 Window(@3 2:libtmux_..., Session($1 libtmux_...)))
+    Pane(%4)
     """
     resolved_window_name = (
         get_test_window_name(session) if window_name is None else window_name

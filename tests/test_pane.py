@@ -13,13 +13,13 @@ import pytest
 from libtmux import exc
 from libtmux.common import has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
+from libtmux.pane import Pane
 from libtmux.test.retry import retry_until
 from tests.terminal import attached_terminal
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
     from libtmux.common import CmdArg, tmux_cmd
-    from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
 
@@ -1702,6 +1702,31 @@ def test_pane_refresh_raises_when_pane_id_is_none(session: Session) -> None:
         pane.refresh()
 
 
+def test_pane_repr_uses_cached_identity(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject subprocess launches to verify repr and str can run during teardown."""
+    window = session.new_window()
+    pane = window.active_pane
+    assert pane is not None
+    expected = f"Pane({pane.pane_id})"
+
+    def unexpected_process(*args: object, **kwargs: object) -> t.NoReturn:
+        pytest.fail("formatting a pane started a subprocess")
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", unexpected_process)
+        assert repr(pane) == expected
+
+    window.kill()
+
+    with monkeypatch.context() as m:
+        m.setattr(subprocess, "Popen", unexpected_process)
+        assert str(pane) == expected
+        assert repr(pane) == expected
+
+
 class CaptureFlagWarnCase(t.NamedTuple):
     """Test case for capture_pane() 3.7 flag warn-and-ignore paths."""
 
@@ -2089,3 +2114,76 @@ def test_command_error_other_than_a_missing_target_stays_generic(
         pane.send_keys("", copy_mode_cmd="no-such-copy-command", enter=False)
 
     assert type(excinfo.value) is exc.LibTmuxException
+
+
+def test_pane_context_manager_warns_on_unowned_and_respects_kill_on_exit(
+    session: Session,
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    """Unowned ``Pane`` warns on ``with``; ``kill_on_exit`` overrides cleanly."""
+    win = session.new_window(window_name="pane-ctx")
+    created_pane = win.split()
+    assert created_pane.created is True
+    assert created_pane.pane_id is not None
+
+    preserved = Pane.from_pane_id(
+        server=session.server,
+        pane_id=created_pane.pane_id,
+        kill_on_exit=False,
+    )
+    assert preserved.created is False
+    recwarn.clear()
+    with preserved:
+        assert preserved in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert created_pane in win.panes
+
+    looked_up = win.panes.get(pane_id=created_pane.pane_id)
+    assert looked_up is not None
+    assert looked_up.created is False
+    with pytest.warns(FutureWarning, match="kill_on_exit"), looked_up:
+        assert looked_up in win.panes
+    assert created_pane not in win.panes
+
+    keep_owned = win.split(kill_on_exit=False)
+    recwarn.clear()
+    with keep_owned:
+        assert keep_owned in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert keep_owned in win.panes
+
+    assert keep_owned.pane_id is not None
+    explicit_kill = Pane.from_pane_id(
+        server=session.server,
+        pane_id=keep_owned.pane_id,
+        kill_on_exit=True,
+    )
+    recwarn.clear()
+    with explicit_kill:
+        assert explicit_kill in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert keep_owned not in win.panes
+
+    # Exiting a nested Pane context after its enclosing window closed succeeds.
+    disposable_win = session.new_window(window_name="ancestor-closed")
+    with disposable_win.split() as child_pane:
+        assert child_pane.created is True
+        disposable_win.kill()
+    assert disposable_win not in session.windows
+
+    # Pane.break_pane() marks newly split windows created, not 1-pane relinks.
+    split_for_break = win.split(shell="sleep 30")
+    recwarn.clear()
+    with split_for_break.break_pane(window_name="broken-owned") as broken_win:
+        assert broken_win.created is True
+        assert broken_win in session.windows
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert broken_win not in session.windows
+
+    solo_win = session.new_window(window_name="solo-before-break")
+    solo_pane = solo_win.active_pane
+    assert solo_pane is not None
+    relinked = solo_pane.break_pane(window_name="solo-relinked")
+    assert relinked.window_id == solo_win.window_id
+    assert relinked.created is False
+    relinked.kill()

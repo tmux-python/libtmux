@@ -11,6 +11,8 @@ import inspect
 import logging
 import os
 import pathlib
+import re
+import secrets
 import shutil
 import subprocess
 import typing as t
@@ -22,6 +24,7 @@ from libtmux._internal.env import (
     TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
+    inherited_tmux_socket_path,
     resolve_ambient_socket_path,
     resolve_socket_path,
     socket_path_from_env,
@@ -37,7 +40,9 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_unusable_tmux,
+    _raw_streams,
     _resolve_timeout,
+    _tmux_needs_utf8_flag,
     _validate_timeout,
     get_version,
     has_gte_version,
@@ -45,7 +50,7 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import OptionScope
-from libtmux.formats import Format
+from libtmux.formats import Format, _session_lookup_format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import fetch_objs, get_output_format, parse_output
 from libtmux.pane import Pane
@@ -66,24 +71,56 @@ if t.TYPE_CHECKING:
     import types
     from typing import Self, TypeAlias
 
-    from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
+    from libtmux.neo import ListCmd, ListExtraArgs, OutputRaw, OutputsRaw
+    from libtmux.session_creation import FoundOrCreated
 
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
 
+_NEW_SESSION_REPLY_PREFIX = "libtmux-session|"
+
+
+def _parse_new_session_reply(
+    proc: tmux_cmd, fields: tuple[str, ...], tmux_version: str
+) -> OutputRaw:
+    """Parse the creation record before any output from the after hook."""
+    streams = _raw_streams(proc)
+    if streams is None:
+        # Custom command results can still provide their original text view.
+        text = "\n".join(proc.stdout)
+        if not text.startswith(_NEW_SESSION_REPLY_PREFIX):
+            return parse_output(text, "list-sessions", tmux_version)
+        raw = (text + "\n").encode("utf-8", errors="surrogateescape")
+    else:
+        raw, _ = streams
+
+    prefix = _NEW_SESSION_REPLY_PREFIX.encode("ascii")
+    values = raw.removeprefix(prefix).split(b"|", len(fields))
+    if (
+        raw.startswith(prefix)
+        and len(values) == len(fields) + 1
+        and values[-1].startswith(b"\n")
+        and re.fullmatch(rb"\$[0-9]+", values[fields.index("session_id")])
+    ):
+        return {
+            field: value.replace(b"!p", b"|")
+            .replace(b"!e", b"!")
+            .decode("utf-8", errors="surrogateescape")
+            for field, value in zip(fields, values[:-1], strict=True)
+        }
+    msg = "tmux output could not be parsed: expected a complete creation reply"
+    raise exc.LibTmuxException(msg, subcommand="new-session")
+
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
-    """Return True if the error indicates the tmux server is not running.
+    """Return True if the error indicates the tmux server is not running."""
+    return exc.is_daemon_not_running_error(stderr_text)
 
-    tmux signals this in two ways:
-    1. "no server running" (socket exists but no daemon is listening)
-    2. "error connecting to ... (No such file or directory)" (socket file is missing)
-    """
-    return "no server running" in stderr_text or (
-        "error connecting to" in stderr_text
-        and "No such file or directory" in stderr_text
-    )
+
+def _is_sessionless_server_list_miss(error: BaseException) -> bool:
+    """Return True when a server-wide list saw a live 0-session daemon."""
+    return isinstance(error, exc.LibTmuxException) and "no current target" in str(error)
 
 
 def _fetch_or_empty(
@@ -93,12 +130,9 @@ def _fetch_or_empty(
     # Match `fetch_objs(filter=...)` keyword name — https://docs.astral.sh/ruff/rules/builtin-argument-shadowing/
     filter: str | Format | None = None,  # noqa: A002
 ) -> OutputsRaw:
-    """Wrap :func:`fetch_objs`: treat a not-yet-started server as empty.
+    """Wrap :func:`fetch_objs`: treat a not-yet-started or 0-session server as empty.
 
-    A fresh :class:`~libtmux.Server` can be introspected via
-    :attr:`Server.sessions`, :attr:`Server.windows`, etc. before the
-    daemon is up. Other tmux errors, such as socket permission
-    failures, still propagate.
+    Other tmux errors, such as socket permission failures, still propagate.
     """
     try:
         return fetch_objs(
@@ -110,7 +144,7 @@ def _fetch_or_empty(
     except exc.TmuxCommandTimeout:
         raise
     except exc.LibTmuxException as e:
-        if e.args and _is_daemon_not_up_error(str(e.args[0])):
+        if exc.is_daemon_not_running_error(e) or _is_sessionless_server_list_miss(e):
             return []
         raise
 
@@ -224,108 +258,6 @@ class Server(
     ``socket_name`` of your own gives a separate server that leaves that one
     alone.
 
-    **What is on here.** Members group by what you reach for them to do.
-
-    **Connecting.** ``config_file`` and ``colors`` pass through to every tmux
-    command and ``tmux_bin`` names the binary; the socket and these settings
-    read back as :attr:`Server.socket_name`, :attr:`Server.socket_path`,
-    :attr:`Server.config_file`, :attr:`Server.colors` and
-    :attr:`Server.tmux_bin`. :meth:`Server.from_env` addresses the server this
-    process is already running inside. :meth:`Server.is_alive` answers whether
-    a server is listening, and :meth:`Server.raise_if_dead` raises when none
-    is. :meth:`Server.start_server` starts a server without a session, which
-    tmux ends again at once under its default ``exit-empty`` setting.
-
-    **Finding one thing.** :meth:`Server.has_session` takes a session name and
-    answers ``True`` or ``False``. For the object itself, look it up in a list
-    with :meth:`~libtmux._internal.query_list.QueryList.get`, as in
-    ``server.sessions.get(session_id="$1", default=None)``. Without
-    ``default``, a miss raises :exc:`~libtmux.exc.ObjectDoesNotExist`.
-
-    **Listing everything.** :attr:`Server.sessions`, :attr:`Server.windows`,
-    and :attr:`Server.panes` list everything on the server.
-    :attr:`Server.clients` lists the attached terminals as
-    :class:`~libtmux.Client` objects, and :attr:`Server.attached_sessions`
-    lists the sessions that have a client on them. Each is a
-    :class:`~libtmux._internal.query_list.QueryList`.
-    :meth:`Server.list_clients` returns tmux's raw lines for the same clients.
-
-    An empty list can mean "nothing there" or "no server". When nothing is
-    listening, all five lists read as empty, and :attr:`Server.sessions`,
-    :attr:`Server.clients`, and :attr:`Server.attached_sessions` also read as
-    empty on any other tmux failure instead of raising.
-    :meth:`Server.list_clients` raises :exc:`~libtmux.exc.LibTmuxException`
-    instead. Check :meth:`Server.is_alive`, or call
-    :meth:`Server.raise_if_dead` to get an exception.
-
-    **Querying things and getting around.**
-    :meth:`~libtmux._internal.query_list.QueryList.filter` and
-    :meth:`~libtmux._internal.query_list.QueryList.get` select from any of
-    those lists by field lookup in Python (see :ref:`querylist-filtering`).
-    :meth:`Server.search_sessions`, :meth:`Server.search_windows`, and
-    :meth:`Server.search_panes` hand tmux a filter instead, so the rows it
-    rejects never become objects (see :ref:`native-filtering`); a malformed
-    filter matches nothing and reports no error. To move between levels, go
-    down with :attr:`Session.windows` and :attr:`Window.panes`, up with
-    :attr:`Pane.window`, :attr:`Pane.session`, and :attr:`Window.session`, and
-    to whatever has focus with :attr:`Session.active_window`,
-    :attr:`Session.active_pane`, and :attr:`Window.active_pane` (see
-    :ref:`traversal`).
-
-    **Changing things.** :meth:`Server.new_session` creates a session.
-    :meth:`Server.kill_session` ends one; a bare name that matches no session
-    exactly falls back to a prefix match, so pass ``=name`` to match one
-    session exactly. :meth:`Server.kill` ends the
-    server and every session on it; leaving a ``with`` block leaves the
-    server running unless :attr:`Server.kill_on_exit` is set (see
-    :ref:`context_managers`). With no socket
-    named, that server is your default tmux.
-
-    **Options and hooks.** :meth:`Server.show_option`,
-    :meth:`Server.show_options`, :meth:`Server.set_option`, and
-    :meth:`Server.unset_option` read and write server options.
-    :meth:`Server.show_hook`, :meth:`Server.show_hooks`,
-    :meth:`Server.set_hook`, :meth:`Server.set_hooks`,
-    :meth:`Server.unset_hook`, and :meth:`Server.run_hook` do the same for
-    hooks. Both default to the server scope, through
-    :attr:`Server.default_option_scope` and :attr:`Server.default_hook_scope`
-    (see :ref:`options-and-hooks`). The server's global environment is
-    :meth:`Server.show_environment`, :meth:`Server.getenv`,
-    :meth:`Server.set_environment`, :meth:`Server.unset_environment`, and
-    :meth:`Server.remove_environment`.
-
-    **Everything else tmux keeps.** Paste buffers are
-    :meth:`Server.set_buffer`, :meth:`Server.show_buffer`,
-    :meth:`Server.list_buffers`, :meth:`Server.delete_buffer`,
-    :meth:`Server.save_buffer`, and :meth:`Server.load_buffer`. Key bindings
-    are :meth:`Server.bind_key`, :meth:`Server.unbind_key`, and
-    :meth:`Server.list_keys`. :meth:`Server.list_commands` lists the commands
-    tmux knows and :meth:`Server.source_file` loads a configuration file.
-    :meth:`Server.run_shell` and :meth:`Server.if_shell` run shell commands,
-    :meth:`Server.wait_for` waits on, signals, or locks a channel, and
-    :meth:`Server.server_access` manages which users may attach. The message
-    log is :meth:`Server.show_messages`; :meth:`Server.display_message` shows
-    a message, or with ``get_text=True`` returns the expanded text. The prompt
-    history is :meth:`Server.show_prompt_history` and
-    :meth:`Server.clear_prompt_history`.
-
-    **Things that need a terminal.** These need a terminal or other attached
-    client and raise :exc:`~libtmux.exc.LibTmuxException` without one:
-    :meth:`Server.attach_session`, :meth:`Server.switch_client`,
-    :meth:`Server.detach_client`, :meth:`Server.detach_all_clients`,
-    :meth:`Server.lock_client`, :meth:`Server.suspend_client`,
-    :meth:`Server.refresh_client`, :meth:`Server.display_menu`,
-    :meth:`Server.command_prompt`, and :meth:`Server.confirm_before`.
-    :meth:`Server.display_menu` needs a real terminal; a control-mode client
-    does not count. :meth:`Server.lock_server` locks every attached client and
-    does nothing when there are none. See :ref:`clients`.
-
-    Anything tmux can do that is not listed here goes through
-    :meth:`Server.cmd`. It runs any tmux command against this server and
-    returns a :class:`~libtmux.common.tmux_cmd` holding ``stdout``,
-    ``stderr``, and ``returncode``; a tmux error shows up there instead of
-    being raised.
-
     A tmux socket is a UNIX domain socket, so its path is capped by
     ``sockaddr_un`` -- 107 bytes on Linux, 103 on macOS. An explicit
     *socket_path* is handed to tmux unchanged, so it is measured here and an
@@ -345,73 +277,90 @@ class Server(
     of its own; it records the socket and settings every later call uses.
     :meth:`~libtmux.Server.from_env` reads ``$TMUX`` without a subprocess, raises
     :exc:`~libtmux.exc.NotInsideTmux` when it is unset, and does not check that the
-    server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and never
-    raises, where :meth:`~libtmux.Server.raise_if_dead` raises
-    :exc:`~libtmux.exc.TmuxCommandNotFound`,
+    server is alive. :meth:`~libtmux.Server.connect_or_start` connects to a
+    running daemon or starts a sessionless one with ``exit-empty off`` and
+    reports :attr:`~libtmux.Server.created`. :meth:`~libtmux.Server.is_alive`
+    answers a bool and never raises, where :meth:`~libtmux.Server.raise_if_dead`
+    raises :exc:`~libtmux.exc.TmuxCommandNotFound`,
     :exc:`~libtmux.exc.TmuxCommandTimeout`, or
     :class:`subprocess.CalledProcessError`.
 
     - Name a server: :class:`~libtmux.Server`, :meth:`~libtmux.Server.from_env`
     - Is anything listening: :meth:`~libtmux.Server.is_alive`,
       :meth:`~libtmux.Server.raise_if_dead`
-    - Start the daemon: :meth:`~libtmux.Server.start_server`
+    - Connect or start a daemon: :meth:`~libtmux.Server.connect_or_start`,
+      :meth:`~libtmux.Server.start_server`
 
     **Finding one thing.** Each ``from_*_id`` constructor asks tmux for one object
     and raises :exc:`~libtmux.exc.TmuxObjectDoesNotExist` when it is not there.
     ``get`` on a listing returns exactly one match, and raises
     :exc:`~libtmux.exc.ObjectDoesNotExist` for none unless a default is passed,
     and :exc:`~libtmux.exc.MultipleObjectsReturned` for several.
-    :meth:`~libtmux.Server.has_session` answers a bool, matches the name exactly
-    unless ``exact=False``, and raises :exc:`~libtmux.exc.BadSessionName` for an
-    empty name or one holding a period or colon.
+    :meth:`~libtmux.Server.has_session_strict` confirms whether a responding
+    daemon holds an exact literal session name and raises
+    :exc:`~libtmux.exc.TmuxSessionLookupError` when the daemon is unreachable;
+    :meth:`~libtmux.Server.has_session` answers a lenient bool.
 
     - By ID: :meth:`~libtmux.Session.from_session_id`,
       :meth:`~libtmux.Window.from_window_id`, :meth:`~libtmux.Pane.from_pane_id`
     - One match from a listing:
       :meth:`~libtmux._internal.query_list.QueryList.get`
-    - Exists, without returning it: :meth:`~libtmux.Server.has_session`
+    - Exists, without returning it: :meth:`~libtmux.Server.has_session_strict`,
+      :meth:`~libtmux.Server.has_session`
 
     **Listing everything.** Each access reads tmux again and returns a
     :class:`~libtmux._internal.query_list.QueryList`, so a list you keep is a
-    snapshot. :attr:`~libtmux.Server.sessions` and :attr:`~libtmux.Server.clients`
-    answer an empty list when the tmux command fails — except on
+    snapshot. All five list properties (:attr:`~libtmux.Server.sessions`,
+    :attr:`~libtmux.Server.windows`, :attr:`~libtmux.Server.panes`,
+    :attr:`~libtmux.Server.clients`, and
+    :attr:`~libtmux.Server.attached_sessions`) answer an empty list and log one
+    ``ERROR`` record when the tmux command fails — except on
     :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout is
-    configured — so tell "no sessions" from "tmux unreachable" with
-    :meth:`~libtmux.Server.is_alive`. :attr:`~libtmux.Server.windows` and
-    :attr:`~libtmux.Server.panes` answer empty only while the daemon is not up and
-    raise on other tmux errors. Windows and panes span every session.
+    configured — so tell "empty" from "tmux unreachable" with
+    :meth:`~libtmux.Server.is_alive` or :meth:`~libtmux.Server.raise_if_dead`.
+    Windows and panes span every session.
 
     - Listings: :attr:`~libtmux.Server.sessions`, :attr:`~libtmux.Server.windows`,
       :attr:`~libtmux.Server.panes`, :attr:`~libtmux.Server.clients`
     - With a client attached: :attr:`~libtmux.Server.attached_sessions`
 
-    **Filtering.** ``filter`` on a listing runs in Python against the full list.
-    The ``search_*`` methods hand tmux a ``-f`` format expression instead, and tmux
-    drops rows before any object is built. A malformed expression expands to empty
-    and hides every row without an error.
+    **Filtering.** ``filter`` on a listing runs in Python against the full list,
+    and :ref:`traversal` covers moving between levels. The ``search_*`` methods
+    hand tmux a ``-f`` format expression instead (see :ref:`native-filtering`
+    and :ref:`querylist-filtering`), and tmux drops rows before any object is
+    built. A malformed expression expands to empty and hides every row without
+    an error.
 
     - In Python: :meth:`~libtmux._internal.query_list.QueryList.filter`
     - In tmux: :meth:`~libtmux.Server.search_sessions`,
       :meth:`~libtmux.Server.search_windows`, :meth:`~libtmux.Server.search_panes`
 
-    **Creating and destroying.** :meth:`~libtmux.Server.new_session` creates a
-    detached session and returns it. A name already in use raises
-    :exc:`~libtmux.exc.TmuxSessionExists` unless ``kill_session=True``.
+    **Creating, reusing, and destroying.** :meth:`~libtmux.Server.new_session`
+    creates a detached session and returns it;
+    :meth:`~libtmux.Server.get_or_create_session` returns an existing exact
+    match or creates one; and :meth:`~libtmux.Server.find_or_create_session`,
+    :meth:`~libtmux.Server.create_session`, and
+    :meth:`~libtmux.Server.reuse_session` return :class:`~libtmux.FoundOrCreated`
+    wrappers carrying explicit cleanup receipts (see :ref:`context_managers`).
     :meth:`~libtmux.Server.kill_session` passes its target to tmux, which matches
-    it with ``fnmatch(3)``, so ``asdf`` also kills ``asdfasd``.
+    it with ``fnmatch(3)``, so pass ``=name`` to match one session exactly.
     :meth:`~libtmux.Server.kill` stops the server and returns quietly when no
     daemon is running.
 
-    - New session: :meth:`~libtmux.Server.new_session`
+    - Create or reuse: :meth:`~libtmux.Server.new_session`,
+      :meth:`~libtmux.Server.get_or_create_session`,
+      :meth:`~libtmux.Server.find_or_create_session`,
+      :meth:`~libtmux.Server.create_session`,
+      :meth:`~libtmux.Server.reuse_session`
     - Kill one session: :meth:`~libtmux.Server.kill_session`
     - Stop the server: :meth:`~libtmux.Server.kill`
 
     **Clients.** :attr:`~libtmux.Server.clients` returns typed
     :class:`~libtmux.Client` objects and :meth:`~libtmux.Server.list_clients`
-    returns tmux's raw lines. Switching and attaching take a session name, which
-    raises :exc:`~libtmux.exc.BadSessionName` when it is empty or holds a period
-    or colon. Locking the server, and refreshing, suspending or locking a client,
-    need an attached client.
+    returns tmux's raw lines (see :ref:`clients`). Switching and attaching take
+    a session name, which raises :exc:`~libtmux.exc.BadSessionName` when it is
+    empty or holds a period or colon. Locking the server, and refreshing,
+    suspending or locking a client, need an attached client.
 
     - Listing: :attr:`~libtmux.Server.clients`,
       :meth:`~libtmux.Server.list_clients`
@@ -424,11 +373,12 @@ class Server(
     - Lock the server: :meth:`~libtmux.Server.lock_server`
 
     **Options, hooks and environment.** These calls come from mixins and act on
-    the server scope by default. The option and hook setters return the object, so
-    calls chain, and an unknown or invalid option or hook name raises
-    :exc:`~libtmux.exc.OptionError` or one of its subclasses. The environment
-    calls act on the server's global environment, and the setters raise
-    :exc:`ValueError` when tmux reports an error.
+    the server scope by default (see :ref:`options-and-hooks`). The option and
+    hook setters return the object, so calls chain, and an unknown or invalid
+    option or hook name raises :exc:`~libtmux.exc.OptionError` or one of its
+    subclasses. The environment calls act on the server's global environment,
+    and the setters raise :exc:`~libtmux.exc.TmuxEnvironmentError` when tmux
+    reports an error.
 
     - Options: :meth:`~libtmux.Server.show_options`,
       :meth:`~libtmux.Server.show_option`, :meth:`~libtmux.Server.set_option`,
@@ -521,7 +471,7 @@ class Server(
     Window(@1 1:..., Session($1 ...))
 
     >>> server.sessions[0].active_pane
-    Pane(%1 Window(@1 1:..., Session($1 ...)))
+    Pane(%1)
 
     Look one session up in the list. With ``default=None`` a miss gives
     ``None``:
@@ -658,6 +608,7 @@ class Server(
             _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
+        self._created: bool = False
         self._windows: list[WindowDict] = []
         self._panes: list[PaneDict] = []
 
@@ -674,6 +625,23 @@ class Server(
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
+        else:
+            inherited = inherited_tmux_socket_path()
+            if inherited is not None:
+                default_socket = resolve_socket_path()
+                normalized = inherited.parent.resolve() / inherited.name
+                if normalized != default_socket:
+                    warnings.warn(
+                        "Server() without socket_name or socket_path "
+                        f"currently follows $TMUX ({inherited}) instead of "
+                        f"the default server ({default_socket}); a future "
+                        "release will target the default server. Use "
+                        "Server.from_env() to connect to $TMUX, or "
+                        "Server(socket_name='default') to target the default "
+                        "server now.",
+                        FutureWarning,
+                        stacklevel=2,
+                    )
 
         if config_file:
             self.config_file = config_file
@@ -683,6 +651,135 @@ class Server(
 
         if on_init is not None:
             on_init(self)
+
+    @property
+    def created(self) -> bool:
+        """Whether the last :meth:`connect_or_start` started this daemon."""
+        return self._created
+
+    def connect_or_start(
+        self,
+        *,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> Self:
+        """Connect to a running tmux server or start a sessionless one.
+
+        Starts the server in one tmux invocation when absent and sets
+        ``exit-empty off`` only on a daemon this call started, keeping an
+        already-running server's sessions, options, and environment unchanged.
+        Sets :attr:`created` to ``True`` when this call started the daemon and
+        ``False`` when it joined one that was already running.
+
+        Parameters
+        ----------
+        timeout : float or None, optional
+            Positive finite seconds for the startup probe, or ``None`` to wait
+            indefinitely. When omitted, inherits :attr:`Server.timeout`.
+
+        Returns
+        -------
+        :class:`Server`
+            This server handle, guaranteed live even with zero sessions.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.LibTmuxException`
+            When tmux reports an error or fails to return a startup receipt.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When *timeout* elapses before the startup command finishes.
+        :exc:`~libtmux.exc.TmuxCommandNotFound`
+            When the tmux binary cannot be found or executed.
+        :exc:`~libtmux.exc.SocketPathTooLong`
+            When the socket path exceeds the UNIX socket address limit.
+        NotImplementedError
+            When :meth:`Server.cmd` has been overridden on the class or handle.
+
+        Examples
+        --------
+        >>> from libtmux.server import Server as TmuxServer
+        >>> sock_name = f"demo_{server.socket_name}"
+        >>> fresh = TmuxServer(socket_name=sock_name)
+        >>> fresh.is_alive()
+        False
+        >>> _ = fresh.connect_or_start()
+        >>> fresh.is_alive(), fresh.created, list(fresh.sessions)
+        (True, True, [])
+        >>> joined = TmuxServer(socket_name=sock_name).connect_or_start()
+        >>> joined.created
+        False
+        >>> fresh.kill()
+
+        .. versionadded:: 0.71.0
+        """
+        if _server_cmd_is_overridden(self):
+            msg = "connect_or_start() requires the stock native Server.cmd dispatcher"
+            raise NotImplementedError(msg)
+
+        effective_timeout = _resolve_timeout(timeout, self._timeout)
+        svr_args: list[str | int] = [*self._socket_args()]
+        if self.config_file:
+            svr_args.insert(0, f"-f{self.config_file}")
+        if self.colors:
+            if self.colors == 256:
+                svr_args.insert(0, "-2")
+            elif self.colors == 88:
+                svr_args.insert(0, "-8")
+            else:
+                raise exc.UnknownColorOption
+
+        nonce = secrets.token_hex(16)
+        proof_var = f"LIBTMUX_PROOF_{nonce}"
+        created_marker = f"libtmux-connect-{nonce}:created"
+        existing_marker = f"libtmux-connect-{nonce}:existing"
+
+        client_env = {**os.environ, proof_var: nonce}
+        if self.socket_name is not None or self.socket_path is not None:
+            client_env.pop("TMUX", None)
+            client_env.pop("TMUX_PANE", None)
+        if _tmux_needs_utf8_flag(client_env):
+            svr_args.insert(0, "-u")
+
+        proc = tmux_cmd(
+            *svr_args,
+            "start-server",
+            ";",
+            "if-shell",
+            "-F",
+            f"#{{==:#{{{proof_var}}},{nonce}}}",
+            (
+                f"set-option -s exit-empty off ; "
+                f"set-environment -gr {proof_var} ; "
+                f"display-message -p {created_marker}"
+            ),
+            f"display-message -p {existing_marker}",
+            tmux_bin=self.tmux_bin,
+            timeout=effective_timeout,
+            env=client_env,
+        )
+
+        raise_if_stderr(proc, "start-server")
+        if proc.returncode != 0:
+            msg = f"tmux exited with status {proc.returncode}"
+            raise exc.LibTmuxException(msg, subcommand="start-server")
+
+        saw_created = created_marker in proc.stdout
+        saw_existing = existing_marker in proc.stdout
+        if saw_created and not saw_existing:
+            self._created = True
+            logger.info(
+                "server started",
+                extra=object_extra(
+                    "start-server",
+                    socket=self.socket_path or self.socket_name,
+                ),
+            )
+        elif saw_existing and not saw_created:
+            self._created = False
+        else:
+            msg = "tmux did not return a valid server startup receipt"
+            raise exc.LibTmuxException(msg, subcommand="start-server")
+
+        return self
 
     @property
     def timeout(self) -> float | None:
@@ -1059,7 +1156,7 @@ class Server(
 
         >>> Pane.from_pane_id(pane_id=window.cmd(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=window.server)
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
 
         Bound a blocking command with a per-call timeout:
 
@@ -1158,7 +1255,9 @@ class Server(
         return self.sessions.filter(session_attached__noeq="1")
 
     def has_session(self, target_session: str, exact: bool = True) -> bool:
-        """Return True if session exists.
+        """Check whether tmux resolves a session target.
+
+        Use :meth:`has_session_strict` when a negative answer must confirm absence.
 
         Parameters
         ----------
@@ -1184,6 +1283,84 @@ class Server(
         proc = self.cmd("has-session", target=target_session)
 
         return bool(not proc.returncode)
+
+    def has_session_strict(self, session_name: str) -> bool:
+        """Check whether the responding tmux server has this literal session name.
+
+        A successful reply returns ``True`` for an exact match and ``False``
+        for a missing name, including when the server has no sessions. The
+        comparison uses the name as stored by tmux. For example, ``"$1"``
+        refers to a session named ``"$1"``. The result describes the daemon
+        that answered this call and can change immediately afterward.
+
+        Parameters
+        ----------
+        session_name : str
+            Exact literal session name to query on the server.
+
+        Returns
+        -------
+        bool
+            ``True`` when *session_name* exists on the responding server, and
+            ``False`` when the server answers without a matching session.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.BadSessionName`
+            When the name contains a null byte or cannot be encoded as UTF-8.
+        :exc:`~libtmux.exc.TmuxSessionLookupError`
+            When the client reports a failure or the reply is malformed.
+            A command override that returns only decoded lines also raises.
+            A name near tmux's command size limit can exceed it when quoted.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            When the command exceeds :attr:`timeout`.
+        :exc:`~libtmux.exc.TmuxCommandNotFound`
+            When the client executable cannot be found or executed.
+        :exc:`~libtmux.exc.SocketPathTooLong`
+            When the socket path cannot fit in a UNIX socket address.
+        OSError
+            When the operating system rejects the client launch for another reason.
+
+        Examples
+        --------
+        >>> _ = server.new_session("worker-live")
+        >>> server.has_session_strict("worker-live")
+        True
+        >>> server.has_session_strict("worker")
+        False
+
+        .. versionadded:: 0.71.0
+        """
+        if "\0" in session_name:
+            raise exc.BadSessionName(reason="contains a null byte")
+
+        try:
+            session_name.encode("utf-8", errors="surrogateescape")
+        except UnicodeEncodeError as error:
+            raise exc.BadSessionName(reason="cannot be encoded as UTF-8") from error
+
+        format_arg = _format_text(_session_lookup_format(session_name))
+        proc = self.cmd("display-message", "-p", "-F", format_arg)
+        streams = _raw_streams(proc)
+        if proc.returncode == 0 and streams in ((b"0\n", b""), (b"1\n", b"")):
+            return streams == (b"1\n", b"")
+
+        if proc.stderr:
+            diagnostic = "\n".join(proc.stderr)
+        elif proc.returncode != 0:
+            diagnostic = f"tmux exited with status {proc.returncode}"
+        elif streams is None:
+            diagnostic = "command did not return raw session lookup output"
+        else:
+            diagnostic = "unexpected session lookup reply"
+        message = f"{self!r} ({diagnostic})"
+        raise exc.TmuxSessionLookupError(
+            message,
+            argv=proc.cmd,
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+        )
 
     def kill(self) -> None:
         """Kill tmux server.
@@ -2363,8 +2540,11 @@ class Server(
     def start_server(self) -> None:
         """Start the tmux server via ``$ tmux start-server``.
 
-        Usually not needed since the server starts automatically on first
-        session creation.
+        Under tmux's default ``exit-empty on``, a server started without
+        sessions exits as soon as this client disconnects. Call
+        :meth:`connect_or_start` to keep a sessionless server alive so global
+        options, environment variables, and hooks can be configured before the
+        first session.
 
         >>> server.start_server()
         """
@@ -3043,6 +3223,8 @@ class Server(
         True
         """
         proc = self.cmd("list-clients")
+        if proc.stderr == ["no current target"]:
+            return []
 
         raise_if_stderr(proc, "list-clients")
 
@@ -3117,17 +3299,22 @@ class Server(
         window_command: str | None = None,
         x: int | DashLiteral | None = None,
         y: int | DashLiteral | None = None,
-        environment: dict[str, str] | None = None,
+        environment: t.Mapping[str, str] | None = None,
         *args: object,
         detach_others: bool | None = None,
         no_size: bool | None = None,
         client_flags: str | None = None,
+        kill_on_exit: bool | None = None,
         **kwargs: object,
     ) -> Session:
         """Create new session, returns new :class:`Session`.
 
-        Uses ``-P`` flag to print session info, ``-F`` for return formatting
-        returns new Session object.
+        The ID, name, and working directory come from the creation reply.
+        The path preserves embedded line feeds. tmux 3.4, 3.5, and 3.5a
+        render carriage returns as a backslash followed by the letter r.
+        Output printed by an ``after-new-session`` hook follows the record.
+        When the client reports failure, the daemon may already have created
+        the session. The method sends the creation command once.
 
         ``$ tmux new-session -d`` will create the session in the background
         ``$ tmux new-session -Ad`` will move to the session name if it already
@@ -3186,6 +3373,9 @@ class Server(
             ``read-only``.
 
             .. versionadded:: 0.56
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills this session.
+            ``None`` (the default) follows :attr:`Session.created`.
 
         Returns
         -------
@@ -3258,7 +3448,10 @@ class Server(
 
         try:
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
-            _fields, format_string = get_output_format("list-sessions", tmux_version)
+            fields, _ = get_output_format("list-sessions", tmux_version)
+            format_string = _NEW_SESSION_REPLY_PREFIX + "".join(
+                f"#{{s/!/!e/;s/[|]/!p/:{field}}}|" for field in fields
+            )
 
             tmux_args: tuple[str | int, ...] = (
                 "-P",
@@ -3304,26 +3497,39 @@ class Server(
             if window_command:
                 tmux_args += (escape_trailing_separator(window_command),)
 
+            subcmd = (
+                ("-u", "new-session") if _tmux_needs_utf8_flag() else ("new-session",)
+            )
             if not attach:
                 if self._timeout is not None:
                     _ensure_server_cmd_supports_timeout(self)
-                proc = self.cmd("new-session", *tmux_args)
+                proc = self.cmd(*subcmd, *tmux_args)
             elif _should_omit_unbounded_timeout(self):
-                proc = self.cmd("new-session", *tmux_args)
+                proc = self.cmd(*subcmd, *tmux_args)
             else:
-                proc = self.cmd("new-session", *tmux_args, timeout=None)
+                proc = self.cmd(*subcmd, *tmux_args, timeout=None)
 
             raise_if_stderr(proc, "new-session")
 
-            session_stdout = proc.stdout[0]
+            if proc.returncode != 0:
+                msg = (
+                    f"tmux exited with status {proc.returncode}. "
+                    "The server may have created a session."
+                )
+                raise exc.LibTmuxException(msg, subcommand="new-session")
+
+            session_data = _parse_new_session_reply(proc, fields, tmux_version)
 
         finally:
             if env:
                 os.environ["TMUX"] = env
 
-        session_data = parse_output(session_stdout, "list-sessions", tmux_version)
-
-        session = Session(server=self, **session_data)
+        session = Session(
+            server=self,
+            kill_on_exit=kill_on_exit,
+            _created=True,
+            **session_data,
+        )
 
         logger.info(
             "session created",
@@ -3336,6 +3542,276 @@ class Server(
         )
 
         return session
+
+    def get_or_create_session(
+        self,
+        session_name: str,
+        *,
+        start_directory: StrPath | Format | None = None,
+        window_name: str | Format | None = None,
+        window_command: str | None = None,
+        environment: t.Mapping[str, str] | None = None,
+        kill_on_exit: bool | None = None,
+    ) -> Session:
+        """Return the session named *session_name*, creating it if absent.
+
+        Session names are unique in tmux. When another caller creates the
+        session between the lookup and :meth:`new_session`, tmux refuses the
+        duplicate and the session it created is returned. The creation arguments
+        apply only when a session is created; an existing session is returned as
+        it is.
+
+        Parameters
+        ----------
+        session_name : str
+            Exact name to look up, and to give a new session.
+        start_directory : str, PathLike or Format, optional
+            Working directory of a new session.
+        window_name : str or Format, optional
+            Name of a new session's first window.
+        window_command : str, optional
+            Command a new session's first window runs.
+        environment : Mapping[str, str], optional
+            Environment variables for a new session.
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the returned
+            session. ``None`` (the default) follows :attr:`Session.created`.
+
+        See Also
+        --------
+        :meth:`find_or_create_session` : returns a
+            :class:`~libtmux.FoundOrCreated` wrapper carrying a daemon-verified
+            cleanup receipt instead of a bare :class:`Session`.
+
+        Examples
+        --------
+        >>> build = server.get_or_create_session("get-or-create-build")
+        >>> server.get_or_create_session("get-or-create-build") == build
+        True
+        >>> build.kill()
+
+        .. versionadded:: 0.71.0
+        """
+        session_check_name(session_name)
+        existing = self.search_sessions().get(session_name=session_name, default=None)
+        if existing is not None:
+            if kill_on_exit is not None:
+                existing.kill_on_exit = kill_on_exit
+            return existing
+        try:
+            return self.new_session(
+                session_name=session_name,
+                start_directory=start_directory,
+                window_name=window_name,
+                window_command=window_command,
+                environment=environment,
+                kill_on_exit=kill_on_exit,
+            )
+        except exc.TmuxCommandTimeout:
+            raise
+        except exc.LibTmuxException as error:
+            refused = isinstance(error, exc.TmuxSessionExists) or (
+                "duplicate session" in str(error)
+            )
+            if not refused:
+                raise
+            existing = self.search_sessions().get(
+                session_name=session_name,
+                default=None,
+            )
+            if existing is None:
+                raise
+            if kill_on_exit is not None:
+                existing.kill_on_exit = kill_on_exit
+            return existing
+
+    def create_session(
+        self,
+        session_name: str,
+        *,
+        start_directory: StrPath | None = None,
+        window_name: str | None = None,
+        window_command: str | None = None,
+        environment: t.Mapping[str, str] | None = None,
+    ) -> FoundOrCreated[Session]:
+        """Create a detached session and retain its receipt-backed cleanup handle.
+
+        Requires tmux 3.3a+ and the stock native :meth:`cmd` dispatcher.
+        Transport failures propagate without retry because a command without a
+        receipt cannot authorize automatic cleanup.
+
+        Parameters
+        ----------
+        session_name : str
+            Exact literal name without periods, colons, or control characters.
+        start_directory : str or PathLike, optional
+            Initial window directory.
+        window_name : str, optional
+            Literal initial window name.
+        window_command : str, optional
+            Command run by the initial window.
+        environment : Mapping[str, str], optional
+            Session environment. ``LIBTMUX_SESSION_OWNER`` is reserved.
+
+        Returns
+        -------
+        :class:`~libtmux.FoundOrCreated` of :class:`Session`
+            Created session (`created == True`) with ``close()`` and
+            ``preserve()`` controls.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxSessionExists`
+            A session already has this exact name.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            Creation exceeded :attr:`timeout`.
+        :exc:`~libtmux.exc.LibTmuxException`
+            Creation failed or returned no identity receipt.
+        NotImplementedError
+            A custom command dispatcher or engine is installed.
+
+        Examples
+        --------
+        >>> with server.create_session("create-owned", window_command="cat") as s:
+        ...     s.session_name
+        'create-owned'
+        >>> server.has_session("create-owned")
+        False
+
+        .. versionadded:: 0.71.0
+        """
+        from libtmux.session_creation import _acquire_session
+
+        return _acquire_session(
+            self,
+            session_name,
+            "create",
+            start_directory=start_directory,
+            window_name=window_name,
+            window_command=window_command,
+            environment=environment,
+        )
+
+    def reuse_session(self, session_name: str) -> FoundOrCreated[Session]:
+        """Borrow an exact session match without acquiring cleanup responsibility.
+
+        Parameters
+        ----------
+        session_name : str
+            Exact literal name without periods, colons, or control characters.
+
+        Returns
+        -------
+        :class:`~libtmux.FoundOrCreated` of :class:`Session`
+            Borrowed session (`created == False`); ``close()`` and ``with``
+            exit leave the session running.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.ObjectDoesNotExist`
+            No session has this exact name.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            Lookup exceeded :attr:`timeout`.
+        :exc:`~libtmux.exc.LibTmuxException`
+            Lookup failed or session identity changed during acquisition.
+        NotImplementedError
+            A custom command dispatcher or engine is installed.
+
+        Examples
+        --------
+        >>> base = server.new_session("reuse-target", window_command="cat")
+        >>> with server.reuse_session("reuse-target") as borrowed:
+        ...     borrowed.session_id == base.session_id
+        True
+        >>> server.has_session("reuse-target")
+        True
+        >>> base.kill()
+
+        .. versionadded:: 0.71.0
+        """
+        from libtmux.session_creation import _acquire_session
+
+        return _acquire_session(self, session_name, "reuse")
+
+    def find_or_create_session(
+        self,
+        session_name: str,
+        *,
+        start_directory: StrPath | None = None,
+        window_name: str | None = None,
+        window_command: str | None = None,
+        environment: t.Mapping[str, str] | None = None,
+    ) -> FoundOrCreated[Session]:
+        """Borrow an exact session match or create one with receipt-backed cleanup.
+
+        Creation arguments apply only when creating a session. On an exact
+        duplicate-session race, performs one reconciliation lookup bounded to
+        1.0 s (or :attr:`timeout` when shorter).
+
+        Parameters
+        ----------
+        session_name : str
+            Exact literal name without periods, colons, or control characters.
+        start_directory : str or PathLike, optional
+            Initial window directory on creation.
+        window_name : str, optional
+            Literal initial window name on creation.
+        window_command : str, optional
+            Initial window command on creation.
+        environment : Mapping[str, str], optional
+            Initial session environment on creation; ``LIBTMUX_SESSION_OWNER``
+            is reserved.
+
+        Returns
+        -------
+        :class:`~libtmux.FoundOrCreated` of :class:`Session`
+            Matched or created session; only ``created == True`` owns teardown.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxSessionExists`
+            Another creator won and the single reconciliation read missed it.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            Lookup, creation, or conflict reconciliation exceeded its deadline
+            (``__cause__`` retains :exc:`~libtmux.exc.TmuxSessionExists` on
+            reconciliation timeout).
+        :exc:`~libtmux.exc.LibTmuxException`
+            Lookup or creation failed, or identity could not be verified.
+        NotImplementedError
+            A custom command dispatcher or engine is installed.
+
+        See Also
+        --------
+        :meth:`get_or_create_session` : returns a direct :class:`Session`
+            handle without a :class:`~libtmux.FoundOrCreated` wrapper.
+        :meth:`create_session` : strict creation-only variant.
+
+        Examples
+        --------
+        >>> first = server.find_or_create_session("shared-ci", window_command="cat")
+        >>> second = server.find_or_create_session("shared-ci")
+        >>> first.created, second.created
+        (True, False)
+        >>> second.close()
+        >>> server.has_session("shared-ci")
+        True
+        >>> first.close()
+        >>> server.has_session("shared-ci")
+        False
+
+        .. versionadded:: 0.71.0
+        """
+        from libtmux.session_creation import _acquire_session
+
+        return _acquire_session(
+            self,
+            session_name,
+            "find",
+            start_directory=start_directory,
+            window_name=window_name,
+            window_command=window_command,
+            environment=environment,
+        )
 
     #
     # Relations
@@ -3375,17 +3851,27 @@ class Server(
 
         Can be accessed via
         :meth:`.windows.get() <libtmux._internal.query_list.QueryList.get()>` and
-        :meth:`.windows.filter() <libtmux._internal.query_list.QueryList.filter()>`
-        """
-        windows: list[Window] = [
-            Window(server=self, **obj)
-            for obj in _fetch_or_empty(
-                server=self,
-                list_cmd="list-windows",
-                list_extra_args=("-a",),
-            )
-        ]
+        :meth:`.windows.filter() <libtmux._internal.query_list.QueryList.filter()>`.
 
+        Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
+        ``list-windows`` fails, except on :exc:`~libtmux.exc.TmuxCommandTimeout`.
+        """
+        try:
+            windows: list[Window] = [
+                Window(server=self, **obj)
+                for obj in fetch_objs(
+                    server=self,
+                    list_cmd="list-windows",
+                    list_extra_args=("-a",),
+                )
+            ]
+        except exc.TmuxCommandTimeout:
+            raise
+        except (exc.LibTmuxException, OSError) as error:
+            if _is_sessionless_server_list_miss(error):
+                return QueryList([])
+            _log_swallowed_list_error(self, "list-windows", error)
+            return QueryList([])
         return QueryList(windows)
 
     @property
@@ -3394,17 +3880,27 @@ class Server(
 
         Can be accessed via
         :meth:`.panes.get() <libtmux._internal.query_list.QueryList.get()>` and
-        :meth:`.panes.filter() <libtmux._internal.query_list.QueryList.filter()>`
-        """
-        panes: list[Pane] = [
-            Pane(server=self, **obj)
-            for obj in _fetch_or_empty(
-                server=self,
-                list_cmd="list-panes",
-                list_extra_args=("-a",),
-            )
-        ]
+        :meth:`.panes.filter() <libtmux._internal.query_list.QueryList.filter()>`.
 
+        Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
+        ``list-panes`` fails, except on :exc:`~libtmux.exc.TmuxCommandTimeout`.
+        """
+        try:
+            panes: list[Pane] = [
+                Pane(server=self, **obj)
+                for obj in fetch_objs(
+                    server=self,
+                    list_cmd="list-panes",
+                    list_extra_args=("-a",),
+                )
+            ]
+        except exc.TmuxCommandTimeout:
+            raise
+        except (exc.LibTmuxException, OSError) as error:
+            if _is_sessionless_server_list_miss(error):
+                return QueryList([])
+            _log_swallowed_list_error(self, "list-panes", error)
+            return QueryList([])
         return QueryList(panes)
 
     @property
@@ -3443,6 +3939,8 @@ class Server(
         except exc.TmuxCommandTimeout:
             raise
         except (exc.LibTmuxException, OSError) as error:
+            if _is_sessionless_server_list_miss(error):
+                return QueryList([])
             _log_swallowed_list_error(self, "list-clients", error)
             return QueryList([])
         return QueryList(clients)
@@ -3666,7 +4164,9 @@ class Server(
         Inside one, ``$TMUX`` names the socket outright and the directory is
         not consulted:
 
-        >>> with monkeypatch.context() as m:
+        >>> import warnings
+        >>> with warnings.catch_warnings(), monkeypatch.context() as m:
+        ...     warnings.simplefilter("ignore", FutureWarning)
         ...     m.setenv("TMUX", "/tmp/tmux-1000/inherited,8421,0")
         ...     m.setenv("TMUX_TMPDIR", "/usr")
         ...     Server()

@@ -452,14 +452,20 @@ def test_environment_failure_propagates_without_logging(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A translated environment failure remains exception data only."""
+    from libtmux import exc
+
     dead = server.new_session(session_name="logging_dead_environment")
     dead.kill()
 
     with (
         caplog.at_level(logging.ERROR, logger="libtmux.common"),
-        pytest.raises(ValueError),
+        pytest.raises(exc.TmuxEnvironmentError) as exc_info,
     ):
         dead.set_environment("KEY", "value")
+
+    assert isinstance(exc_info.value, exc.LibTmuxException)
+    assert isinstance(exc_info.value, ValueError)
+    assert exc_info.value.subcommand == "set-environment"
 
     assert [
         record for record in caplog.records if record.levelno == logging.ERROR
@@ -542,6 +548,8 @@ def test_loud_apis_preserve_unusable_tmux_diagnostics_without_logging(
     ("accessor", "list_cmd"),
     [
         ("sessions", "list-sessions"),
+        ("windows", "list-windows"),
+        ("panes", "list-panes"),
         ("attached_sessions", "list-sessions"),
         ("clients", "list-clients"),
     ],
@@ -597,6 +605,8 @@ def test_tmux_cmd_unrelated_launch_failure_stays_os_error() -> None:
     ("accessor", "list_cmd"),
     [
         ("sessions", "list-sessions"),
+        ("windows", "list-windows"),
+        ("panes", "list-panes"),
         ("attached_sessions", "list-sessions"),
         ("clients", "list-clients"),
     ],

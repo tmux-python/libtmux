@@ -58,6 +58,11 @@ TARGET_NOT_FOUND_FIXTURES: list[TargetNotFoundFixture] = [
         expected=True,
     ),
     TargetNotFoundFixture(
+        test_id="sessionless-server-target",
+        stderr_text="no current target",
+        expected=True,
+    ),
+    TargetNotFoundFixture(
         test_id="daemon-not-running",
         stderr_text="no server running on /tmp/tmux-1000/default",
         expected=False,
@@ -94,6 +99,19 @@ def test_is_target_not_found_error(
     surfacing as a :exc:`~libtmux.exc.LibTmuxException`.
     """
     assert _is_target_not_found_error(stderr_text) is expected
+    assert exc.is_target_not_found_error(stderr_text) is expected
+
+
+def test_public_error_classifiers_accept_exceptions() -> None:
+    """Public classifiers accept both stderr strings and exception instances."""
+    assert exc.is_daemon_not_running_error(
+        exc.LibTmuxException("no server running on /tmp/s", subcommand="list-sessions")
+    )
+    assert not exc.is_daemon_not_running_error(exc.TmuxCommandNotFound("missing tmux"))
+    assert exc.is_target_not_found_error(exc.TmuxObjectDoesNotExist())
+    assert not exc.is_target_not_found_error(
+        exc.LibTmuxException("error connecting to /tmp/s (Permission denied)")
+    )
 
 
 def test_exit_tokens_are_listed_at_the_minimum_tmux() -> None:
