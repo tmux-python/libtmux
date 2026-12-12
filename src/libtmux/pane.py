@@ -892,14 +892,16 @@ class Pane(
 
                Default changed from True to False.
         literal : bool, optional
-            Send keys literally, default False.
+            Type key names such as ``Enter`` as text. Set ``enter=False`` to
+            omit the final Enter keypress.
         reset : bool, optional
             Reset terminal state before sending keys (``-R`` flag).
 
             .. versionadded:: 0.56
         copy_mode_cmd : str, optional
-            Send a command to copy mode instead of keys (``-X`` flag).
-            When set, *cmd* is ignored.
+            Send a single copy-mode command name (``-X`` flag). This ignores
+            *cmd*. For commands with arguments, such as ``search-forward``,
+            use :meth:`cmd`. See :ref:`sending-format-values`.
 
             .. versionadded:: 0.56
         repeat : int, optional
@@ -907,7 +909,10 @@ class Pane(
 
             .. versionadded:: 0.56
         expand_formats : bool, optional
-            Expand tmux format strings in keys (``-F`` flag).
+            Pass ``-F`` to tmux. Ordinary input such as ``#{pane_id}`` stays
+            unchanged with either setting of *literal*. To type a computed
+            value, render it with :meth:`display_message` and
+            ``get_text=True`` first.
 
             .. versionadded:: 0.56
         hex_keys : bool, optional
