@@ -374,7 +374,8 @@ def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
         m.setenv("TMUX_TMPDIR", str(deep))
         m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
 
-        myserver = Server()
+        with pytest.warns(FutureWarning, match=r"Server\.from_env\(\)"):
+            myserver = Server()
 
         assert myserver._socket_args() == []
         assert myserver.is_alive()

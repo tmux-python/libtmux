@@ -7,6 +7,7 @@ libtmux.exc
 
 from __future__ import annotations
 
+import errno
 import os
 import shlex
 import typing as t
@@ -178,6 +179,77 @@ def _format_command(argv: Sequence[str]) -> str:
     return _escape_control_chars(shlex.join(_redact_env_values(argv)))
 
 
+def _fsencode_utf8(value: StrPath | bytes | os.PathLike[bytes]) -> bytes:
+    """Encode *value* to bytes, falling back to UTF-8 under ASCII C locales."""
+    raw = os.fspath(value)
+    if isinstance(raw, bytes):
+        return raw
+    try:
+        return os.fsencode(raw)
+    except UnicodeEncodeError:
+        return raw.encode("utf-8", errors="surrogateescape")
+
+
+_TARGET_NOT_FOUND_PREFIXES: tuple[str, ...] = (
+    "can't find session:",
+    "can't find window:",
+    "can't find pane:",
+    "can't find client:",
+    "no such session:",
+    "no such window:",
+    "no such pane:",
+    "session not found:",
+)
+_NO_CURRENT_TARGET_LINES: frozenset[str] = frozenset(
+    {
+        "no current target",
+        "no current session",
+        "no current window",
+        "no current pane",
+    }
+)
+
+
+def is_daemon_not_running_error(stderr_text: str) -> bool:
+    """Return True when *stderr_text* reports an unstarted or stopped tmux server."""
+    if not stderr_text:
+        return False
+    first = next(
+        (line.strip() for line in stderr_text.splitlines() if line.strip()),
+        "",
+    )
+    head, sep, rest = first.partition(": ")
+    if sep and head and head[0].islower() and head.replace("-", "").isalnum():
+        first = rest
+    if first.startswith("no server running"):
+        return True
+    if first.startswith("error connecting to "):
+        reasons = {
+            "No such file or directory",
+            "Connection refused",
+            os.strerror(errno.ENOENT),
+            os.strerror(errno.ECONNREFUSED),
+        }
+        return any(f"({reason})" in first for reason in reasons)
+    return False
+
+
+def is_target_not_found_error(stderr_text: str) -> bool:
+    """Return True when *stderr_text* starts with tmux's target-miss diagnostic."""
+    if not stderr_text:
+        return False
+    first = next(
+        (line.strip() for line in stderr_text.splitlines() if line.strip()),
+        "",
+    )
+    head, sep, rest = first.partition(": ")
+    if sep and head and head[0].islower() and head.replace("-", "").isalnum():
+        first = rest
+    return first in _NO_CURRENT_TARGET_LINES or first.startswith(
+        _TARGET_NOT_FOUND_PREFIXES
+    )
+
+
 def _format_query(query: t.Mapping[str, t.Any]) -> str:
     """Render a :meth:`QueryList.get` lookup back as ``key=value`` text.
 
@@ -257,7 +329,61 @@ class DeprecatedError(LibTmuxException):
 
 
 class TmuxSessionExists(LibTmuxException):
-    """Session does not exist in the server."""
+    """Session already exists in the server."""
+
+
+class TmuxEnvironmentError(LibTmuxException, ValueError):
+    """Environment variable name or value is invalid for tmux."""
+
+
+class StaleTmuxOwner(LibTmuxException):
+    """The endpoint now names a daemon other than the one accepted by an owner."""
+
+    def __init__(
+        self,
+        *args: object,
+        identity: object = None,
+        subcommand: str | None = None,
+    ) -> None:
+        self.identity = identity
+        super().__init__(*args, subcommand=subcommand)
+
+
+class CreationCleanupError(LibTmuxException):
+    """Raised when both a scoped operation body and its teardown fail.
+
+    Parameters
+    ----------
+    body_error : BaseException
+        Exception raised by the body before teardown began.
+    cleanup_error : BaseException
+        Exception raised during teardown.
+    owner : object, optional
+        Guard retaining teardown state for inspection or retry.
+
+    Attributes
+    ----------
+    body_error : BaseException
+        Exception raised by the body before teardown began.
+    cleanup_error : BaseException
+        Exception raised during teardown.
+    owner : object
+        Guard retaining teardown state for inspection or retry.
+    """
+
+    def __init__(
+        self,
+        body_error: BaseException,
+        cleanup_error: BaseException,
+        owner: object = None,
+    ) -> None:
+        self.body_error = body_error
+        self.cleanup_error = cleanup_error
+        self.owner = owner
+        super().__init__(
+            f"body failed ({body_error!r}) and cleanup also failed ({cleanup_error!r})"
+        )
+        self.__cause__ = body_error
 
 
 class TmuxCommandNotFound(LibTmuxException):
@@ -269,6 +395,21 @@ class TmuxTransportError(LibTmuxException):
 
     .. versionadded:: 0.70.0
     """
+
+
+class TmuxSessionLookupError(TmuxTransportError):
+    """Strict session or window lookup failed due to a transport or daemon error."""
+
+    def __init__(
+        self,
+        *args: object,
+        session_name: str | None = None,
+        stderr: str | None = None,
+        subcommand: str | None = None,
+    ) -> None:
+        self.session_name = session_name
+        self.stderr = stderr
+        super().__init__(*args, subcommand=subcommand)
 
 
 class TmuxCommandTimeout(TmuxTransportError, TimeoutError):
@@ -480,7 +621,7 @@ class SocketPathTooLong(LibTmuxException):
         env_value: str | None = None,
     ) -> None:
         self.socket_path: StrPath = socket_path
-        self.length: int = len(os.fsencode(socket_path))
+        self.length: int = len(_fsencode_utf8(socket_path))
         self.limit: int = limit
         self.over: int = self.length - limit
         self.socket_name: str | None = socket_name

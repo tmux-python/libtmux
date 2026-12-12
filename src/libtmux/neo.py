@@ -9,6 +9,7 @@ from collections.abc import Iterable
 
 from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
+from libtmux._internal.dispatch import resolve_server_tmux_version
 from libtmux.common import (
     _resolve_timeout,
     get_version,
@@ -903,7 +904,7 @@ class Obj:
         # parse_output omits empty values, so a field tmux emptied is absent.
         fields, _ = get_output_format(
             list_cmd,
-            str(get_version(tmux_bin=self.server.tmux_bin)),
+            resolve_server_tmux_version(self.server, version_getter=get_version),
         )
         for k in fields:
             if k not in obj:
@@ -1101,6 +1102,19 @@ def _split_records(stdout: list[str], field_count: int) -> list[str]:
     return records
 
 
+def parse_formatted_records(
+    stdout: list[str],
+    list_cmd: str = "list-panes",
+    tmux_version: str = "3.3a",
+) -> OutputsRaw:
+    """Parse ``-F`` output lines into field dicts, preserving embedded newlines."""
+    fields, _ = get_output_format(list_cmd, tmux_version)
+    return [
+        parse_output(record, list_cmd, tmux_version)
+        for record in _split_records(stdout, len(fields))
+    ]
+
+
 def fetch_objs(
     server: Server,
     list_cmd: ListCmd,
@@ -1175,34 +1189,40 @@ def fetch_objs(
     True
     """
     effective_timeout = _resolve_timeout(timeout, server.timeout)
-    tmux_version = str(get_version(tmux_bin=server.tmux_bin))
+    from libtmux._internal.dispatch import resolve_server_tmux_version
+    from libtmux.server import _exec_server_cmd, _server_cmd_is_overridden
+
+    tmux_version = resolve_server_tmux_version(server, version_getter=get_version)
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    tmux_cmds: list[str | int] = [
-        *server._socket_args(),
-        list_cmd,
-    ]
-
+    extra: list[str | int] = []
     if list_extra_args is not None and isinstance(list_extra_args, Iterable):
-        tmux_cmds.extend(list(list_extra_args))
+        extra.extend(list(list_extra_args))
 
     if filter is not None:
-        tmux_cmds.extend(["-f", str(filter)])
+        extra.extend(["-f", str(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+    extra.append(f"-F{format_string}")
 
-    proc = tmux_cmd(
-        *tmux_cmds,
-        tmux_bin=server.tmux_bin,
-        timeout=effective_timeout,
-    )
+    if getattr(server, "engine", None) is not None or _server_cmd_is_overridden(server):
+        proc = _exec_server_cmd(
+            server,
+            list_cmd,
+            *extra,
+            timeout=timeout,
+        )
+    else:
+        proc = tmux_cmd(
+            *server._socket_args(),
+            list_cmd,
+            *extra,
+            tmux_bin=server.tmux_bin,
+            timeout=effective_timeout,
+        )
 
     raise_if_stderr(proc, list_cmd)
 
-    return [
-        parse_output(record, list_cmd, tmux_version)
-        for record in _split_records(proc.stdout, len(_fields))
-    ]
+    return parse_formatted_records(proc.stdout, list_cmd, tmux_version)
 
 
 def _is_target_not_found_error(stderr_text: str) -> bool:
@@ -1249,7 +1269,7 @@ def _is_target_not_found_error(stderr_text: str) -> bool:
     ... )
     False
     """
-    return "can't find " in stderr_text
+    return exc.is_target_not_found_error(stderr_text)
 
 
 def _best_winlink(rows: OutputsRaw) -> OutputRaw:

@@ -152,3 +152,14 @@ def test_control_mode_stdout_preserves_non_ascii_output(
                 pytest.fail("FORMAT_SEPARATOR U+241E not found in control output")
     finally:
         locale.setlocale(locale.LC_CTYPE, old_lc_ctype)
+
+
+def test_control_mode_closes_subprocess_streams(
+    control_mode: t.Callable[[], ControlMode],
+) -> None:
+    """Exiting ControlMode closes subprocess stdout and stderr streams."""
+    with control_mode() as ctl:
+        proc = ctl._proc
+
+    assert proc.stdout is not None and proc.stdout.closed
+    assert proc.stderr is not None and proc.stderr.closed

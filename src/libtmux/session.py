@@ -7,16 +7,24 @@ libtmux.session
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import re
+import secrets
 import typing as t
 import warnings
 
+from libtmux._internal.dispatch import (
+    ReceiptProbe,
+    extract_receipt_probe,
+    make_receipt_probe_args,
+)
 from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
 from libtmux.common import (
+    _validate_environment,
     escape_trailing_separator,
     has_gte_version,
     raise_if_stderr,
@@ -25,7 +33,7 @@ from libtmux.common import (
 from libtmux.constants import WINDOW_DIRECTION_FLAG_MAP, OptionScope, WindowDirection
 from libtmux.formats import FORMAT_SEPARATOR, Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, fetch_obj, fetch_objs
+from libtmux.neo import Obj, _best_winlink, fetch_obj, fetch_objs
 from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
 from libtmux.window import Window
@@ -42,7 +50,11 @@ from .common import (
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Mapping
     from typing import Never, Self
+
+    from libtmux.neo import OutputsRaw
+    from libtmux.ownership import Scoped
 
     from .server import Server
 
@@ -165,6 +177,9 @@ class Session(
         call leaves ``scope`` unset. ``None`` sends ``set-hook`` and
         ``show-hooks`` with no scope flag, which tmux resolves as session
         scope.
+    kill_on_exit : bool | None
+        Whether leaving a ``with`` block kills this session. ``None`` kills a
+        session created by the caller and warns on an unowned handle.
 
     Examples
     --------
@@ -212,6 +227,36 @@ class Session(
     default_option_scope: OptionScope | None = None
     default_hook_scope: OptionScope | None = None
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        kw_only=True,
+        repr=False,
+        compare=False,
+    )
+    _created: bool = dataclasses.field(
+        default=False,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    _creation_probe: ReceiptProbe | None = dataclasses.field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle was returned by the call that created the session."""
+        return self._created
+
+    def own(self, *, timeout: float | None = None) -> Scoped[Self]:
+        """Accept fenced teardown responsibility for this live session."""
+        from libtmux.ownership import Scoped
+
+        return Scoped.adopt(self, timeout=timeout)
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -221,6 +266,15 @@ class Session(
         :class:`Session`
             The session instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering 'with' on an unowned Session kills it on exit; "
+                "a future release will only kill sessions created by the caller. "
+                "Pass kill_on_exit=True (or use session.own()) to destroy it, or "
+                "kill_on_exit=False to leave it running.",
+                FutureWarning,
+                stacklevel=2,
+            )
         return self
 
     def __exit__(
@@ -229,19 +283,27 @@ class Session(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the session if it exists.
-
-        Parameters
-        ----------
-        exc_type : type[BaseException] | None
-            The type of the exception that was raised
-        exc_value : BaseException | None
-            The instance of the exception that was raised
-        exc_tb : types.TracebackType | None
-            The traceback of the exception that was raised
-        """
-        if self.session_name is not None and self.server.has_session(self.session_name):
-            self.kill()
+        """Exit context, killing the session unless ``kill_on_exit`` is ``False``."""
+        if self.kill_on_exit is False:
+            return
+        if self.session_id is not None:
+            try:
+                self.kill()
+            except exc.TmuxObjectDoesNotExist:
+                return
+            except exc.LibTmuxException as err:
+                if (
+                    exc.is_daemon_not_running_error(str(err))
+                    or exc.is_target_not_found_error(str(err))
+                    or "no current target" in str(err)
+                ):
+                    return
+                raise
+        elif self.session_name is not None and self.server.has_session(
+            self.session_name
+        ):
+            with contextlib.suppress(exc.TmuxObjectDoesNotExist):
+                self.kill()
 
     def refresh(self) -> None:
         """Refresh session attributes from tmux.
@@ -1101,6 +1163,275 @@ class Session(
             return None
         return session._find_window_by_name(window_name)
 
+    def _expand_window_name_strict(self, window_name: str | Format) -> str:
+        """Expand *window_name* against this session, classifying socket errors."""
+        if not isinstance(window_name, Format):
+            if "\x00" in window_name:
+                msg = "window_name cannot contain NUL"
+                raise ValueError(msg)
+            return window_name
+        try:
+            proc = self.cmd("display-message", "-p", window_name.template)
+        except (
+            exc.TmuxCommandTimeout,
+            exc.TmuxCommandNotFound,
+            exc.SocketPathTooLong,
+        ):
+            raise
+        except (exc.LibTmuxException, OSError) as err:
+            raise exc.TmuxSessionLookupError(
+                str(err), subcommand="display-message"
+            ) from err
+        if proc.stderr or proc.returncode:
+            detail = "\n".join(proc.stderr)
+            if (
+                exc.is_target_not_found_error(detail)
+                or detail.strip() == "no current target"
+            ):
+                raise exc.TmuxObjectDoesNotExist(
+                    obj_key="session_id",
+                    obj_id=str(self.session_id),
+                    list_cmd="display-message",
+                    list_extra_args=("-t", str(self.session_id)),
+                )
+            raise exc.TmuxSessionLookupError(
+                detail or f"display-message exited with status {proc.returncode}",
+                subcommand="display-message",
+            )
+        return "\n".join(proc.stdout)
+
+    def _fetch_session_window_rows_strict(self) -> OutputsRaw:
+        """List windows in this session, distinguishing target miss from dead socket."""
+        try:
+            rows = fetch_objs(
+                list_cmd="list-windows",
+                list_extra_args=["-t", str(self.session_id)],
+                server=self.server,
+            )
+        except (
+            exc.TmuxCommandTimeout,
+            exc.TmuxCommandNotFound,
+            exc.SocketPathTooLong,
+        ):
+            raise
+        except exc.TmuxObjectDoesNotExist:
+            raise
+        except (exc.LibTmuxException, OSError) as err:
+            detail = str(err)
+            if exc.is_target_not_found_error(detail) or "no current target" in detail:
+                raise exc.TmuxObjectDoesNotExist(
+                    obj_key="session_id",
+                    obj_id=str(self.session_id),
+                    list_cmd="list-windows",
+                    list_extra_args=("-t", str(self.session_id)),
+                ) from err
+            raise exc.TmuxSessionLookupError(detail, subcommand="list-windows") from err
+        return [row for row in rows if row.get("session_id") == self.session_id]
+
+    def get_window(self, window_name: str) -> Window:
+        """Return the exact window named *window_name* in this session.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxObjectDoesNotExist`
+            When the window (or this session) does not exist on a live server.
+        :exc:`~libtmux.exc.TmuxSessionLookupError`
+            When the server socket is dead, unreachable, or broken.
+        :exc:`~libtmux.exc.MultipleObjectsReturned`
+            When multiple distinct windows in this session share *window_name*.
+        """
+        if not isinstance(window_name, str) or "\x00" in window_name:
+            msg = "window_name must be a str without NUL"
+            raise ValueError(msg)
+
+        rows = self._fetch_session_window_rows_strict()
+        matches = [row for row in rows if row.get("window_name") == window_name]
+        if not matches:
+            raise exc.TmuxObjectDoesNotExist(
+                obj_key="window_name",
+                obj_id=window_name,
+                list_cmd="list-windows",
+                list_extra_args=("-t", str(self.session_id)),
+            )
+        distinct_ids = {row.get("window_id") for row in matches}
+        if len(distinct_ids) > 1:
+            raise exc.MultipleObjectsReturned(
+                count=len(distinct_ids),
+                query={"window_name": window_name},
+            )
+        return Window(server=self.server, **_best_winlink(matches))
+
+    def get_or_create_window(
+        self,
+        window_name: str | Format,
+        *,
+        attach: bool = False,
+        start_directory: StrPath | Format | None = None,
+        window_shell: str | None = None,
+        environment: Mapping[str, str] | None = None,
+        direction: WindowDirection | None = None,
+        kill_on_exit: bool | None = None,
+    ) -> Window:
+        """Return an existing exact-match window in this session or create one.
+
+        Sets :attr:`Window.created` to ``True`` when created and ``False`` when
+        reused. Sets :attr:`Window.kill_on_exit` to ``False`` when reused (if
+        *kill_on_exit* is ``None``) so ``with`` never kills a borrowed window.
+        """
+        _validate_environment(environment)
+        target_name = self._expand_window_name_strict(window_name)
+        rows = self._fetch_session_window_rows_strict()
+        matches = [row for row in rows if row.get("window_name") == target_name]
+        distinct_ids = {row.get("window_id") for row in matches}
+        if len(distinct_ids) > 1:
+            raise exc.MultipleObjectsReturned(
+                count=len(distinct_ids),
+                query={"window_name": target_name},
+            )
+        if matches:
+            reused = Window(
+                server=self.server,
+                kill_on_exit=False if kill_on_exit is None else kill_on_exit,
+                **_best_winlink(matches),
+            )
+            reused._created = False
+            if attach:
+                proc = self.cmd("select-window", target=reused.window_id)
+                raise_if_stderr(proc, "select-window")
+                reused.refresh()
+            return reused
+
+        new_win_fn = getattr(self.new_window, "__func__", self.new_window)
+        if new_win_fn is Session.new_window:
+            result = self.new_window(
+                window_name=window_name,
+                start_directory=start_directory,
+                attach=attach,
+                window_shell=window_shell,
+                environment=dict(environment) if environment is not None else None,
+                direction=direction,
+                select_existing=True,
+            )
+        else:
+            result = self.new_window(
+                window_name=window_name,
+                start_directory=start_directory,
+                attach=attach,
+                window_shell=window_shell,
+                environment=dict(environment) if environment is not None else None,
+                direction=direction,
+            )
+        if not result.created:
+            result.kill_on_exit = False if kill_on_exit is None else kill_on_exit
+            return result
+        result.kill_on_exit = True if kill_on_exit is None else kill_on_exit
+        return result
+
+    def scoped_window(
+        self,
+        window_name: str | Format,
+        *,
+        policy: t.Literal["get_or_create", "create", "reuse"] = "get_or_create",
+        kill_existing: bool | None = None,
+        attach: bool = False,
+        start_directory: StrPath | Format | None = None,
+        window_shell: str | None = None,
+        environment: Mapping[str, str] | None = None,
+        direction: WindowDirection | None = None,
+    ) -> Scoped[Window]:
+        """Return a single-use :class:`~libtmux.ownership.Scoped` window guard."""
+        from libtmux.ownership import Scoped, _build_created_guard, _capture_identity
+
+        if policy not in {"get_or_create", "create", "reuse"}:
+            msg = (
+                f"invalid policy {policy!r}; expected 'get_or_create', "
+                "'create', or 'reuse'"
+            )
+            raise ValueError(msg)
+        if kill_existing and policy != "create":
+            msg = "kill_existing=True requires policy='create'"
+            raise ValueError(msg)
+
+        _validate_environment(environment)
+
+        if policy == "reuse":
+            target_name = self._expand_window_name_strict(window_name)
+            reused = self.get_window(target_name)
+            reused._created = False
+            reused.kill_on_exit = False
+            if attach:
+                proc = self.cmd("select-window", target=reused.window_id)
+                raise_if_stderr(proc, "select-window")
+                reused.refresh()
+            identity = _capture_identity(
+                self.server,
+                "window",
+                reused.window_id,
+                expected_pid=(
+                    int(reused.pid) if reused.pid and reused.pid.isdecimal() else None
+                ),
+                expected_start_time=(
+                    int(reused.start_time)
+                    if reused.start_time and reused.start_time.isdecimal()
+                    else None
+                ),
+            )
+            return Scoped(
+                reused,
+                server=self.server,
+                identity=identity,
+                created=False,
+                adopted=False,
+                owns_teardown=False,
+            )
+
+        if policy == "create":
+            created = self.new_window(
+                window_name=window_name,
+                start_directory=start_directory,
+                attach=attach,
+                window_shell=window_shell,
+                environment=dict(environment) if environment is not None else None,
+                direction=direction,
+                kill_existing=kill_existing,
+                kill_on_exit=False,
+            )
+            return _build_created_guard(created)
+
+        window = self.get_or_create_window(
+            window_name,
+            attach=attach,
+            start_directory=start_directory,
+            window_shell=window_shell,
+            environment=environment,
+            direction=direction,
+            kill_on_exit=False,
+        )
+        if window.created:
+            return _build_created_guard(window)
+
+        identity = _capture_identity(
+            self.server,
+            "window",
+            window.window_id,
+            expected_pid=(
+                int(window.pid) if window.pid and window.pid.isdecimal() else None
+            ),
+            expected_start_time=(
+                int(window.start_time)
+                if window.start_time and window.start_time.isdecimal()
+                else None
+            ),
+        )
+        return Scoped(
+            window,
+            server=self.server,
+            identity=identity,
+            created=False,
+            adopted=False,
+            owns_teardown=False,
+        )
+
     def new_window(
         self,
         window_name: str | Format | None = None,
@@ -1109,11 +1440,12 @@ class Session(
         attach: bool = False,
         window_index: str = "",
         window_shell: str | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         direction: WindowDirection | None = None,
         target_window: str | None = None,
         kill_existing: bool | None = None,
         select_existing: bool | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Create new window, returns new :class:`Window`.
 
@@ -1226,6 +1558,7 @@ class Session(
         :class:`Window`
             The newly created window.
         """
+        _validate_environment(environment)
         if select_existing and kill_existing:
             msg = (
                 "select_existing and kill_existing cannot be combined: one "
@@ -1269,10 +1602,22 @@ class Session(
                 target_window=target_window,
             )
             if existing is not None:
+                existing._created = False
+                if kill_on_exit is not None:
+                    existing.kill_on_exit = kill_on_exit
                 if attach:
                     proc = self.cmd("select-window", target=existing.window_id)
                     raise_if_stderr(proc, "select-window")
                 return existing
+            if (
+                isinstance(window_name, str)
+                and not isinstance(window_name, Format)
+                and not window_index
+                and not target_window
+                and "\\" not in window_name
+                and "#" not in window_name
+            ):
+                window_args += ("-S",)
 
         # Empty string for window_index selects the first available index.
         target = f"{self.session_id}:{window_index}"
@@ -1284,11 +1629,29 @@ class Session(
         if window_shell:
             window_args += (escape_trailing_separator(window_shell),)
 
+        window_args += make_receipt_probe_args(secrets.token_hex(16))
+
         cmd = self.cmd("new-window", *window_args, target=target)
 
         raise_if_stderr(cmd, "new-window")
 
-        window_output = cmd.stdout[0]
+        remaining_stdout, probe = extract_receipt_probe(cmd.stdout)
+        if not remaining_stdout and select_existing:
+            raced = self._find_existing_window(
+                window_name,
+                window_index=window_index,
+                target_window=target_window,
+            )
+            if raced is not None:
+                raced._created = False
+                if kill_on_exit is not None:
+                    raced.kill_on_exit = kill_on_exit
+                if attach:
+                    proc = self.cmd("select-window", target=raced.window_id)
+                    raise_if_stderr(proc, "select-window")
+                    raced.refresh()
+                return raced
+        window_output = remaining_stdout[0]
 
         window_formatters = dict(
             zip(["window_id"], window_output.split(FORMAT_SEPARATOR), strict=False),
@@ -1298,6 +1661,10 @@ class Session(
             server=self.server,
             window_id=window_formatters["window_id"],
         )
+        window._created = True
+        window._creation_probe = probe
+        if kill_on_exit is not None:
+            window.kill_on_exit = kill_on_exit
 
         logger.info(
             "window created",
