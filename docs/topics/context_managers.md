@@ -76,9 +76,13 @@ The default also preserves a server started during the block, including one
 started by another client, and an exception from the block propagates without
 destroying the server. Constructing a handle does not establish ownership.
 
-Session, window and pane contexts still destroy their selected object on exit,
-including objects retrieved from an existing server. Use those contexts only
-when you intend to destroy that object.
+Session, window and pane handles record whether your call created the tmux
+object ({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
+{attr}`~libtmux.Pane.created`) and accept `kill_on_exit=True` or
+`kill_on_exit=False` to override teardown explicitly. Entering `with` on a
+looked-up or `select_existing=True` reused handle without `kill_on_exit` emits
+a {class}`FutureWarning` in `0.71.0` and kills on exit, ahead of preserving
+unowned handles by default.
 
 ## Session context manager
 
@@ -109,9 +113,11 @@ True
 False
 ```
 
-{meth}`~libtmux.Window.__exit__` kills the window even when
+{meth}`~libtmux.Window.__exit__` kills the window in `0.71.0` even when
 {meth}`~libtmux.Session.new_window` returned an existing window for
-`select_existing=True`, so do not wrap a reuse call in `with`.
+`select_existing=True`, emitting a {class}`FutureWarning` on
+{meth}`~libtmux.Window.__enter__`; pass `kill_on_exit=False` to preserve a
+reused window now.
 
 ## Pane context manager
 
