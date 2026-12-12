@@ -69,7 +69,7 @@ def temp_session(
         session_name if session_name is not None else get_test_session_name(server)
     )
 
-    session = server.new_session(
+    with server.new_session(
         resolved_name,
         kill_session,
         attach,
@@ -84,13 +84,8 @@ def temp_session(
         no_size=no_size,
         client_flags=client_flags,
         **kwargs,
-    )
-
-    try:
+    ) as session:
         yield session
-    finally:
-        if server.has_session(resolved_name):
-            session.kill()
     return
 
 
@@ -147,7 +142,7 @@ def temp_window(
         get_test_window_name(session) if window_name is None else window_name
     )
 
-    window = session.new_window(
+    with session.new_window(
         resolved_window_name,
         start_directory=start_directory,
         attach=attach,
@@ -158,16 +153,6 @@ def temp_window(
         target_window=target_window,
         kill_existing=kill_existing,
         select_existing=select_existing,
-    )
-
-    # Get ``window_id`` before returning it, it may be killed within context.
-    window_id = window.window_id
-    assert window_id is not None
-    assert isinstance(window_id, str)
-
-    try:
+    ) as window:
         yield window
-    finally:
-        if len(session.windows.filter(window_id=window_id)) > 0:
-            window.kill()
     return
