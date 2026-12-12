@@ -456,8 +456,9 @@ class Window(
         at, and they come back in the order tmux lists them. Fetching the
         holders takes two list commands total, independent of how many there
         are.
-        If either listing fails, the result is empty, except when a configured
-        timeout raises :exc:`~libtmux.exc.TmuxCommandTimeout`.
+        An unsupported daemon raises :exc:`~libtmux.exc.VersionTooLow` and a
+        configured timeout raises :exc:`~libtmux.exc.TmuxCommandTimeout`.
+        Other tmux failures return an empty list.
 
         Returns
         -------
@@ -504,17 +505,8 @@ class Window(
                 server=self.server,
                 list_cmd="list-sessions",
             )
-        except exc.TmuxCommandTimeout:
+        except (exc.TmuxCommandTimeout, exc.VersionTooLow):
             raise
-        except exc.VersionTooLow as error:
-            warnings.warn(
-                f"Window.linked_sessions connected to an unsupported tmux "
-                f"server ({error}) and currently returns an empty result. "
-                "libtmux 0.73 will raise VersionTooLow.",
-                FutureWarning,
-                stacklevel=2,
-            )
-            return QueryList([])
         except exc.LibTmuxException:
             return QueryList([])
 

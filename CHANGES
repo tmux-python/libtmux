@@ -3,13 +3,29 @@
 For development installation, see
 [development releases](https://libtmux.git-pull.com/quickstart/#developmental-releases).
 
-## libtmux 0.72.x (Yet to be released)
+## libtmux 0.73.x (Yet to be released)
 
 <!-- To maintainers and contributors: Please add notes for the forthcoming version below -->
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+### Breaking changes
+
+#### Report unsupported tmux versions on reads (#966)
+
+On a daemon older than tmux 3.3a, server lists and searches,
+{attr}`~libtmux.Window.linked_sessions` and {meth}`~libtmux.Server.is_alive`
+raise {exc}`~libtmux.exc.VersionTooLow`. This includes query filters and
+lookups that read those properties. Version 0.72 emitted `FutureWarning`
+and returned empty results or `False`.
+
+A client upgrade can leave an older daemon running. Preserve the last
+known state when a poll fails and check the release on the intended
+socket. See {ref}`migration` for an example that works on both releases.
+
+## libtmux 0.72.0 (planned)
 
 ### Breaking changes
 

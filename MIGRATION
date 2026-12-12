@@ -102,19 +102,13 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
-### Upcoming Default Behavior Changes
-
-| Unsupported daemon | 0.72.0 with `FutureWarning` | 0.73.0 |
-| --- | --- | --- |
-| `Server.sessions`, `attached_sessions`, `windows`, `panes` and `clients` | Empty `QueryList` | Raise `VersionTooLow` |
-| `Server.search_sessions()`, `search_windows()` and `search_panes()` | Empty `QueryList` | Raise `VersionTooLow` |
-| `Window.linked_sessions` | Empty `QueryList` | Raise `VersionTooLow` |
-| `Server.is_alive()` | `False` | Raise `VersionTooLow` |
-
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
 |--------|-------------|-------------|-------|
+| `Server.sessions`, `attached_sessions`, `windows`, `panes` and `clients` on an unsupported daemon | Warn and return an empty `QueryList` | Raise `VersionTooLow` | 0.73.0 |
+| `Server.search_sessions()`, `search_windows()`, `search_panes()` and `Window.linked_sessions` on an unsupported daemon | Warn and return an empty `QueryList` | Raise `VersionTooLow` | 0.73.0 |
+| `Server.is_alive()` on an unsupported daemon | Warn and return `False` | Raise `VersionTooLow` | 0.73.0 |
 | Bare `Server()` in a non-default pane | Follow `TMUX` for commands and lists | Use `-L default` | 0.72.0 |
 | `with` on a borrowed session, window or pane | Close on exit | Preserve on exit | 0.72.0 |
 | `Server.__exit__()` (`with Server()`) | Kills the server | Leaves the server running (`kill_on_exit=False`) | 0.69.0 (2026-11-27) |
@@ -128,6 +122,73 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.73.0
+
+### Handle unsupported daemons when reading server state (#966, #777)
+
+A status check can reach an older tmux process after the executable has
+been upgraded. In 0.72, a session listing on that socket warned and looked
+empty. A monitor could drop running jobs from its registry or start a
+second copy. In 0.73 the same read raises {exc}`~libtmux.exc.VersionTooLow`.
+The minimum is still tmux **3.3a**, including the patch letter.
+
+The change covers the server lists and searches in the reference table,
+{attr}`~libtmux.Window.linked_sessions` and {meth}`~libtmux.Server.is_alive`.
+It also applies when a `QueryList` filter or lookup reads one of those
+properties. A lookup's `default=` handles a missing match. It cannot
+recover from a version error.
+
+Before, a monitor might replace the last known job list on every poll.
+
+```python
+known_jobs = [item.session_id for item in server.sessions]
+```
+
+After, check the result of the same command that returns the IDs.
+Calling `raise_if_dead()` before a separate listing leaves time for the
+daemon to exit between the two calls. This example works in both 0.72 and
+0.73. It keeps the previous state on failure. Catch `VersionTooLow` before
+the broader `LibTmuxException`.
+
+```python
+>>> from libtmux import exc
+>>> def poll_jobs(endpoint, known_jobs):
+...     try:
+...         result = endpoint.cmd("list-sessions", "-F", "#{session_id}")
+...     except exc.VersionTooLow:
+...         return "version-check-failed", known_jobs
+...     except (exc.LibTmuxException, OSError):
+...         return "unavailable", known_jobs
+...     if result.returncode or result.stderr:
+...         return "unavailable", known_jobs
+...     return "ready", result.stdout
+>>> status, jobs = poll_jobs(server, [])
+>>> status, session.session_id in jobs
+('ready', True)
+```
+
+With a supported client, a missing socket still gives an empty list on
+`server.sessions` or `False` on `server.is_alive()`. Native IDs can be
+reused after a restart. Before removing a job or restarting it, confirm
+its identity on the intended daemon. A failed poll alone cannot establish
+that a process exited.
+
+Compare the executable and the running daemon using the same `-L` or `-S`
+selector as the application.
+
+```console
+$ tmux -V
+```
+
+```console
+$ tmux -L default display-message -p '#{version}'
+```
+
+If the daemon is older than 3.3a, preserve active work before restarting
+it. If it must stay running, route new jobs to a different socket with a
+supported executable. A change of release during a request can also raise
+`VersionTooLow`. Check the socket again before deciding how to recover.
 
 ## libtmux 0.72.0
 
