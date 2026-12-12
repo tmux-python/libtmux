@@ -3,13 +3,71 @@
 For development installation, see
 [development releases](https://libtmux.git-pull.com/quickstart/#developmental-releases).
 
-## libtmux 0.71.x (Yet to be released)
+## libtmux 0.72.x (Yet to be released)
 
 <!-- To maintainers and contributors: Please add notes for the forthcoming version below -->
 
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Notes on the upcoming release will go here._
 <!-- END PLACEHOLDER - ADD NEW CHANGELOG ENTRIES BELOW THIS LINE -->
+
+### Breaking changes
+
+#### Bare servers select the default socket (#962, #954)
+
+{class}`~libtmux.Server` without selectors now uses `-L default`. Inside a
+pane, use {meth}`~libtmux.Server.from_env` for the enclosing server. Session
+creation uses a private client environment. Handles returned by
+{meth}`~libtmux.Server.new_session` keep their creation socket if
+`TMUX_TMPDIR` changes.
+
+#### Borrowed objects stay open after a context (#964)
+
+Sessions, windows and panes looked up or reused through
+`select_existing=True` survive the end of a `with` block. Set
+`kill_on_exit=True` to close one. The original creation handle still
+closes its object by default.
+
+#### Commands check the daemon's release (#965)
+
+Commands raise {exc}`~libtmux.exc.VersionTooLow` for an unsupported release
+on the selected socket. tmux 3.3a is the minimum. Check the running daemon
+after updating the executable. Use {meth}`~libtmux.Server.run_shell` for
+shell commands because raw `tmux -c` bypasses command checks.
+
+### Deprecations
+
+#### Detect unsupported daemons before 0.73 (#965)
+
+On an unsupported daemon, lenient lists, searches and
+{attr}`~libtmux.Window.linked_sessions` emit `FutureWarning` and return
+empty results. {meth}`~libtmux.Server.is_alive` warns and returns `False`.
+These reads raise {exc}`~libtmux.exc.VersionTooLow` in 0.73.
+{meth}`~libtmux.Server.raise_if_dead` raises it now. See {ref}`migration`.
+
+The executable version helpers and constants in `libtmux.common` emit
+`DeprecationWarning`. For diagnostics without a running server, use
+{func}`~libtmux.common.get_client_version`. Each call reads the current
+executable and preserves patch letters.
+
+### What's new
+
+#### Choose the child environment (#962)
+
+Pass an environment mapping with `env=` to
+{class}`~libtmux.common.tmux_cmd`. Version checks and the requested
+command use the same client and socket directory.
+
+### Fixes
+
+#### Keep startup and cleanup on a single command deadline (#965)
+
+Startup checks the current endpoint before creating a server.
+{meth}`~libtmux.Server.kill` includes its version probe in the configured
+timeout. When a command fails, libtmux returns the original failure
+without replaying earlier operations in the same batch.
+
+## libtmux 0.71.0 (planned)
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
