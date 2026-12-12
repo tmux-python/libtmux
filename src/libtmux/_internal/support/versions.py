@@ -299,7 +299,9 @@ def prepare(
         cache.get(argv[0], selectors) if cache is not None and not starting else None
     )
     if version is None:
-        version = live_version(argv[0], selectors, retry_disconnect=starting)
+        # The last session can exit just as a caller checks for its name.
+        lookup = commands[0] in {"has-session", "has"} and ";" not in commands
+        version = live_version(argv[0], selectors, retry_disconnect=starting or lookup)
         if cache is not None:
             if version is None:
                 cache.clear()
@@ -350,7 +352,7 @@ def live_version(
         and probe.returncode == 1
         and probe.stderr.strip() == "server exited unexpectedly"
     ):
-        # Only the read raced an exiting daemon. Startup has not run yet.
+        # Only the probe raced an exiting daemon. No command has run yet.
         probe = _run(argv)
     prefix = f"unknown command: {marker}"
     reports = [

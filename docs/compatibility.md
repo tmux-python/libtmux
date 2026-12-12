@@ -30,8 +30,9 @@ cleanup also checks the original PID and start time.
 Startup commands and {meth}`~libtmux.Server.kill` check the endpoint
 afresh. A version probe takes at most five seconds, subject to the command's
 shorter deadline. An absent endpoint makes `kill()` a no-op. If a startup
-probe loses its connection, libtmux can repeat the read once before sending
-the command. A command already sent to tmux is never replayed.
+or standalone `has-session` probe loses its connection, libtmux can repeat
+the read once before sending the command. A command already sent to tmux
+is never replayed.
 
 The probe uses `-N run-shell -C` with a unique marker. tmux exits with
 status 1 and includes the release in the diagnostic without running
