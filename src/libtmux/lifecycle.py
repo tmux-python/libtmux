@@ -755,6 +755,15 @@ def _strict_command(
     return result
 
 
+def _lookup_value(client: Server, lines: list[str]) -> str:
+    """Undo the extra escape tmux 3.4 prints before variable names."""
+    value = "\n".join(lines)
+    # https://github.com/tmux/tmux/issues/3946
+    if client._version_str == "3.4":
+        return re.sub(r"\\(?=\$[A-Za-z_{])", "", value)
+    return value
+
+
 def _matching_ids(
     client: Server,
     parent: ParentResource,
@@ -787,7 +796,7 @@ def _matching_ids(
         if not result.stdout or result.stdout[-1] != sentinel:
             message = "tmux returned an incomplete lookup value"
             raise exc.LibTmuxException(message)
-        if result.stdout[:-1] and "\n".join(result.stdout[:-1]) == key:
+        if result.stdout[:-1] and _lookup_value(client, result.stdout[:-1]) == key:
             matches.append(object_id)
     if len(matches) > 1:
         message = f"more than one {kind} matches {key!r}: {', '.join(matches)}"
@@ -814,7 +823,7 @@ def _verify_exact_name(
             f"#{{{kind}_name}}",
         ],
     )
-    actual_name = "\n".join(actual.stdout)
+    actual_name = _lookup_value(client, actual.stdout)
     if actual_name != key:
         message = (
             f"tmux normalized the requested {kind} name to {actual_name!r}; "

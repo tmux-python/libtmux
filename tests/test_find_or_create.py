@@ -181,14 +181,14 @@ def test_first_session_works_when_no_daemon_is_running(server: Server) -> None:
         for kind in ("session", "window", "pane")
         for key in ("worker spaces", "#{pid},[x]'$HOME", "worker-λ")
     ]
-    + [("pane", "worker\nend\n")],
+    + [("pane", "worker\nend\n"), ("pane", r"worker\$HOME")],
 )
 def test_names_and_keys_use_exact_literal_matching(
     server: Server, kind: str, key: str
 ) -> None:
     """Tmux format syntax, punctuation and newlines remain literal identity data."""
     server.new_session("keeper")
-    if kind == "session" and "$HOME" in key and not server._supports_version("3.7"):
+    if kind == "session" and "$HOME" in key and not server._supports_version("3.5"):
         before = server.cmd("list-sessions", "-F", "#{session_id}").stdout
         with pytest.raises(ValueError, match="normalized the requested session name"):
             _scope(server, kind, key)
