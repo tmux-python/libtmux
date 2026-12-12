@@ -14,6 +14,7 @@ import re
 import typing as t
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
+from libtmux import exc
 from libtmux.exc import (
     MultipleObjectsReturned as MultipleObjectsReturned,
     ObjectDoesNotExist as ObjectDoesNotExist,
@@ -69,7 +70,7 @@ def _narrow_lookup_value(
 
 
 def keygetter(
-    obj: Mapping[str, object] | DataclassInstance,
+    obj: T,
     path: str,
 ) -> LookupData | DataclassInstance | None:
     """Fetch values in objects and keys, supported nested data.
@@ -133,6 +134,8 @@ def keygetter(
             else:
                 return None
 
+    except exc.VersionTooLow:
+        raise
     except Exception:
         logger.debug("key lookup failed for path: %r", path)
         return None
@@ -141,7 +144,7 @@ def keygetter(
 
 
 def parse_lookup(
-    obj: Mapping[str, object] | DataclassInstance,
+    obj: T,
     path: str,
     lookup: str,
 ) -> LookupData | DataclassInstance | None:
@@ -172,6 +175,8 @@ def parse_lookup(
         if path.endswith(lookup):
             field_name = path.split(lookup, maxsplit=1)[0]
             return keygetter(obj, field_name)
+    except exc.VersionTooLow:
+        raise
     except Exception:
         logger.debug("lookup parsing failed for path: %r", path)
     return None
@@ -568,13 +573,8 @@ class QueryList(list[T], t.Generic[T]):
         def filter_lookup(obj: T) -> bool:
             if not kwargs:
                 return True
-            if not isinstance(obj, Mapping) and not (
-                dataclasses.is_dataclass(obj) and not isinstance(obj, type)
-            ):
+            if isinstance(obj, type):
                 return False
-            target = (
-                t.cast("Mapping[str, object]", obj) if isinstance(obj, Mapping) else obj
-            )
             for path, v in kwargs.items():
                 try:
                     lhs, op = path.rsplit("__", 1)
@@ -587,7 +587,7 @@ class QueryList(list[T], t.Generic[T]):
 
                 assert op in LOOKUP_NAME_MAP
                 path = lhs
-                data = keygetter(target, path)
+                data = keygetter(obj, path)
 
                 if data is None:
                     return False

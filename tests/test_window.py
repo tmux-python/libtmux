@@ -287,10 +287,9 @@ def test_new_window_name_colon_period_accepted(
 
     The lone tmux 3.7 point release briefly rejected these characters before
     3.7a reverted the restriction (tmux commit 166267c8, "overly
-    pernickety"). libtmux's version helpers strip the letter suffix, so
-    :func:`~libtmux.common.get_version` cannot tell 3.7 from 3.7a -- both
-    report ``3.7`` -- so CI exercises 3.7a and later point releases rather
-    than the superseded 3.7 release.
+    pernickety"). The suite's executable gate strips the letter suffix, so it
+    cannot tell 3.7 from 3.7a -- both report ``3.7`` -- so CI exercises
+    3.7a and later point releases rather than the superseded 3.7 release.
     """
     window = session.new_window(window_name=window_name)
     assert window.window_name == window_name
@@ -1166,9 +1165,9 @@ def test_window_display_message_flags(
     session: Session,
 ) -> None:
     """Window.display_message() resolves window-scoped formats."""
-    from libtmux.common import has_gte_version
+    from tests.tmux_client import client_gte
 
-    if min_tmux_version and not has_gte_version(min_tmux_version):
+    if min_tmux_version and not client_gte(min_tmux_version):
         pytest.skip(f"Requires tmux {min_tmux_version}+")
 
     window = session.active_window
@@ -1316,12 +1315,12 @@ def test_window_refresh_raises_when_window_id_is_none(session: Session) -> None:
 
 def test_new_pane(session: Session) -> None:
     """Window.new_pane() creates a floating pane on tmux 3.7+ (else raises)."""
-    from libtmux.common import has_gte_version
+    from tests.tmux_client import client_gte
 
     window = session.new_window(window_name="win_floating")
     window.resize(height=50, width=200)
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         floating = window.new_pane(width=60, height=12, shell="sleep 30")
         assert floating.pane_floating_flag == "1"
         assert floating in window.panes
@@ -1373,51 +1372,36 @@ def test_window_display_message_text_starting_with_a_dash(session: Session) -> N
     assert session.active_window.display_message("-p", get_text=True) == ["-p"]
 
 
-def test_window_context_manager_warns_on_unowned_and_respects_kill_on_exit(
+def test_window_context_manager_preserves_unowned_and_respects_kill_on_exit(
     session: Session,
     recwarn: pytest.WarningsRecorder,
 ) -> None:
-    """Unowned ``Window`` warns on ``with``; ``kill_on_exit`` overrides cleanly."""
+    """Unowned ``Window`` survives ``with`` exit; ``kill_on_exit`` overrides."""
     created_win = session.new_window(window_name="owned-win")
     assert created_win.created is True
     assert created_win.window_id is not None
-
-    reused_keep = session.new_window(
-        window_name="owned-win",
-        select_existing=True,
-        kill_on_exit=False,
-    )
-    assert reused_keep.created is False
-    recwarn.clear()
-    with reused_keep:
-        assert reused_keep.window_id == created_win.window_id
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-    assert created_win in session.windows
 
     looked_up = Window.from_window_id(
         server=session.server,
         window_id=created_win.window_id,
     )
     assert looked_up.created is False
-    with pytest.warns(FutureWarning, match="kill_on_exit"), looked_up:
+    recwarn.clear()
+    with looked_up:
         assert looked_up in session.windows
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert created_win in session.windows
+
+    explicit_kill = Window.from_window_id(
+        server=session.server,
+        window_id=created_win.window_id,
+        kill_on_exit=True,
+    )
+    with explicit_kill:
+        assert explicit_kill in session.windows
     assert created_win not in session.windows
 
     keep_owned = session.new_window(window_name="owned-kept", kill_on_exit=False)
-    recwarn.clear()
     with keep_owned:
         assert keep_owned in session.windows
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
     assert keep_owned in session.windows
-
-    assert keep_owned.window_id is not None
-    explicit_kill = Window.from_window_id(
-        server=session.server,
-        window_id=keep_owned.window_id,
-        kill_on_exit=True,
-    )
-    recwarn.clear()
-    with explicit_kill:
-        assert explicit_kill in session.windows
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-    assert keep_owned not in session.windows

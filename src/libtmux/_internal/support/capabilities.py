@@ -20,7 +20,7 @@ import typing as t
 from dataclasses import dataclass
 
 from libtmux import exc
-from libtmux.common import TMUX_MIN_VERSION, _tmux_version_key
+from libtmux._internal.support.versions import MINIMUM, is_at_least
 
 SCHEMA = "libtmux-capabilities/1"
 PORT = "py"
@@ -317,7 +317,7 @@ def manifest() -> dict[str, t.Any]:
     return {
         "schema": SCHEMA,
         "port": PORT,
-        "floor": {"minimum": TMUX_MIN_VERSION},
+        "floor": {"minimum": MINIMUM},
         "capabilities": [capability.to_manifest() for capability in CAPABILITIES],
         "workarounds": [],
     }

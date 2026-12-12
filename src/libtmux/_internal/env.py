@@ -97,6 +97,40 @@ def resolve_env(env: t.Mapping[str, str] | None = None) -> t.Mapping[str, str]:
     return os.environ if env is None else env
 
 
+def named_socket_address(socket_name: str | None, base: pathlib.Path) -> str:
+    """Build the socket address without normalizing the supplied label."""
+    return f"{base}/tmux-{os.geteuid()}/{socket_name or DEFAULT_SOCKET_NAME}"
+
+
+def resolve_socket_base(
+    env: t.Mapping[str, str] | None = None,
+    *,
+    strict: bool = False,
+) -> pathlib.Path:
+    """Resolve the named socket directory as tmux does before creating a session."""
+    tmpdir = resolve_env(env).get(TMUX_TMPDIR)
+    if not tmpdir:
+        return pathlib.Path(DEFAULT_SOCKET_DIR).resolve()
+
+    # From next-3.9, invalid roots are refused before tmux selects a socket.
+    root = pathlib.Path(tmpdir)
+    if strict and not root.is_absolute():
+        msg = f"socket directory {tmpdir} is not an absolute path"
+        raise exc.LibTmuxException(msg, subcommand="new-session")
+    if strict and ".." in root.parts:
+        msg = f"socket directory {tmpdir} contains .."
+        raise exc.LibTmuxException(msg, subcommand="new-session")
+
+    try:
+        return root.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        if strict:
+            detail = error.strerror if isinstance(error, OSError) else str(error)
+            msg = f"couldn't resolve socket directory {tmpdir} ({detail})"
+            raise exc.LibTmuxException(msg, subcommand="new-session") from error
+    return pathlib.Path(DEFAULT_SOCKET_DIR).resolve()
+
+
 def resolve_socket_path(
     socket_name: str | None = None,
     env: t.Mapping[str, str] | None = None,
@@ -153,13 +187,7 @@ def resolve_socket_path(
     >>> resolve_socket_path(env={"TMUX_TMPDIR": "/nonexistent-" + "d" * 200})
     PosixPath('/tmp/tmux-.../default')
     """
-    tmpdir = resolve_env(env).get(TMUX_TMPDIR) or DEFAULT_SOCKET_DIR
-    base = pathlib.Path(tmpdir)
-    if not base.exists():
-        base = pathlib.Path(DEFAULT_SOCKET_DIR)
-    return (
-        base.resolve() / f"tmux-{os.geteuid()}" / (socket_name or DEFAULT_SOCKET_NAME)
-    )
+    return pathlib.Path(named_socket_address(socket_name, resolve_socket_base(env)))
 
 
 def check_socket_path_length(
