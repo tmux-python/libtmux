@@ -23,6 +23,17 @@ prebuilt archives where available, and contributor documentation covers local
 multi-version setup with
 [`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
 
+### What's new
+
+#### Incremental retained history (#740)
+
+{meth}`Pane.capture_since() <libtmux.Pane.capture_since>` returns immutable
+history text and a cursor with an explicit `continuous`, `reset`, `gap`, or
+`unknown` outcome. The main-grid history selection requires a connected
+tmux 3.8+ daemon. Repeated rows remain distinguishable through native
+counters; discarded text cannot be recovered. See
+{doc}`topics/incremental_capture` for the selection and continuity limits.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
