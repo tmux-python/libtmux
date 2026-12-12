@@ -445,6 +445,9 @@ class tmux_cmd:
         indefinitely. Expiry kills and reaps the spawned tmux client and raises
         :exc:`~libtmux.exc.TmuxCommandTimeout`. Server mutations already
         accepted by tmux are not rolled back.
+    env : :class:`typing.Mapping`, optional
+        Environment mapping for the spawned tmux client, or ``None`` (the
+        default) to inherit :data:`os.environ` unchanged.
 
     Raises
     ------
@@ -510,6 +513,7 @@ class tmux_cmd:
         *args: CmdArg,
         tmux_bin: str | None = None,
         timeout: float | None = None,
+        env: t.Mapping[str, str] | None = None,
     ) -> None:
         validated_timeout = _validate_timeout(timeout)
         resolved = tmux_bin or shutil.which("tmux")
@@ -526,14 +530,25 @@ class tmux_cmd:
             logger.debug("tmux command dispatched", extra=log_extra)
 
         try:
-            self.process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="backslashreplace",
-            )
+            if env is None:
+                self.process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="backslashreplace",
+                )
+            else:
+                self.process = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="backslashreplace",
+                    env=env,
+                )
         except OSError as error:
             _raise_if_unusable_tmux(error)
             raise

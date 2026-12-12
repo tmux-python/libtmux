@@ -345,22 +345,15 @@ def test_unusable_tmux_tmpdir_falls_back_to_tmp(
     assert myserver._socket_args() == ["-Ldev"]
 
 
-def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
+def test_from_env_inside_a_pane_ignores_tmux_tmpdir_while_bare_uses_it(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
     session: Session,
 ) -> None:
-    """A bare client inside a pane uses ``$TMUX``, so a deep dir is irrelevant.
+    """``Server.from_env()`` uses ``$TMUX``; bare ``Server()`` uses ``$TMUX_TMPDIR``.
 
-    Measuring ``$TMUX_TMPDIR`` here would refuse a server tmux reaches without
-    difficulty -- the common case for a script run inside tmux, which is where
-    libtmux is most often used.
-
-    The patched environment is scoped to the assertions rather than the test.
-    The ``server`` fixture takes ``monkeypatch``, so pytest undoes the patches
-    only after that fixture's finalizer has run -- and a finalizer that resolves
-    the socket under an unreachable ``$TMUX_TMPDIR`` finds nothing to kill and
-    unlinks a path that never existed, leaving the daemon running.
+    The patched environment is scoped to the assertions rather than the test so
+    the ``server`` fixture's finalizer still sees the original socket directory.
     """
     socket_path = session.server.cmd(
         "display-message",
@@ -374,10 +367,15 @@ def test_bare_server_inside_a_pane_ignores_tmux_tmpdir(
         m.setenv("TMUX_TMPDIR", str(deep))
         m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
 
-        myserver = Server()
+        enclosing = Server.from_env()
+        assert enclosing._socket_args() == [f"-S{socket_path}"]
+        assert enclosing.is_alive()
 
-        assert myserver._socket_args() == []
-        assert myserver.is_alive()
+        bare = Server()
+        assert not bare.is_alive()
+        with pytest.raises(exc.SocketPathTooLong) as excinfo:
+            bare.cmd("list-sessions")
+        assert excinfo.value.env_var == "TMUX_TMPDIR"
 
 
 def test_socket_args_covers_every_tmux_spawn(
@@ -3023,52 +3021,184 @@ def test_custom_wildcard_server_cmd_rejects_server_timeout_configuration(
         scoped_sess.cmd("display-message", "-p", "hi")
 
 
-def test_bare_server_warns_on_non_default_inherited_tmux(
+def test_bare_server_targets_default_socket_over_inherited_tmux(
     monkeypatch: pytest.MonkeyPatch,
-    session: Session,
     recwarn: pytest.WarningsRecorder,
 ) -> None:
-    """Bare ``Server()`` warns only when ``$TMUX`` changes the target."""
-    socket_path = session.server.cmd(
-        "display-message",
-        "-p",
-        "#{socket_path}",
-    ).stdout[0]
+    """Bare ``Server()`` keeps inventory and ``new_session()`` on ``-L default``."""
+    import tempfile
+
+    short_root = pathlib.Path(tempfile.mkdtemp(prefix="lt840_"))
+    default_tmpdir = short_root / "def"
+    default_tmpdir.mkdir()
+    priv_sock = short_root / "inh.sock"
+    ctrl_sock = short_root / "ctl.sock"
+
+    default_srv = Server(config_file="/dev/null")
+    priv_srv = Server(socket_path=priv_sock, config_file="/dev/null")
+    ctrl_srv = Server(socket_path=ctrl_sock, config_file="/dev/null")
+    named_srv = Server(socket_name="lt840_named", config_file="/dev/null")
+
+    try:
+        priv_sess = priv_srv.new_session(
+            session_name="inherited-sentinel",
+            window_command="cat",
+        )
+        ctrl_srv.new_session(session_name="path-control", window_command="cat")
+
+        with monkeypatch.context() as m:
+            m.setenv("TMUX_TMPDIR", str(default_tmpdir))
+            m.setenv("TMUX", f"{priv_sock},{os.getpid()},0")
+
+            named_srv.new_session(session_name="name-control", window_command="cat")
+
+            recwarn.clear()
+            default_srv = Server(config_file="/dev/null")
+            assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+            assert default_srv._socket_args() == ["-Ldefault"]
+
+            default_sess = default_srv.new_session(
+                session_name="default-sentinel",
+                window_command="cat",
+            )
+            # Both servers independently assign $0 to their first session.
+            assert default_sess.session_id == priv_sess.session_id == "$0"
+
+            native_default_sock = subprocess.run(
+                ["tmux", "-L", "default", "display-message", "-p", "#{socket_path}"],
+                check=True,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "TMUX_TMPDIR": str(default_tmpdir)},
+            ).stdout.strip()
+
+            bare = Server(config_file="/dev/null")
+            assert repr(bare) == f"Server(socket_path={native_default_sock})"
+            assert [s.session_name for s in bare.sessions] == ["default-sentinel"]
+
+            created = bare.new_session(
+                session_name="created-on-default",
+                window_command="cat",
+            )
+            created_sock = created.cmd(
+                "display-message",
+                "-p",
+                "#{socket_path}",
+            ).stdout[0]
+            assert created_sock == native_default_sock
+            assert sorted(s.session_name or "" for s in bare.sessions) == [
+                "created-on-default",
+                "default-sentinel",
+            ]
+            assert [s.session_name for s in priv_srv.sessions] == [
+                "inherited-sentinel",
+            ]
+
+            from_env_srv = Server.from_env()
+            assert [s.session_name for s in from_env_srv.sessions] == [
+                "inherited-sentinel",
+            ]
+            assert [s.session_name for s in named_srv.sessions] == ["name-control"]
+            assert [s.session_name for s in ctrl_srv.sessions] == ["path-control"]
+    finally:
+        with monkeypatch.context() as m:
+            m.setenv("TMUX_TMPDIR", str(default_tmpdir))
+            if default_srv.is_alive():
+                default_srv.kill()
+            if named_srv.is_alive():
+                named_srv.kill()
+        if priv_srv.is_alive():
+            priv_srv.kill()
+        if ctrl_srv.is_alive():
+            ctrl_srv.kill()
+        shutil.rmtree(short_root, ignore_errors=True)
+
+
+def test_new_session_preserves_parent_tmux_env_across_threads(
+    monkeypatch: pytest.MonkeyPatch,
+    server: Server,
+) -> None:
+    """``new_session()`` strips child ``TMUX`` without mutating ``os.environ``."""
+    import threading
+
+    sentinel_tmux = "/tmp/tmux-1000/parent-sentinel,4242,0"
+    entered_popen = threading.Event()
+    release_popen = threading.Event()
+    observed_parent: list[str | None] = []
+    captured_child_envs: list[t.Mapping[str, str] | None] = []
+    real_popen = subprocess.Popen
+
+    def synced_popen(
+        cmd: list[str],
+        *,
+        stdout: int,
+        stderr: int,
+        text: bool,
+        encoding: str,
+        errors: str,
+        env: t.Mapping[str, str] | None = None,
+    ) -> subprocess.Popen[str]:
+        if "new-session" in cmd:
+            captured_child_envs.append(env)
+            entered_popen.set()
+            assert release_popen.wait(timeout=5.0)
+        return real_popen(
+            cmd,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+            env=env,
+        )
+
+    def inspector() -> None:
+        assert entered_popen.wait(timeout=5.0)
+        observed_parent.append(os.environ.get("TMUX"))
+        release_popen.set()
 
     with monkeypatch.context() as m:
-        m.setenv("TMUX", f"{socket_path},{os.getpid()},0")
-        with pytest.warns(FutureWarning, match=r"Server\.from_env\(\)") as caught:
-            inherited_server = Server()
+        m.setenv("TMUX", sentinel_tmux)
+        m.setattr(subprocess, "Popen", synced_popen)
 
-        assert len(caught) == 1
-        assert socket_path in str(caught[0].message)
-        assert "socket_name='default'" in str(caught[0].message)
-        assert inherited_server._socket_args() == []
-        assert inherited_server.is_alive()
+        worker = threading.Thread(target=inspector)
+        worker.start()
+        try:
+            created = server.new_session(
+                session_name="thread-safe-env",
+                window_command="cat",
+            )
+        finally:
+            release_popen.set()
+            worker.join(timeout=5.0)
 
-        recwarn.clear()
-        explicit_env_server = Server.from_env()
-        explicit_default = Server(socket_name="default")
-        assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-        assert explicit_env_server.socket_path == socket_path
-        assert explicit_default.socket_name == "default"
+        assert created.session_name == "thread-safe-env"
+        assert observed_parent == [sentinel_tmux]
+        assert os.environ.get("TMUX") == sentinel_tmux
+        assert len(captured_child_envs) == 1
+        assert captured_child_envs[0] is not None
+        assert "TMUX" not in captured_child_envs[0]
 
 
-def test_bare_server_does_not_warn_outside_tmux_or_on_default_socket(
+def test_tmux_cmd_accepts_explicit_env(
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pathlib.Path,
-    recwarn: pytest.WarningsRecorder,
+    session: Session,
 ) -> None:
-    """Bare ``Server()`` stays quiet when ``$TMUX`` is unset or names ``default``."""
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
-    monkeypatch.delenv("TMUX", raising=False)
-
-    recwarn.clear()
-    _ = Server()
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-
-    default_sock = tmp_path.resolve() / f"tmux-{os.geteuid()}" / "default"
-    monkeypatch.setenv("TMUX", f"{default_sock},1234,0")
-    recwarn.clear()
-    _ = Server()
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    """``tmux_cmd(..., env=...)`` passes an isolated child environment."""
+    sentinel_tmux = "/tmp/tmux-1000/parent-only,9999,0"
+    with monkeypatch.context() as m:
+        m.setenv("TMUX", sentinel_tmux)
+        clean_env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+        proc = tmux_cmd(
+            f"-L{session.server.socket_name}",
+            "new-session",
+            "-d",
+            "-P",
+            "-F#{session_name}",
+            "-s",
+            "explicit-env-sess",
+            env=clean_env,
+        )
+        assert proc.returncode == 0
+        assert proc.stdout == ["explicit-env-sess"]
+        assert os.environ.get("TMUX") == sentinel_tmux
