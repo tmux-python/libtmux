@@ -91,6 +91,28 @@ Text is escaped with tmux's character-code format, `#{a:35}` for `#`, rather
 than by doubling it: tmux keeps a run of `#` before `[` as a style, so
 doubling cannot keep `#[` literal.
 
+## Why `Scoped[T]` separates handle references from teardown ownership
+
+A {class}`~libtmux.Session` or {class}`~libtmux.Window` handle is a remote
+reference: callers pass it into helpers, cache it on services, and refresh its
+fields. Attaching mutable teardown state directly onto that handle means one
+helper flipping `kill_on_exit` changes what another caller's `with` block does.
+
+{class}`~libtmux.Scoped` moves teardown responsibility onto a dedicated,
+single-use RAII guard holding an immutable {class}`~libtmux.ScopedIdentity`
+receipt (`pid`, `start_time`, `@libtmux_owner_generation`, and sigil ID). Plain
+getters ({meth}`~libtmux.Server.get_or_create_session`,
+{meth}`~libtmux.Server.get_session`) return ordinary handles with no wrapper
+ceremony, while `scoped_*` and `.own()` return {class}`~libtmux.Scoped` guards
+whose `close()` verifies the daemon generation atomically via `if-shell -F` on
+the tmux command queue.
+
+Every guard probe, startup check ({meth}`~libtmux.Server.connect_or_start`),
+and fenced kill routes through one transport-neutral request seam on
+{class}`~libtmux.Server`, so pluggable synchronous `engine` transports (SSH,
+container exec, control mode) execute lifecycle operations without
+`NotImplementedError` or local `os.environ` leakage.
+
 ## Pre-1.0 API evolution
 
 libtmux is pre-1.0. This is a deliberate choice — the API is still maturing.

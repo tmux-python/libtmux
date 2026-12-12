@@ -90,6 +90,12 @@ Attached terminal. Read read-only state, theme, termtype.
 Base classes and command execution.
 :::
 
+:::{grid-item-card} Ownership
+:link: libtmux.ownership
+:link-type: doc
+Single-use {class}`~libtmux.Scoped` RAII teardown guards and receipts.
+:::
+
 :::{grid-item-card} Neo
 :link: libtmux.neo
 :link-type: doc
@@ -173,6 +179,7 @@ Window <libtmux.window>
 Pane <libtmux.pane>
 Client <libtmux.client>
 Common <libtmux.common>
+Ownership <libtmux.ownership>
 Neo <libtmux.neo>
 Options <libtmux.options>
 Hooks <libtmux.hooks>

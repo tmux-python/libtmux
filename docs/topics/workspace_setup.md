@@ -428,6 +428,39 @@ True
 True
 ```
 
+### Idempotent workspace bootstrap with `Scoped` and `ExitStack`
+
+When a workspace loader or orchestrator builds several resources in sequence,
+combine {class}`contextlib.ExitStack` with
+{meth}`~libtmux.Server.scoped_session`, {meth}`~libtmux.Session.scoped_window`,
+and {meth}`~libtmux.Scoped.preserve_all`:
+
+```python
+>>> from contextlib import ExitStack
+>>> from libtmux import Scoped
+>>> def ensure_workspace(srv, session_name='app'):
+...     with ExitStack() as stack:
+...         s_guard = srv.scoped_session(session_name, x=160, y=50)
+...         sess = stack.enter_context(s_guard)
+...         w_ed = sess.scoped_window('editor')
+...         w_lg = sess.scoped_window('logs')
+...         _ = stack.enter_context(w_ed)
+...         _ = stack.enter_context(w_lg)
+...         Scoped.preserve_all(s_guard, w_ed, w_lg)
+...         return sess
+>>> built = ensure_workspace(server, 'scoped-ws')
+>>> sorted(w.window_name for w in built.windows if w.window_name in {'editor', 'logs'})
+['editor', 'logs']
+>>> rerun = server.get_or_create_session('scoped-ws')
+>>> rerun.created
+False
+>>> built.kill()
+```
+
+If an exception escapes before {meth}`~libtmux.Scoped.preserve_all`, `ExitStack`
+closes the guards in LIFO order, destroying only the windows or session created
+in that run while leaving pre-existing ones untouched.
+
 :::{seealso}
 - {ref}`pane-interaction` for working with pane content
 - {ref}`automation-patterns` for advanced orchestration

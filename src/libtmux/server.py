@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import pathlib
+import secrets
 import shutil
 import subprocess
 import typing as t
@@ -18,6 +19,16 @@ import warnings
 
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
+from libtmux._internal.dispatch import (
+    ReceiptProbe,
+    SupportsTmuxEngine,
+    connect_or_start_probe,
+    exec_server_cmd,
+    exec_via_engine,
+    extract_receipt_probe,
+    make_receipt_probe_args,
+    resolve_server_tmux_version,
+)
 from libtmux._internal.env import (
     TMUX,
     TMUX_TMPDIR,
@@ -38,6 +49,7 @@ from libtmux.common import (
     _literal,
     _raise_if_unusable_tmux,
     _resolve_timeout,
+    _validate_environment,
     _validate_timeout,
     get_version,
     has_gte_version,
@@ -47,7 +59,11 @@ from libtmux.common import (
 from libtmux.constants import OptionScope
 from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import fetch_objs, get_output_format, parse_output
+from libtmux.neo import (
+    fetch_objs,
+    get_output_format,
+    parse_formatted_records,
+)
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -64,9 +80,11 @@ from .options import OptionsMixin
 
 if t.TYPE_CHECKING:
     import types
+    from collections.abc import Mapping
     from typing import Self, TypeAlias
 
     from libtmux.neo import ListCmd, ListExtraArgs, OutputsRaw
+    from libtmux.ownership import Scoped
 
     DashLiteral: TypeAlias = t.Literal["-"]
 
@@ -74,16 +92,8 @@ logger = logging.getLogger(__name__)
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
-    """Return True if the error indicates the tmux server is not running.
-
-    tmux signals this in two ways:
-    1. "no server running" (socket exists but no daemon is listening)
-    2. "error connecting to ... (No such file or directory)" (socket file is missing)
-    """
-    return "no server running" in stderr_text or (
-        "error connecting to" in stderr_text
-        and "No such file or directory" in stderr_text
-    )
+    """Return True if the error indicates the tmux server is not running."""
+    return exc.is_daemon_not_running_error(stderr_text)
 
 
 def _fetch_or_empty(
@@ -179,6 +189,10 @@ def _should_omit_unbounded_timeout(server: Server) -> bool:
         return True
     _ensure_server_cmd_supports_timeout(server)
     return False
+
+
+_EngineLike = SupportsTmuxEngine
+_exec_server_cmd = exec_server_cmd
 
 
 def _dispatch_scoped_cmd(
@@ -637,6 +651,9 @@ class Server(
     process started it — scoping one is not grounds to destroy it.
     """
     _timeout: float | None = None
+    _created: bool | None = None
+    _creation_probe: ReceiptProbe | None = None
+    engine: _EngineLike | None = None
 
     def __init__(
         self,
@@ -658,6 +675,12 @@ class Server(
             _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
+        raw_engine = kwargs.get("engine")
+        if raw_engine is not None and not isinstance(raw_engine, _EngineLike):
+            msg = "engine must provide a synchronous execute(request) method"
+            raise TypeError(msg)
+        self.engine = raw_engine
+        self._created = None
         self._windows: list[WindowDict] = []
         self._panes: list[PaneDict] = []
 
@@ -668,12 +691,38 @@ class Server(
             # A name or a bare server resolves against the environment tmux
             # reads at exec, which is not knowable yet -- those are measured in
             # :meth:`_socket_args`.
-            check_socket_path_length(socket_path)
+            if self.engine is None or getattr(self.engine, "endpoint", None) is None:
+                check_socket_path_length(socket_path)
             self.socket_path = socket_path
         elif socket_name is not None:
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
+        elif self.engine is None and os.environ.get(TMUX):
+            try:
+                inherited = socket_path_from_env()
+            except exc.NotInsideTmux:
+                inherited = None
+            if inherited is not None:
+                default_sock = resolve_socket_path()
+                inherited_path = pathlib.Path(inherited)
+                resolved_inherited = (
+                    inherited_path.parent.resolve() / inherited_path.name
+                    if inherited_path.parent.exists()
+                    else inherited_path
+                )
+                if (
+                    inherited_path != default_sock
+                    and resolved_inherited != default_sock
+                ):
+                    warnings.warn(
+                        f"Server() is inheriting non-default socket {inherited!r} from "
+                        "$TMUX; a future release will connect to the default socket. "
+                        "Use Server.from_env() to target the current pane's server, "
+                        "or pass socket_name='default' for the default server.",
+                        FutureWarning,
+                        stacklevel=2,
+                    )
 
         if config_file:
             self.config_file = config_file
@@ -683,6 +732,77 @@ class Server(
 
         if on_init is not None:
             on_init(self)
+
+    @property
+    def created(self) -> bool | None:
+        """Whether :meth:`connect_or_start` started a new daemon or reused one."""
+        return self._created
+
+    def own(self, *, timeout: float | None = None) -> Scoped[Self]:
+        """Accept fenced teardown responsibility for this live tmux server."""
+        from libtmux.ownership import Scoped
+
+        return Scoped.adopt(self, timeout=timeout)
+
+    def connect_or_start(self) -> Self:
+        """Connect to an existing daemon or start one with ``exit-empty off``."""
+        startup = connect_or_start_probe(self)
+        self._created = startup.created
+        self._creation_probe = (
+            ReceiptProbe(
+                server_pid=startup.server_pid,
+                server_start_time=startup.server_start_time,
+                owner_generation=startup.owner_generation,
+                socket_path=startup.socket_path,
+            )
+            if startup.owner_generation is not None
+            else None
+        )
+        return self
+
+    def scoped_connect_or_start(
+        self,
+        *,
+        timeout: float | None = None,
+    ) -> Scoped[Self]:
+        """Connect to or start this server and return its :class:`Scoped` guard.
+
+        Sets ``owns_teardown=True`` when this call started the daemon and
+        ``owns_teardown=False`` when an existing daemon was already listening.
+        """
+        from libtmux.ownership import Scoped, ScopedIdentity, _capture_identity
+
+        validated_timeout = _validate_timeout(timeout)
+        startup = connect_or_start_probe(
+            self,
+            timeout=_UNSET if validated_timeout is None else validated_timeout,
+        )
+        self._created = startup.created
+        if startup.owner_generation is not None and startup.server_pid > 0:
+            identity = ScopedIdentity(
+                socket_path=startup.socket_path,
+                server_pid=startup.server_pid,
+                server_start_time=startup.server_start_time,
+                generation_token=startup.owner_generation,
+                kind="server",
+                object_id=None,
+            )
+        else:
+            identity = _capture_identity(
+                self,
+                "server",
+                None,
+                timeout=validated_timeout,
+            )
+        return Scoped(
+            self,
+            server=self,
+            identity=identity,
+            created=startup.created,
+            adopted=False,
+            owns_teardown=startup.created,
+            timeout=validated_timeout,
+        )
 
     @property
     def timeout(self) -> float | None:
@@ -994,26 +1114,27 @@ class Server(
         """
         tmpdir = os.environ.get(TMUX_TMPDIR) or None
 
-        if self.socket_path:
-            check_socket_path_length(self.socket_path)
-        elif self.socket_name:
-            # ``-L`` sends tmux to ``$TMUX_TMPDIR`` whatever ``$TMUX`` says, so
-            # the name resolves against the directory even inside a pane.
-            check_socket_path_length(
-                resolve_socket_path(self.socket_name),
-                socket_name=self.socket_name,
-                env_var=TMUX_TMPDIR if tmpdir else None,
-                env_value=tmpdir,
-            )
-        else:
-            # A bare client prefers the pane's own socket and only computes a
-            # path under ``$TMUX_TMPDIR`` when there is no pane to inherit.
-            inside_pane = bool(os.environ.get(TMUX))
-            check_socket_path_length(
-                resolve_ambient_socket_path(),
-                env_var=TMUX_TMPDIR if tmpdir and not inside_pane else None,
-                env_value=None if inside_pane else tmpdir,
-            )
+        if self.engine is None or getattr(self.engine, "endpoint", None) is None:
+            if self.socket_path:
+                check_socket_path_length(self.socket_path)
+            elif self.socket_name:
+                # ``-L`` sends tmux to ``$TMUX_TMPDIR`` whatever ``$TMUX`` says, so
+                # the name resolves against the directory even inside a pane.
+                check_socket_path_length(
+                    resolve_socket_path(self.socket_name),
+                    socket_name=self.socket_name,
+                    env_var=TMUX_TMPDIR if tmpdir else None,
+                    env_value=tmpdir,
+                )
+            else:
+                # A bare client prefers the pane's own socket and only computes a
+                # path under ``$TMUX_TMPDIR`` when there is no pane to inherit.
+                inside_pane = bool(os.environ.get(TMUX))
+                check_socket_path_length(
+                    resolve_ambient_socket_path(),
+                    env_var=TMUX_TMPDIR if tmpdir and not inside_pane else None,
+                    env_value=None if inside_pane else tmpdir,
+                )
 
         args: list[str] = []
         if self.socket_path:
@@ -1119,6 +1240,16 @@ class Server(
             Renamed from ``.tmux`` to ``.cmd``.
         """
         effective_timeout = _resolve_timeout(timeout, self._timeout)
+        if self.engine is not None:
+            return exec_via_engine(
+                self,
+                self.engine,
+                cmd,
+                *args,
+                target=target,
+                effective_timeout=effective_timeout,
+            )
+
         svr_args: list[str | int] = [*self._socket_args(), cmd]
         if self.config_file:
             svr_args.insert(0, f"-f{self.config_file}")
@@ -1184,6 +1315,356 @@ class Server(
         proc = self.cmd("has-session", target=target_session)
 
         return bool(not proc.returncode)
+
+    def has_session_strict(self, target_session: str, exact: bool = True) -> bool:
+        """Return True if *target_session* exists; raise on dead or broken sockets.
+
+        Parameters
+        ----------
+        target_session : str
+            Session name to check.
+        exact : bool
+            Match *target_session* exactly (prepends ``=``).
+
+        Returns
+        -------
+        bool
+            ``True`` when found, ``False`` on a confirmed miss on a live daemon.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.BadSessionName`
+            When *target_session* is invalid.
+        :exc:`~libtmux.exc.TmuxSessionLookupError`
+            When the server is unreachable, stopped, or returns an unexpected
+            error.
+        """
+        session_check_name(target_session)
+        target = f"={target_session}" if exact else target_session
+        try:
+            proc = _exec_server_cmd(self, "has-session", target=target)
+        except (
+            exc.TmuxCommandTimeout,
+            exc.TmuxCommandNotFound,
+            exc.SocketPathTooLong,
+        ):
+            raise
+        except (exc.LibTmuxException, OSError) as err:
+            raise exc.TmuxSessionLookupError(
+                str(err), subcommand="has-session"
+            ) from err
+
+        if proc.returncode == 0 and not proc.stderr:
+            return True
+        detail = "\n".join(proc.stderr)
+        if (
+            exc.is_target_not_found_error(detail)
+            or detail.strip() == "no current target"
+        ):
+            return False
+        raise exc.TmuxSessionLookupError(
+            detail or f"has-session exited with status {proc.returncode}",
+            subcommand="has-session",
+        )
+
+    def get_session(self, session_name: str) -> Session:
+        """Return the exact session named *session_name* from a live server.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.BadSessionName`
+            When *session_name* is empty or contains ``.``, ``:``, or NUL.
+        :exc:`~libtmux.exc.TmuxObjectDoesNotExist`
+            When the server is live and no session has *session_name*.
+        :exc:`~libtmux.exc.TmuxSessionLookupError`
+            When the server is stopped, unreachable, or broken.
+        """
+        session_check_name(session_name)
+        try:
+            rows = fetch_objs(server=self, list_cmd="list-sessions")
+        except (
+            exc.TmuxCommandTimeout,
+            exc.TmuxCommandNotFound,
+            exc.SocketPathTooLong,
+        ):
+            raise
+        except (exc.LibTmuxException, OSError) as err:
+            raise exc.TmuxSessionLookupError(
+                str(err), subcommand="list-sessions"
+            ) from err
+
+        matches = [row for row in rows if row.get("session_name") == session_name]
+        if not matches:
+            raise exc.TmuxObjectDoesNotExist(
+                obj_key="session_name",
+                obj_id=session_name,
+                list_cmd="list-sessions",
+                list_extra_args=(),
+            )
+        if len(matches) > 1:
+            raise exc.MultipleObjectsReturned(
+                count=len(matches),
+                query={"session_name": session_name},
+            )
+        return Session(server=self, **matches[0])
+
+    def _expand_session_format_if_alive(self, session_name: Format) -> str | None:
+        """Expand *session_name* on a live daemon, or return ``None`` if not up."""
+        try:
+            proc = _exec_server_cmd(
+                self, "display-message", "-p", session_name.template
+            )
+        except (
+            exc.TmuxCommandTimeout,
+            exc.TmuxCommandNotFound,
+            exc.SocketPathTooLong,
+        ):
+            raise
+        except (exc.LibTmuxException, OSError) as err:
+            raise exc.TmuxSessionLookupError(
+                str(err), subcommand="display-message"
+            ) from err
+
+        if proc.stderr or proc.returncode:
+            detail = "\n".join(proc.stderr)
+            if exc.is_daemon_not_running_error(detail):
+                return None
+            if detail.strip() == "no current target":
+                return ""
+            raise exc.TmuxSessionLookupError(
+                detail or f"display-message exited with status {proc.returncode}",
+                subcommand="display-message",
+            )
+        return "\n".join(proc.stdout)
+
+    def get_or_create_session(
+        self,
+        session_name: str | Format,
+        *,
+        start_directory: StrPath | Format | None = None,
+        window_name: str | Format | None = None,
+        window_command: str | None = None,
+        x: int | DashLiteral | None = None,
+        y: int | DashLiteral | None = None,
+        environment: Mapping[str, str] | None = None,
+        kill_on_exit: bool | None = None,
+    ) -> Session:
+        """Return an existing exact-match session or create a detached one.
+
+        Sets :attr:`Session.created` to ``True`` when created and ``False``
+        when reused. When *kill_on_exit* is ``None`` and an existing session is
+        reused, sets :attr:`Session.kill_on_exit` to ``False`` so ``with``
+        never destroys a borrowed session. Reconciles concurrent
+        ``duplicate session:`` races into clean reuse.
+        """
+        _validate_environment(environment)
+        if isinstance(session_name, str):
+            session_check_name(session_name)
+
+        for _attempt in range(3):
+            resolved_name: str | None
+            if isinstance(session_name, Format):
+                resolved_name = self._expand_session_format_if_alive(session_name)
+                if resolved_name:
+                    session_check_name(resolved_name)
+            else:
+                resolved_name = session_name
+
+            if resolved_name:
+                try:
+                    rows = fetch_objs(server=self, list_cmd="list-sessions")
+                except (
+                    exc.TmuxCommandTimeout,
+                    exc.TmuxCommandNotFound,
+                    exc.SocketPathTooLong,
+                ):
+                    raise
+                except (exc.LibTmuxException, OSError) as err:
+                    if not exc.is_daemon_not_running_error(str(err)):
+                        raise exc.TmuxSessionLookupError(
+                            str(err), subcommand="list-sessions"
+                        ) from err
+                    rows = []
+
+                matches = [
+                    row for row in rows if row.get("session_name") == resolved_name
+                ]
+                if len(matches) > 1:
+                    raise exc.MultipleObjectsReturned(
+                        count=len(matches),
+                        query={"session_name": resolved_name},
+                    )
+                if matches:
+                    reused = Session(
+                        server=self,
+                        kill_on_exit=False if kill_on_exit is None else kill_on_exit,
+                        **matches[0],
+                    )
+                    reused._created = False
+                    return reused
+
+            try:
+                created = self._create_session_direct(
+                    session_name=session_name,
+                    attach=False,
+                    start_directory=start_directory,
+                    window_name=window_name,
+                    window_command=window_command,
+                    x=x,
+                    y=y,
+                    environment=environment,
+                    kill_on_exit=True if kill_on_exit is None else kill_on_exit,
+                )
+            except exc.TmuxSessionExists:
+                continue
+            return created
+
+        target_name = (
+            self._expand_session_format_if_alive(session_name)
+            if isinstance(session_name, Format)
+            else session_name
+        )
+        if not target_name:
+            msg = f"failed to converge on session {session_name!r}"
+            raise exc.TmuxSessionLookupError(msg, subcommand="new-session")
+        reused = self.get_session(target_name)
+        reused._created = False
+        reused.kill_on_exit = False if kill_on_exit is None else kill_on_exit
+        return reused
+
+    def scoped_session(
+        self,
+        session_name: str | Format,
+        *,
+        policy: t.Literal["get_or_create", "create", "reuse"] = "get_or_create",
+        kill_session: bool = False,
+        start_directory: StrPath | Format | None = None,
+        window_name: str | Format | None = None,
+        window_command: str | None = None,
+        x: int | DashLiteral | None = None,
+        y: int | DashLiteral | None = None,
+        environment: Mapping[str, str] | None = None,
+    ) -> Scoped[Session]:
+        """Return a single-use :class:`~libtmux.ownership.Scoped` session guard."""
+        from libtmux.ownership import Scoped, _build_created_guard, _capture_identity
+
+        if policy not in {"get_or_create", "create", "reuse"}:
+            msg = (
+                f"invalid policy {policy!r}; expected 'get_or_create', "
+                "'create', or 'reuse'"
+            )
+            raise ValueError(msg)
+        if kill_session and policy != "create":
+            msg = "kill_session=True requires policy='create'"
+            raise ValueError(msg)
+
+        _validate_environment(environment)
+
+        if policy == "reuse":
+            if isinstance(session_name, Format):
+                expanded = self._expand_session_format_if_alive(session_name)
+                if expanded is None:
+                    msg = "tmux server is not running"
+                    raise exc.TmuxSessionLookupError(msg, subcommand="list-sessions")
+                if not expanded:
+                    raise exc.TmuxObjectDoesNotExist(
+                        obj_key="session_name",
+                        obj_id=str(session_name),
+                        list_cmd="list-sessions",
+                        list_extra_args=(),
+                    )
+                target_name = expanded
+            else:
+                target_name = session_name
+            reused = self.get_session(target_name)
+            reused._created = False
+            reused.kill_on_exit = False
+            identity = _capture_identity(
+                self,
+                "session",
+                reused.session_id,
+                expected_pid=(
+                    int(reused.pid) if reused.pid and reused.pid.isdecimal() else None
+                ),
+                expected_start_time=(
+                    int(reused.start_time)
+                    if reused.start_time and reused.start_time.isdecimal()
+                    else None
+                ),
+            )
+            return Scoped(
+                reused,
+                server=self,
+                identity=identity,
+                created=False,
+                adopted=False,
+                owns_teardown=False,
+            )
+
+        if policy == "create":
+            if isinstance(session_name, str):
+                session_check_name(session_name)
+            if kill_session:
+                created = self.new_session(
+                    session_name=session_name,
+                    kill_session=True,
+                    attach=False,
+                    start_directory=start_directory,
+                    window_name=window_name,
+                    window_command=window_command,
+                    x=x,
+                    y=y,
+                    environment=environment,
+                )
+                created.kill_on_exit = False
+            else:
+                created = self._create_session_direct(
+                    session_name=session_name,
+                    attach=False,
+                    start_directory=start_directory,
+                    window_name=window_name,
+                    window_command=window_command,
+                    x=x,
+                    y=y,
+                    environment=environment,
+                    kill_on_exit=False,
+                )
+            return _build_created_guard(created)
+
+        session = self.get_or_create_session(
+            session_name,
+            start_directory=start_directory,
+            window_name=window_name,
+            window_command=window_command,
+            x=x,
+            y=y,
+            environment=environment,
+            kill_on_exit=False,
+        )
+        if session.created:
+            return _build_created_guard(session)
+
+        identity = _capture_identity(
+            self,
+            "session",
+            session.session_id,
+            expected_pid=(
+                int(session.pid) if session.pid and session.pid.isdecimal() else None
+            ),
+            expected_start_time=(
+                int(session.start_time)
+                if session.start_time and session.start_time.isdecimal()
+                else None
+            ),
+        )
+        return Scoped(
+            session,
+            server=self,
+            identity=identity,
+            created=False,
+            adopted=False,
+            owns_teardown=False,
+        )
 
     def kill(self) -> None:
         """Kill tmux server.
@@ -3117,7 +3598,7 @@ class Server(
         window_command: str | None = None,
         x: int | DashLiteral | None = None,
         y: int | DashLiteral | None = None,
-        environment: dict[str, str] | None = None,
+        environment: Mapping[str, str] | None = None,
         *args: object,
         detach_others: bool | None = None,
         no_size: bool | None = None,
@@ -3212,6 +3693,7 @@ class Server(
         >>> server.new_session(session_name='my session')
         Session($4 my session)
         """
+        _validate_environment(environment)
         if isinstance(session_name, Format) and kill_session:
             msg = (
                 "kill_session=True needs a plain session name: a Format's name "
@@ -3242,6 +3724,42 @@ class Server(
                         msg,
                     )
 
+        raw_kill_on_exit = kwargs.get("kill_on_exit")
+        if raw_kill_on_exit is not None and not isinstance(raw_kill_on_exit, bool):
+            msg = "kill_on_exit must be a bool or None"
+            raise TypeError(msg)
+        return self._create_session_direct(
+            session_name=session_name,
+            attach=attach,
+            start_directory=start_directory,
+            window_name=window_name,
+            window_command=window_command,
+            x=x,
+            y=y,
+            environment=environment,
+            detach_others=detach_others,
+            no_size=no_size,
+            client_flags=client_flags,
+            kill_on_exit=raw_kill_on_exit,
+        )
+
+    def _create_session_direct(
+        self,
+        *,
+        session_name: str | Format | None = None,
+        attach: bool = False,
+        start_directory: StrPath | Format | None = None,
+        window_name: str | Format | None = None,
+        window_command: str | None = None,
+        x: int | DashLiteral | None = None,
+        y: int | DashLiteral | None = None,
+        environment: Mapping[str, str] | None = None,
+        detach_others: bool | None = None,
+        no_size: bool | None = None,
+        client_flags: str | None = None,
+        kill_on_exit: bool | None = None,
+    ) -> Session:
+        """Invoke ``new-session`` directly and parse its formatted session record."""
         logger.debug(
             "creating session",
             extra=object_extra(
@@ -3251,79 +3769,97 @@ class Server(
             ),
         )
 
-        env = os.environ.get("TMUX")
+        tmux_version = resolve_server_tmux_version(self, version_getter=get_version)
+        _fields, format_string = get_output_format("list-sessions", tmux_version)
 
-        if env:
-            del os.environ["TMUX"]
+        tmux_args: tuple[str | int, ...] = (
+            "-P",
+            f"-F{format_string}",
+        )
 
-        try:
-            tmux_version = str(get_version(tmux_bin=self.tmux_bin))
-            _fields, format_string = get_output_format("list-sessions", tmux_version)
+        if detach_others:
+            tmux_args += ("-D",)
 
-            tmux_args: tuple[str | int, ...] = (
-                "-P",
-                f"-F{format_string}",
+        if no_size:
+            tmux_args += ("-X",)
+
+        if client_flags is not None:
+            tmux_args += ("-f", client_flags)
+
+        if session_name is not None:
+            tmux_args += (escape_trailing_separator(f"-s{_format_arg(session_name)}"),)
+
+        if not attach:
+            tmux_args += ("-d",)
+
+        if start_directory:
+            tmux_args += (
+                "-c",
+                escape_trailing_separator(_format_path_arg(start_directory)),
             )
 
-            if detach_others:
-                tmux_args += ("-D",)
+        if window_name:
+            tmux_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
 
-            if no_size:
-                tmux_args += ("-X",)
+        if x is not None:
+            tmux_args += ("-x", x)
 
-            if client_flags is not None:
-                tmux_args += ("-f", client_flags)
+        if y is not None:
+            tmux_args += ("-y", y)
 
-            if session_name is not None:
-                tmux_args += (
-                    escape_trailing_separator(f"-s{_format_arg(session_name)}"),
-                )
+        if environment:
+            for k, v in environment.items():
+                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
 
-            if not attach:
-                tmux_args += ("-d",)
+        if window_command:
+            tmux_args += (escape_trailing_separator(window_command),)
 
-            if start_directory:
-                tmux_args += (
-                    "-c",
-                    escape_trailing_separator(_format_path_arg(start_directory)),
-                )
+        if not attach:
+            tmux_args += make_receipt_probe_args(secrets.token_hex(16))
+            proc = _exec_server_cmd(
+                self,
+                "new-session",
+                *tmux_args,
+                scrub_tmux_env=True,
+            )
+        elif _should_omit_unbounded_timeout(self):
+            proc = _exec_server_cmd(
+                self,
+                "new-session",
+                *tmux_args,
+                scrub_tmux_env=True,
+            )
+        else:
+            proc = _exec_server_cmd(
+                self,
+                "new-session",
+                *tmux_args,
+                timeout=None,
+                scrub_tmux_env=True,
+            )
 
-            if window_name:
-                tmux_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
-
-            if x is not None:
-                tmux_args += ("-x", x)
-
-            if y is not None:
-                tmux_args += ("-y", y)
-
-            if environment:
-                for k, v in environment.items():
-                    tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
-
-            if window_command:
-                tmux_args += (escape_trailing_separator(window_command),)
-
-            if not attach:
-                if self._timeout is not None:
-                    _ensure_server_cmd_supports_timeout(self)
-                proc = self.cmd("new-session", *tmux_args)
-            elif _should_omit_unbounded_timeout(self):
-                proc = self.cmd("new-session", *tmux_args)
-            else:
-                proc = self.cmd("new-session", *tmux_args, timeout=None)
-
+        if proc.stderr:
+            stderr_text = "\n".join(proc.stderr)
+            if any(
+                line.startswith("duplicate session:") or ": duplicate session:" in line
+                for line in proc.stderr
+            ):
+                raise exc.TmuxSessionExists(stderr_text, subcommand="new-session")
             raise_if_stderr(proc, "new-session")
+        if proc.returncode:
+            msg = f"new-session exited with status {proc.returncode}"
+            raise exc.LibTmuxException(msg, subcommand="new-session")
 
-            session_stdout = proc.stdout[0]
+        record_lines, probe = extract_receipt_probe(proc.stdout)
+        records = parse_formatted_records(record_lines, "list-sessions", tmux_version)
+        if len(records) != 1:
+            msg = f"new-session returned {len(records)} records; expected 1"
+            raise exc.LibTmuxException(msg, subcommand="new-session")
+        session_data = records[0]
 
-        finally:
-            if env:
-                os.environ["TMUX"] = env
-
-        session_data = parse_output(session_stdout, "list-sessions", tmux_version)
-
-        session = Session(server=self, **session_data)
+        session = Session(server=self, kill_on_exit=kill_on_exit, **session_data)
+        session._created = True
+        session._creation_probe = probe
 
         logger.info(
             "session created",
@@ -3666,7 +4202,9 @@ class Server(
         Inside one, ``$TMUX`` names the socket outright and the directory is
         not consulted:
 
-        >>> with monkeypatch.context() as m:
+        >>> import warnings  # doctest: +HIDE
+        >>> with monkeypatch.context() as m, warnings.catch_warnings():
+        ...     warnings.simplefilter("ignore", FutureWarning)  # doctest: +HIDE
         ...     m.setenv("TMUX", "/tmp/tmux-1000/inherited,8421,0")
         ...     m.setenv("TMUX_TMPDIR", "/usr")
         ...     Server()
