@@ -3122,6 +3122,7 @@ class Server(
         detach_others: bool | None = None,
         no_size: bool | None = None,
         client_flags: str | None = None,
+        kill_on_exit: bool | None = None,
         **kwargs: object,
     ) -> Session:
         """Create new session, returns new :class:`Session`.
@@ -3186,6 +3187,9 @@ class Server(
             ``read-only``.
 
             .. versionadded:: 0.56
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills this session.
+            ``None`` (the default) follows :attr:`Session.created`.
 
         Returns
         -------
@@ -3323,7 +3327,12 @@ class Server(
 
         session_data = parse_output(session_stdout, "list-sessions", tmux_version)
 
-        session = Session(server=self, **session_data)
+        session = Session(
+            server=self,
+            kill_on_exit=kill_on_exit,
+            _created=True,
+            **session_data,
+        )
 
         logger.info(
             "session created",

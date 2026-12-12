@@ -33,6 +33,7 @@ def temp_session(
     detach_others: bool | None = None,
     no_size: bool | None = None,
     client_flags: str | None = None,
+    kill_on_exit: bool | None = None,
     **kwargs: object,
 ) -> Generator[Session, None, None]:
     """
@@ -83,6 +84,7 @@ def temp_session(
         detach_others=detach_others,
         no_size=no_size,
         client_flags=client_flags,
+        kill_on_exit=kill_on_exit,
         **kwargs,
     )
 
