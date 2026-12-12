@@ -17,9 +17,12 @@ Tmux 3.3 is below the minimum. The CI matrix includes 3.3a and later releases;
 Commands check the connected daemon. When a socket has no daemon, libtmux
 checks the selected executable before startup. A release below 3.3a or an
 unrecognized report raises {exc}`~libtmux.exc.VersionTooLow` before the
-requested command runs. In 0.72, lenient reads on unsupported daemons emit
-`FutureWarning` and return empty results or `False`. See {ref}`migration`
-for the affected reads and the change in 0.73.
+requested command runs. This includes lists, searches, query traversal,
+{attr}`~libtmux.Window.linked_sessions` and {meth}`~libtmux.Server.is_alive`.
+In 0.72 these reads warned and returned an empty result or `False`.
+With a supported client, a missing socket still gives an empty list or
+`False`. See {ref}`migration` for handling older daemons after a client
+upgrade.
 
 Each {class}`~libtmux.Server` caches the last supported release on its
 endpoint. A command checks that release on the daemon before executing.
