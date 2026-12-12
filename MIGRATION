@@ -102,6 +102,21 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
+### Function and Constant Deprecations
+
+| Module | Deprecated | Replacement | Since | Raises |
+|--------|------------|-------------|-------|--------|
+| `libtmux.common` | `get_version()` / `get_version_str()` | Connected-daemon checks (`libtmux._internal.support.server_version`) | 0.72.0 | _(warning)_ |
+| `libtmux.common` | `has_version()` / `has_gt_version()` / `has_gte_version()` / `has_lt_version()` / `has_lte_version()` | Connected-daemon checks (`libtmux._internal.support.is_at_least`) | 0.72.0 | _(warning)_ |
+| `libtmux.common` | `has_minimum_version()` | `Server.raise_if_dead()` | 0.72.0 | _(warning)_ |
+| `libtmux.common` | `TMUX_MIN_VERSION` / `TMUX_MAX_VERSION` | Compatibility matrix (`docs/compatibility.md`) | 0.72.0 | _(warning)_ |
+
+### Upcoming Default Behavior Changes
+
+| Method | Current Default | Planned Default | Warns Since | Migration |
+|--------|-----------------|-----------------|-------------|-----------|
+| `Server.sessions`, `attached_sessions`, `windows`, `panes`, `clients`, `is_alive()` on `< 3.3a` daemon | Returns `[]` or `False` (`_(FutureWarning)_`) | Raises `exc.VersionTooLow` | 0.72.0 | Restart older tmux daemons after upgrading to `>= 3.3a`, or call `Server.raise_if_dead()` |
+
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
@@ -117,6 +132,81 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.72.0: Connected-daemon version checks and `libtmux.common` version helpers (#958)
+
+### Connected `< 3.3a` daemons raise on commands and warn on lenient reads (#777, #958)
+
+libtmux now verifies the connected tmux server's `#{version}` (`>= 3.3a`)
+before dispatching commands, rather than reading `tmux -V` on `PATH` alone.
+Commands, `tmux_cmd`, and {meth}`Server.raise_if_dead()
+<libtmux.Server.raise_if_dead>` raise {exc}`~libtmux.exc.VersionTooLow`
+immediately when a running server is older than `3.3a` (including `3.3` without
+its patch letter).
+
+Lenient read accessors ({attr}`Server.sessions <libtmux.Server.sessions>`,
+{attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`,
+{attr}`Server.windows <libtmux.Server.windows>`,
+{attr}`Server.panes <libtmux.Server.panes>`,
+{attr}`Server.clients <libtmux.Server.clients>`,
+{meth}`Server.is_alive() <libtmux.Server.is_alive>`, and
+{attr}`Window.linked_sessions <libtmux.Window.linked_sessions>`) emit a
+`FutureWarning` and return `[]` or `False` for one release cycle ahead of
+propagating {exc}`~libtmux.exc.VersionTooLow` in 0.73.0.
+
+**Who is affected:** hosts where the `tmux` binary was upgraded to `>= 3.3a`
+while an older `< 3.3a` server remained running in memory, and callers probing
+`server.sessions` or `server.is_alive()`. Restart stale tmux servers after
+saving sessions, or call `server.raise_if_dead()` when you want unsupported
+daemons to raise immediately.
+
+**Before:**
+
+```python
+# Probing `server.sessions` against a stale 3.2a daemon could not distinguish
+# an unsupported server from an empty one:
+sessions = server.sessions
+```
+
+**After:**
+
+```python
+>>> from libtmux import exc
+>>> try:
+...     server.raise_if_dead()
+...     reachable = True
+... except exc.VersionTooLow:
+...     reachable = False
+>>> reachable
+True
+```
+
+### Executable-only version helpers in `libtmux.common` emit `DeprecationWarning` (#958)
+
+{func}`~libtmux.common.get_version`, {func}`~libtmux.common.get_version_str`,
+{func}`~libtmux.common.has_version`, {func}`~libtmux.common.has_gt_version`,
+{func}`~libtmux.common.has_gte_version`,
+{func}`~libtmux.common.has_lte_version`,
+{func}`~libtmux.common.has_lt_version`,
+{func}`~libtmux.common.has_minimum_version`, `TMUX_MIN_VERSION`, and
+`TMUX_MAX_VERSION` emit `DeprecationWarning` because `tmux -V` inspects the
+binary on `PATH` rather than the server a {class}`~libtmux.Server` talks to.
+
+**Before:**
+
+```python
+from libtmux.common import has_gte_version
+
+has_gte_version("3.4")
+```
+
+**After:**
+
+```python
+>>> from libtmux._internal.support import MINIMUM, is_at_least, server_version
+>>> is_at_least(server_version(server), MINIMUM)
+True
+```
 
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
