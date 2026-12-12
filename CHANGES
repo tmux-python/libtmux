@@ -23,6 +23,14 @@ prebuilt archives where available, and contributor documentation covers local
 multi-version setup with
 [`libtmux/mise-tmux`](https://github.com/libtmux/mise-tmux).
 
+### What's new
+
+#### TextFrame Terminal UI Testing (#613)
+
+TextFrame is a new snapshot-based testing primitive for terminal UIs. It captures
+pane content into structured frames for assertion in tests, with syrupy integration
+for snapshot baselines and a fluent API for content matching.
+
 ## libtmux 0.70.0 (2026-11-28)
 
 libtmux 0.70.0 moves static type checking from mypy to strict
