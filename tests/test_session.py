@@ -601,8 +601,11 @@ def test_detach_client_no_target_detaches_all_session_clients(
 
         session.detach_client()
 
-        after = server.cmd("list-clients", "-F", "#{client_name}").stdout
-        assert len(after) == 0
+        def both_detached() -> bool:
+            result = server.cmd("list-clients", "-F", "#{client_name}")
+            return result.returncode == 0 and result.stdout == []
+
+        retry_until(both_detached, seconds=2, raises=True)
 
 
 def test_last_window(session: Session) -> None:

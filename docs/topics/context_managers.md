@@ -85,8 +85,10 @@ the default preserves borrowed handles. See {ref}`migration`.
 
 For handles returned by tmux, cleanup checks the original server PID, start
 time and native object ID on the original socket. Refreshing the handle
-does not transfer cleanup to another daemon. A manually constructed handle
-without these fields cannot authorize cleanup.
+does not transfer cleanup to another daemon. For a manually constructed
+handle, pass `kill_on_exit=True` to check its native ID on entry. For a
+session identified by name, the name must match exactly. If the block and
+cleanup both fail, the block's exception carries a note about cleanup.
 
 ## Session context manager
 
