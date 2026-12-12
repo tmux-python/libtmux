@@ -573,6 +573,65 @@ def test_scoped_session_policies_and_concurrent_race(
     assert srv.has_session_strict("contended") is False
 
 
+def test_scoped_session_format_reuse_never_starts_a_server(server: Server) -> None:
+    """A format cannot resolve against a missing daemon under the reuse policy."""
+    with pytest.raises(exc.TmuxSessionLookupError):
+        server.scoped_session(Format("work-#{pid}"), policy="reuse")
+    assert not server.is_alive()
+
+
+@pytest.mark.parametrize("policy", ["reuse", "get_or_create"])
+def test_scoped_session_borrows_expanded_name(
+    server: Server, policy: t.Literal["reuse", "get_or_create"]
+) -> None:
+    """An expanded session name selects an existing session without owning it."""
+    original = server.new_session(session_name=Format("work-#{pid}"))
+    name = f"work-{original.pid}"
+    assert original.session_name == name
+    guard = server.scoped_session(Format("work-#{pid}"), policy=policy)
+    with guard as borrowed:
+        assert not guard.owns_teardown
+        assert borrowed.session_id == original.session_id
+    assert server.get_session(name).session_id == original.session_id
+
+
+@pytest.mark.parametrize("policy", ["reuse", "get_or_create"])
+def test_scoped_window_selects_borrowed_window(
+    session: Session, policy: t.Literal["reuse", "get_or_create"]
+) -> None:
+    """Selecting a borrowed window leaves it alive when the scope closes."""
+    target = session.new_window(window_name="logs", attach=False)
+    assert session.active_window.window_id != target.window_id
+    guard = session.scoped_window("logs", policy=policy, attach=True)
+    with guard as borrowed:
+        assert not guard.owns_teardown
+        assert borrowed.window_id == target.window_id
+        assert session.active_window.window_id == target.window_id
+    assert session.get_window("logs").window_id == target.window_id
+
+
+def test_invalid_generation_rolls_back_only_the_new_session(server: Server) -> None:
+    """If tmux returns an unusable receipt, clean up only the attempted creation."""
+    keeper = server.new_session(session_name="keeper")
+    result = server.cmd("set-option", "-s", "@libtmux_owner_generation", "invalid")
+    assert result.returncode == 0
+    with pytest.raises(exc.LibTmuxException, match="invalid ownership identity"):
+        server.scoped_session("unverified", policy="create")
+    assert not server.has_session_strict("unverified")
+    assert server.get_session("keeper").session_id == keeper.session_id
+
+
+def test_adopt_rejects_a_session_from_a_replaced_daemon(server: Server) -> None:
+    """A stale handle cannot take ownership of a reused session ID."""
+    old = server.new_session(session_name="old")
+    server.kill()
+    replacement = server.new_session(session_name="new")
+    assert old.session_id == replacement.session_id
+    with pytest.raises(exc.StaleTmuxOwner):
+        old.own()
+    assert server.get_session("new").session_id == replacement.session_id
+
+
 def test_scoped_window_and_scoped_pane_lifecycle(server: Server) -> None:
     """scoped_window and scoped_pane fence teardown to exact @id and %id."""
     sess = server.new_session(session_name="scoped-children")
