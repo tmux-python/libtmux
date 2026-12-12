@@ -13,6 +13,16 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### Require a successful pane capture (#952)
+
+Pass `check=True` to {meth}`~libtmux.Pane.capture_pane` to distinguish a blank
+screen (`[]`) from a failed read. A missing pane or sessionless server raises
+{exc}`~libtmux.exc.TmuxObjectDoesNotExist`, a connection failure raises
+{exc}`~libtmux.exc.TmuxTransportError`, and successful named-buffer captures
+return `None`.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)

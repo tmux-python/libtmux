@@ -156,6 +156,33 @@ True
 True
 ```
 
+### Require a successful capture
+
+Use `check=True` when you need to tell a blank screen from a failed read.
+{meth}`~libtmux.Pane.capture_pane` requires a successful exit status and no
+diagnostics on stderr. A missing pane raises
+{exc}`~libtmux.exc.TmuxObjectDoesNotExist`, including when the server is
+running without any sessions. Connection failures reported by tmux raise
+{exc}`~libtmux.exc.TmuxTransportError`. Other capture failures raise
+{exc}`~libtmux.exc.LibTmuxException`.
+
+```python
+>>> from libtmux import exc
+>>> blank = window.split(shell="exec cat")
+>>> blank.capture_pane(check=True)
+[]
+>>> blank.kill()
+>>> try:
+...     blank.capture_pane(check=True)
+... except exc.TmuxObjectDoesNotExist as error:
+...     print(error.subcommand)
+capture-pane
+```
+
+With `alternate_screen=True` and `quiet=True`, tmux returns an empty capture
+when there is no alternate screen. The same check applies when `to_buffer`
+selects a tmux buffer.
+
 ### Capture with line ranges
 
 By default you read the visible screen. Pass `start` and `end` to widen or
