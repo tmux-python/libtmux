@@ -1002,11 +1002,11 @@ class Pane(
         >>> pane.send_keys("w", repeat=2, enter=False)
         >>> pane.send_keys(reset=True)
         """
-        if keys is not None and (
-            not keys or cmd is not None or copy_mode_cmd is not None
-        ):
-            msg = "keys must be nonempty and used without cmd or copy_mode_cmd"
-            raise ValueError(msg)
+        if keys is not None:
+            keys = _key_arguments("keys", keys)
+            if not keys or cmd is not None or copy_mode_cmd is not None:
+                msg = "keys must be nonempty and used without cmd or copy_mode_cmd"
+                raise ValueError(msg)
         operands: tuple[str, ...] = ()
         if copy_mode_args is not None:
             if copy_mode_cmd is None:
@@ -1081,7 +1081,7 @@ class Pane(
             tmux_args += ("-X", copy_mode_cmd, *operands)
         elif keys is not None:
             prefix = (" ",) if suppress_history and not hex_keys else ()
-            tmux_args += ("--", *prefix, *_key_arguments("keys", keys))
+            tmux_args += ("--", *prefix, *keys)
         elif cmd is not None:
             text = " " + cmd if suppress_history else cmd
             # tmux reads one byte per argument under -H.

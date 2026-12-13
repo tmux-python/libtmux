@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import pathlib
 import shutil
@@ -652,6 +653,8 @@ def test_send_keys_rejects_conflicting_inputs(session: Session) -> None:
         pane.send_keys(copy_mode_cmd="cancel", keys=["C-b"])
     with pytest.raises(ValueError, match="keys"):
         pane.send_keys(keys=[])
+    with pytest.raises(TypeError, match="keys"):
+        pane.send_keys(**json.loads('{"keys": ""}'))
     with pytest.raises(ValueError, match="copy_mode_cmd"):
         pane.send_keys("cmd", copy_mode_args=["term"])
 
