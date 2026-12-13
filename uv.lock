@@ -2,7 +2,8 @@ version = 1
 revision = 5
 requires-python = ">=3.11, <4.0"
 resolution-markers = [
-    "python_full_version >= '3.11.5'",
+    "python_full_version >= '3.12'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12'",
     "python_full_version < '3.11.5'",
 ]
 
@@ -14,6 +15,7 @@ exclude-newer-span = "P3D"
 gp-furo-theme = false
 gp-libs = false
 gp-sphinx = false
+libvt = false
 sphinx-autodoc-api-style = false
 sphinx-autodoc-argparse = false
 sphinx-autodoc-docutils = false
@@ -526,6 +528,11 @@ name = "libtmux"
 version = "0.70.0"
 source = { editable = "." }
 
+[package.optional-dependencies]
+vt = [
+    { name = "libvt", marker = "python_full_version >= '3.12'" },
+]
+
 [package.dev-dependencies]
 coverage = [
     { name = "codecov" },
@@ -569,6 +576,8 @@ testing = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "libvt", marker = "python_full_version >= '3.12' and extra == 'vt'", git = "https://github.com/libvt/libvt-python.git?rev=58711ea0c8a9cc15ab557c633b1007d617922e30" }]
+provides-extras = ["vt"]
 
 [package.metadata.requires-dev]
 coverage = [
@@ -611,6 +620,11 @@ testing = [
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
 ]
+
+[[package]]
+name = "libvt"
+version = "0.0.1a8+packed.cells.1"
+source = { git = "https://github.com/libvt/libvt-python.git?rev=58711ea0c8a9cc15ab557c633b1007d617922e30#58711ea0c8a9cc15ab557c633b1007d617922e30" }
 
 [[package]]
 name = "linkify-it-py"
@@ -1066,7 +1080,8 @@ name = "soupsieve"
 version = "4.1.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.11.5'",
+    "python_full_version >= '3.12'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0c/68/ea74670eae744f7da505778c4e555dbd7b59bf4458342f56fded9fac09f0/soupsieve-4.1.4.tar.gz", hash = "sha256:9f12cb9fabef3bbde8eea07539412512960fe2320d67834b3c5be71d9aea522f", size = 189763, upload-time = "2026-12-01T16:02:51.365Z" }
 wheels = [
