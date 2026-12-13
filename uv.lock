@@ -420,7 +420,7 @@ wheels = [
 
 [[package]]
 name = "gp-furo-theme"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "accessible-pygments" },
@@ -429,9 +429,9 @@ dependencies = [
     { name = "sphinx" },
     { name = "sphinx-basic-ng" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/77/d7/078a066d304d9237593a1e77585fe7c02275bdec77ead4c33593773f4c5c/gp_furo_theme-0.1.0a40.tar.gz", hash = "sha256:63a7b44178a766f3974af635fe3d8374441e0fbb0eb69a2dfbafb9c497c910f3", size = 34656, upload-time = "2026-12-12T18:02:38.355Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b4/ee/6443f3bf3e5bd0c2dda998ef7ce9074602ae585f096c3391fdb54e0856f5/gp_furo_theme-0.1.0a42.tar.gz", hash = "sha256:1868f5095c0fe49b0f152ba87d14c80412dbd9b192085d948386f8c3961a9e47", size = 34657, upload-time = "2026-12-13T00:47:04.479Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ed/1e/89eb83aafc4517e91f0102f0ccabf1a20eea3e031ad21ce3e75f7c50f2ba/gp_furo_theme-0.1.0a40-py3-none-any.whl", hash = "sha256:7f31b3e7304e186e7fe18e0ab3bfe3d00782cf3a343b980fe316f555968647f1", size = 43718, upload-time = "2026-12-12T18:02:14.386Z" },
+    { url = "https://files.pythonhosted.org/packages/de/40/f58ec89583880df1da88d47072102aabded8b8f8f05c1409b6944910a597/gp_furo_theme-0.1.0a42-py3-none-any.whl", hash = "sha256:d43f937166d2773e29f5fdd5d62d7f2d5525b1a7b180538fed9d3a77ea769595", size = 43718, upload-time = "2026-12-13T00:46:40.414Z" },
 ]
 
 [[package]]
@@ -449,7 +449,7 @@ wheels = [
 
 [[package]]
 name = "gp-sphinx"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docutils" },
@@ -468,9 +468,9 @@ dependencies = [
     { name = "sphinx-inline-tabs" },
     { name = "sphinxext-rediraffe" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/6f/550c933a123d7f53a9f0815a28e0bc2ae247b92dc1ddd82b8177aff6db50/gp_sphinx-0.1.0a40.tar.gz", hash = "sha256:b71c01e1acef6b20501264a3dccd39ca68f135c40a1593632b2ca85ab0e156a2", size = 21451, upload-time = "2026-12-12T18:02:39.186Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/56/511b6a9a2b560cecbf3d5594a17f9b7ab74f5cf65ef67d6ee82b315e0372/gp_sphinx-0.1.0a42.tar.gz", hash = "sha256:ca56bd635b5bd1ba91dfa3d41e378693553dd5306c0f5636872c04499190202e", size = 21450, upload-time = "2026-12-13T00:47:05.268Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/57/26/9fe75a4a0230b27393e94a7bc17959a2f0b0fe070e3a151a792f01546072/gp_sphinx-0.1.0a40-py3-none-any.whl", hash = "sha256:fa3d435095a3d8d1e4be224278a8f366b755adee2ca300ae6a7ad38552c46249", size = 21883, upload-time = "2026-12-12T18:02:15.606Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/70/0faf3c64e1a1f8ff9774546fad0436fc8a6b27ec4b09893bab12e42500e7/gp_sphinx-0.1.0a42-py3-none-any.whl", hash = "sha256:1d350680dc28a6ccec7a9c3acdcfdb3cfe91678d1d9a55bc84f62abddcf50bae", size = 21881, upload-time = "2026-12-13T00:46:41.704Z" },
 ]
 
 [[package]]
@@ -580,7 +580,7 @@ dev = [
     { name = "codecov" },
     { name = "coverage" },
     { name = "gp-libs", specifier = ">=0.0.19" },
-    { name = "gp-sphinx", specifier = "==0.1.0a40" },
+    { name = "gp-sphinx", specifier = "==0.1.0a42" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -589,16 +589,16 @@ dev = [
     { name = "pytest-xdist" },
     { name = "ruff", specifier = ">=0.17.3" },
     { name = "sphinx-autobuild" },
-    { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a40" },
-    { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a40" },
+    { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a42" },
+    { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a42" },
     { name = "ty", specifier = "==1.4.0" },
     { name = "types-docutils" },
 ]
 docs = [
-    { name = "gp-sphinx", specifier = "==0.1.0a40" },
+    { name = "gp-sphinx", specifier = "==0.1.0a42" },
     { name = "sphinx-autobuild" },
-    { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a40" },
-    { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a40" },
+    { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a42" },
+    { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a42" },
 ]
 lint = [
     { name = "ruff", specifier = ">=0.17.3" },
@@ -1120,21 +1120,21 @@ wheels = [
 
 [[package]]
 name = "sphinx-autodoc-api-style"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
     { name = "sphinx-ux-autodoc-layout" },
     { name = "sphinx-ux-badges" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b6/b2/2c0a928d19ef30b3859c8d190ea2583f3e5b00d6ffa7f4efc463a9a7ff90/sphinx_autodoc_api_style-0.1.0a40.tar.gz", hash = "sha256:390cf41a0992f43c5cbd39ef5d6fc840fd5d0248a3c43a97fa785b2d56800826", size = 9571, upload-time = "2026-12-12T18:02:39.987Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/bc/cd47a005cd073b1b5f52894f10018394c365979e27854ddf7c29a1ea1a39/sphinx_autodoc_api_style-0.1.0a42.tar.gz", hash = "sha256:c43a3ae8957b933eae2ab5a8949a84df345d35f0dda1fd334dcacb10ad24e27f", size = 9573, upload-time = "2026-12-13T00:47:06.493Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f7/a1/788de1612312cf99b6be698b1fdc0ada1e6f5fe2a6e15b5dbd097d7e7127/sphinx_autodoc_api_style-0.1.0a40-py3-none-any.whl", hash = "sha256:ee650ab40ec4f6db986c27950931c10b1b85f74e47c70668942470ce77fc9c7d", size = 9609, upload-time = "2026-12-12T18:02:16.758Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/dc/e8eb8d27b6f028a194d13d833d7cd1b4baaa478e1f54c4a7b3d4ecdd291f/sphinx_autodoc_api_style-0.1.0a42-py3-none-any.whl", hash = "sha256:115b20edbc7bb0cd51df531b3fedef11a3648376d66d6cd21deaaf3f0d6578f0", size = 9610, upload-time = "2026-12-13T00:46:42.859Z" },
 ]
 
 [[package]]
 name = "sphinx-autodoc-pytest-fixtures"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pytest" },
@@ -1143,21 +1143,21 @@ dependencies = [
     { name = "sphinx-ux-autodoc-layout" },
     { name = "sphinx-ux-badges" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/96/38/9c8dbac8a07d5f7dbc42afa2b94c1271dcf9024a0857a9b89ff593628dc7/sphinx_autodoc_pytest_fixtures-0.1.0a40.tar.gz", hash = "sha256:ed9a1b47234b13e51748043ed7ec49111ffb19856380594b2d3b4d5fdd2d42ec", size = 33326, upload-time = "2026-12-12T18:02:43.637Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/90/db/a584cc242b43157688e04951addde37cef3db6383507dbbc5297281f50cc/sphinx_autodoc_pytest_fixtures-0.1.0a42.tar.gz", hash = "sha256:a968ecf886d2326709dca9ddfdfe3527a49bed3038b4688d268deacb0ed74416", size = 33326, upload-time = "2026-12-13T00:47:10.515Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/3a/c1246f417bea01c5c672f6885dc857adf5426dbe9f360eab8f0cd60dae12/sphinx_autodoc_pytest_fixtures-0.1.0a40-py3-none-any.whl", hash = "sha256:0bb930c7108bf3ed6d443a41001335ef8f2474157a92a2da49a3e5b36caca1ed", size = 39616, upload-time = "2026-12-12T18:02:21.879Z" },
+    { url = "https://files.pythonhosted.org/packages/e9/54/3cbe69c3127aaf54f657c5349e0a12e4bf573c667f293caa7dadb671075c/sphinx_autodoc_pytest_fixtures-0.1.0a42-py3-none-any.whl", hash = "sha256:810a7d6c8b19c78faef1b58059e51bc26b80066260ed5a59d3c13c4da4799879", size = 39617, upload-time = "2026-12-13T00:46:48.342Z" },
 ]
 
 [[package]]
 name = "sphinx-autodoc-typehints-gp"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b7/e4/cd17675889212bc3bfed9ff23b37e44acf882530f1129e11071fd0cd868e/sphinx_autodoc_typehints_gp-0.1.0a40.tar.gz", hash = "sha256:7355af00ec92e47a7d407684e6c8a456161ff95f72dcf1e9a70fd925817bee02", size = 52930, upload-time = "2026-12-12T18:02:45.362Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/9e/611acec3b511d1d38140506379b0eb1a53a2bb7b6250d6fb39a3e19b21f3/sphinx_autodoc_typehints_gp-0.1.0a42.tar.gz", hash = "sha256:c5d788786aa486313c241ebfcfab80b6fceaef36834ca8ccb4a0b33e2e9d8198", size = 52931, upload-time = "2026-12-13T00:47:12.46Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/9e/d31b6af8a2c62cd19b961606cc838b7440079f39076111905d5ea2cba50e/sphinx_autodoc_typehints_gp-0.1.0a40-py3-none-any.whl", hash = "sha256:1bc2870810642efec5c42b44cbccc2dac3d99c8137f0cb5e5917806bfcf98039", size = 55156, upload-time = "2026-12-12T18:02:24.381Z" },
+    { url = "https://files.pythonhosted.org/packages/58/57/81976dc75300002a5190182cb5e2c1a83a6a22e3d96dbe5519099a94a091/sphinx_autodoc_typehints_gp-0.1.0a42-py3-none-any.whl", hash = "sha256:6c6ffee78abfe853aed9b7b86160e7c42115a8ebec89fd4b4b893eda134b12aa", size = 55157, upload-time = "2026-12-13T00:46:50.824Z" },
 ]
 
 [[package]]
@@ -1198,63 +1198,63 @@ wheels = [
 
 [[package]]
 name = "sphinx-fonts"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fa/3c/b03637807d6acfd0a4825d8b4e1751eea7772dd4fb795d940e4df9655896/sphinx_fonts-0.1.0a40.tar.gz", hash = "sha256:54715dd41e300f346534cb40e7e12e4dbb62fb112093e0cff6d8403ae6712f68", size = 5979, upload-time = "2026-12-12T18:02:46.442Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3a/56/4385548257c9230bdc2ff285094f4e51d9a399d68e7b0ee83e419b66e416/sphinx_fonts-0.1.0a42.tar.gz", hash = "sha256:7986dfdfd3ab660fb50c5afaf59d0a04d0f093027c1ed2443b8e2ad68e493bfb", size = 5979, upload-time = "2026-12-13T00:47:13.312Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/dc/96/5da6b95eacdfe995203f2cc262016c92a63cdacc80c266f86d95bf8dff71/sphinx_fonts-0.1.0a40-py3-none-any.whl", hash = "sha256:fa81154f9275b5e21313c8a4cbdf5cdfacb00012563ae57c181f5bdbbb886665", size = 4490, upload-time = "2026-12-12T18:02:25.642Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/e3/85e06fdfbbfe4f5806907961b81b251c737a924be9c3581ffdba9ddc422c/sphinx_fonts-0.1.0a42-py3-none-any.whl", hash = "sha256:a0a1a5ca5d95bb0e4a6a18081376eee5fa283080b7ed7c0d4c74ebc24eac5911", size = 4490, upload-time = "2026-12-13T00:46:51.989Z" },
 ]
 
 [[package]]
 name = "sphinx-gp-llms"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/87/35aa901c9e7f5652f1d2caed7d95cde3dbe11a9d6739b704dd2a846c7738/sphinx_gp_llms-0.1.0a40.tar.gz", hash = "sha256:dbfd3daf5ceb53ab2eda55718a02ef376c322de3efcf028fd66bdb8599fff7e2", size = 10373, upload-time = "2026-12-12T18:02:48.006Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/9d/fb98fbebe1ebfff7f54b459fe994216f09745a29eb3e6e9aa9628281e7f6/sphinx_gp_llms-0.1.0a42.tar.gz", hash = "sha256:98675fbde12b9595476c59dd625f00fe8675994c411a57cf78b66119427ac44e", size = 10371, upload-time = "2026-12-13T00:47:14.887Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/03/36/1c29ba5fd14a4eacd13880fe3e8b07922d7d02798e8e75de7104424e5b9f/sphinx_gp_llms-0.1.0a40-py3-none-any.whl", hash = "sha256:392ab1d2a2f86e7324c3c207f8e01e9b3f88e1ea2242f32aeedd8a4a1bc152e5", size = 13058, upload-time = "2026-12-12T18:02:28.227Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/97/37553300b5b804b92b3dffe24a85365604dcc1dea1114d9878803f26eb71/sphinx_gp_llms-0.1.0a42-py3-none-any.whl", hash = "sha256:2e0232a23a1612047e5e931bf729e262151777ba05336c24484fb142cc6551ae", size = 13058, upload-time = "2026-12-13T00:46:54.275Z" },
 ]
 
 [[package]]
 name = "sphinx-gp-opengraph"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/68/42/46d39dda488d230e1a2297188f87a3dd08925421075d16475e9a1a410785/sphinx_gp_opengraph-0.1.0a40.tar.gz", hash = "sha256:87b62a506c24ee33bf36d606cfbb7c977d8e8585744eee6be957befd5c03a5f5", size = 12066, upload-time = "2026-12-12T18:02:49.649Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5c/0b/59a5e4ec9007c53960a88553b1395add2a8e6ae8d63c78bc1b877712a2f3/sphinx_gp_opengraph-0.1.0a42.tar.gz", hash = "sha256:96e420da806b66d600f816ab36be7b2baa1eabebfc9b3f847dd42144d518aed9", size = 12069, upload-time = "2026-12-13T00:47:16.575Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/89/640a9a73ee27e6bc4b4f5e549291a49a415ef5ad3ee815b4fb8581aeee7c/sphinx_gp_opengraph-0.1.0a40-py3-none-any.whl", hash = "sha256:42b0d3d6ef9949498f75d54425daa044399a94644ce5f9ae8873ac031fe2c6b1", size = 12233, upload-time = "2026-12-12T18:02:30.872Z" },
+    { url = "https://files.pythonhosted.org/packages/af/eb/40ac5e08d822b6f8023870748e1867f53a8b9d70cf1f221887465a4d9e19/sphinx_gp_opengraph-0.1.0a42-py3-none-any.whl", hash = "sha256:0f32102a9b8501cbe0cfde9e836752a44b2753d4c501303011ef1c2004d91aa7", size = 12235, upload-time = "2026-12-13T00:46:57.161Z" },
 ]
 
 [[package]]
 name = "sphinx-gp-sitemap"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/74/51/ac25bf74e3eb373a75426f5cde7aece4e8384b44f5ee5151353d80406b0d/sphinx_gp_sitemap-0.1.0a40.tar.gz", hash = "sha256:5b0d75c36eec1033593d4aec6bcff43b3c2692c4aaae86c78a4d423df6f1b37b", size = 10058, upload-time = "2026-12-12T18:02:50.426Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ae/61/160ef0e219fe6efcbca6030dc8ec5fa123f69fedd764e91038ec9ccfeedd/sphinx_gp_sitemap-0.1.0a42.tar.gz", hash = "sha256:ebfb8914419005059fc807c10ff6383ec15271feb3b8758f32d822d502dbdee2", size = 10055, upload-time = "2026-12-13T00:47:17.346Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/91/e9/7f7e58530035a369a431b05db92828af3f8d1ba0a5950fc8cc80c21cbb30/sphinx_gp_sitemap-0.1.0a40-py3-none-any.whl", hash = "sha256:98ad426905076d2686da966f8d559a64c0d668fcd03093c0b6c02af062f55786", size = 9020, upload-time = "2026-12-12T18:02:32.061Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/58/e75d0a9e683026e0a1f2662ba929175be9962b6464281a3abb99e9e6ca7d/sphinx_gp_sitemap-0.1.0a42-py3-none-any.whl", hash = "sha256:a9a6eb0ad005f61ac79e50130bfc73b3b037b1f1768c76c6cd806a0496ae42fd", size = 9018, upload-time = "2026-12-13T00:46:58.414Z" },
 ]
 
 [[package]]
 name = "sphinx-gp-theme"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "gp-furo-theme" },
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ef/a0/1727c9dedfcfc222b1b69cc30a0883e59471be099bdf7f1b9f21e29a8798/sphinx_gp_theme-0.1.0a40.tar.gz", hash = "sha256:f36660ee99bf786379fe091d11eb2e14982a96372d071a5ef83e0a99ba77a567", size = 18637, upload-time = "2026-12-12T18:02:51.166Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/24/d6448717a261f5e2f08368470884432afa06f530a3f610f68ddac7b17470/sphinx_gp_theme-0.1.0a42.tar.gz", hash = "sha256:df2f1c23bc56400814f394ad60e00a61d5f55ba78827ccd5eb19eb45215e3b9c", size = 18638, upload-time = "2026-12-13T00:47:18.293Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e3/01/e4109e64066536009bee3717863330fe7df5ffeefafeadde365106200828/sphinx_gp_theme-0.1.0a40-py3-none-any.whl", hash = "sha256:fe9797cb5809e9145cb7e36ce2169b1400a806f48f588863940a5d046db7f990", size = 20147, upload-time = "2026-12-12T18:02:33.377Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/4c/b4225a7076484e9ae23df21ba405a4f8544e73a4b476f6f2aaa7847768a9/sphinx_gp_theme-0.1.0a42-py3-none-any.whl", hash = "sha256:8c5595e919c94af7c4f421c4c29d3832f86b5b6d92b588642b227d36495175ee", size = 20146, upload-time = "2026-12-13T00:46:59.674Z" },
 ]
 
 [[package]]
@@ -1271,26 +1271,26 @@ wheels = [
 
 [[package]]
 name = "sphinx-ux-autodoc-layout"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5c/07/404a321b29d6d6dc55fefd508f7744f63149c4006ce7287ea6575f99f6bf/sphinx_ux_autodoc_layout-0.1.0a40.tar.gz", hash = "sha256:6f50e94b71420d99355a0a7ee4303dd2d8e064bb8e7b061daf6a46adaadb3ab7", size = 31197, upload-time = "2026-12-12T18:02:52.202Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7f/01/abf72e0f2a5d4141390e7f42876697cc0ecef97657fe113f16719df64ec4/sphinx_ux_autodoc_layout-0.1.0a42.tar.gz", hash = "sha256:fd06555026868b3c68d975b1de4895681b6199bcd4f0fc5cc45b997dd9118216", size = 31194, upload-time = "2026-12-13T00:47:19.142Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3c/95/b5d0bc2c2f852b3e8149f168405d97f3e95d0763646198385919be703f16/sphinx_ux_autodoc_layout-0.1.0a40-py3-none-any.whl", hash = "sha256:a896664f90ddc03edf3327abb33ef1a576ad24e64ec54f2bb58f40a0345dbc9d", size = 35340, upload-time = "2026-12-12T18:02:34.917Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/9f/32f5a31a4918a910dd3fbd2cd3d361826a3a15c8e58d4fda42ed58a94633/sphinx_ux_autodoc_layout-0.1.0a42-py3-none-any.whl", hash = "sha256:f8b846213cb3e67212b239d13f4f91d0a29d3dd737f06adbea12b97bfcdd8f39", size = 35341, upload-time = "2026-12-13T00:47:00.984Z" },
 ]
 
 [[package]]
 name = "sphinx-ux-badges"
-version = "0.1.0a40"
+version = "0.1.0a42"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "sphinx" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/57/1c/8047abaa8384ff19c59051ccff7494393edd43a73335f4f689abf46b57f8/sphinx_ux_badges-0.1.0a40.tar.gz", hash = "sha256:548e0cb2d5956c59b4ea5dd0233197acd87f7b5f86716cf16822ab41c44a29f7", size = 17112, upload-time = "2026-12-12T18:02:53.054Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/77/92/26171fc9521bd6319f5f6d094cfcc7cd0716c17f064403f8db8451dbac51/sphinx_ux_badges-0.1.0a42.tar.gz", hash = "sha256:e018fa4f00effca3f6bbb69d0c9748d7648cbaedddc6e90251a2f39e44685655", size = 17114, upload-time = "2026-12-13T00:47:19.96Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/38/139bfa215aacb27d270b52fac778093742132f2dc234d70ba11e5deef496/sphinx_ux_badges-0.1.0a40-py3-none-any.whl", hash = "sha256:f2d8cab5bda33c468c0cec58875fc234dba9ee5d086c73c4ff0fed8aa19672cd", size = 17701, upload-time = "2026-12-12T18:02:36.092Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/3c/cfba894df792d23eed37004a9e9ab0a15fba1d41203d299f7f6b5a81a622/sphinx_ux_badges-0.1.0a42-py3-none-any.whl", hash = "sha256:7c397636cae6337cdf7448c0c95d4529bdb157c566f36cfe305c3479b7b3fc3a", size = 17703, upload-time = "2026-12-13T00:47:02.091Z" },
 ]
 
 [[package]]
