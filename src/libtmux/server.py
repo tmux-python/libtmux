@@ -7,6 +7,7 @@ libtmux.server
 
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import os
@@ -36,6 +37,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
+    _raise_if_command_failed,
     _raise_if_unusable_tmux,
     _resolve_timeout,
     _validate_timeout,
@@ -47,7 +49,12 @@ from libtmux.common import (
 from libtmux.constants import OptionScope
 from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import fetch_objs, get_output_format, parse_output
+from libtmux.neo import (
+    _is_target_not_found_error,
+    fetch_objs,
+    get_output_format,
+    parse_output,
+)
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -843,6 +850,75 @@ class Server(
         """
         if self.kill_on_exit and self.is_alive():
             self.kill()
+
+    def _resolved_socket_address(self) -> str:
+        """Resolve the client selector before tmux escapes its format fields."""
+        if self.socket_path:
+            return str(pathlib.Path(self.socket_path).absolute())
+        if self.socket_name:
+            return str(resolve_socket_path(self.socket_name))
+        return str(resolve_ambient_socket_path().absolute())
+
+    def _at_socket(self, path: str, *, pin: bool = False) -> Server:
+        """Keep a multi-command operation on its original socket.
+
+        Cleanup pins a named socket even if the name still resolves to the
+        same place. A later environment change must not redirect removal.
+        """
+        if (self.socket_path or not pin) and self._resolved_socket_address() == path:
+            return self
+        server = copy.copy(self)
+        server.socket_name = None
+        server.socket_path = path
+        return server
+
+    def _close_context(
+        self,
+        kind: t.Literal["session", "window", "pane"],
+        target: str | None,
+        origin: tuple[str, str, str] | None,
+        body_error: BaseException | None,
+    ) -> bool:
+        """Check daemon and target together and report a confirmed removal."""
+        if origin is None:
+            return False
+        path, pid, start = origin
+        prefix = {"session": "$", "window": "@", "pane": "%"}[kind]
+        if (
+            not path
+            or not pid
+            or not start
+            or not target
+            or not target.startswith(prefix)
+            or not all(
+                part.isascii() and part.isdecimal() for part in (pid, start, target[1:])
+            )
+        ):
+            return False
+
+        condition = (
+            f"#{{==:#{{pid}}:#{{start_time}}:#{{{kind}_id}},{pid}:{start}:{target}}}"
+        )
+        try:
+            server = self._at_socket(path, pin=True)
+            proc = server.cmd(
+                "if-shell",
+                "-F",
+                "-t",
+                target,
+                condition,
+                f"kill-{kind} -t '{target}' ; display-message -p libtmux-removed",
+            )
+            stderr = "\n".join(proc.stderr)
+            if _is_daemon_not_up_error(stderr) or _is_target_not_found_error(stderr):
+                return False
+            _raise_if_command_failed(proc, "if-shell")
+        except (exc.LibTmuxException, OSError) as error:
+            if body_error is None:
+                raise
+            body_error.add_note(f"tmux {kind} cleanup failed: {error}")
+            return False
+        return "libtmux-removed" in proc.stdout
 
     def is_alive(self) -> bool:
         """Return True if tmux server alive.
@@ -3259,6 +3335,8 @@ class Server(
         try:
             tmux_version = str(get_version(tmux_bin=self.tmux_bin))
             _fields, format_string = get_output_format("list-sessions", tmux_version)
+            # Resolve the creation socket while TMUX is unset.
+            address = self._resolved_socket_address()
 
             tmux_args: tuple[str | int, ...] = (
                 "-P",
@@ -3321,9 +3399,10 @@ class Server(
             if env:
                 os.environ["TMUX"] = env
 
+        creator = self._at_socket(address)
         session_data = parse_output(session_stdout, "list-sessions", tmux_version)
 
-        session = Session(server=self, **session_data)
+        session = Session(server=creator, **session_data)
 
         logger.info(
             "session created",
