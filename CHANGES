@@ -13,6 +13,64 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Breaking changes
+
+#### Client shortcuts stay with the client (#997)
+
+{meth}`~libtmux.Pane.send_keys` checks the connected daemon and the requested
+client. On tmux 3.3a, client routing raises {exc}`~libtmux.exc.VersionTooLow`
+before typing anything. Older libtmux versions warned and sent the shortcut
+to the pane. Client input now omits Enter by default. An explicit
+`enter=True` sends Enter through the same client. If it disconnected or
+another process took over its terminal, the call raises and skips Enter.
+
+```python
+# Before, a separate Enter could reach the pane
+pane.send_keys("F12", key_name=True, target_client=name)
+
+# After, choose where the key goes
+if use_client_binding:
+    pane.send_keys("F12", target_client=name)
+else:
+    pane.send_keys("F12", enter=False)
+```
+
+See {ref}`migrate-send-keys` for choosing a destination and migrating
+repeat counts.
+
+### What's new
+
+#### Key sequences and copy-mode arguments (#998, #997)
+
+Pass `keys=["C-a", "C-b"]` to send two control keys in one command.
+Use `copy_mode_args` for {ref}`copy-mode searches <copy-mode-arguments>`,
+including terms with spaces or leading dashes. On tmux 3.4 and later,
+`repeat` also accepts a {class}`~libtmux.Format`. The count uses the same
+client as a native `send-keys` command from the calling terminal.
+
+#### Forward a binding's key or mouse event (#999)
+
+{meth}`~libtmux.Server.bind_key` accepts {class}`~libtmux.constants.Forward`.
+A {ref}`mouse binding <forward-binding-events>` can forward a click to the
+pane under the pointer without moving keyboard focus.
+
+### Fixes
+
+#### Failed sends skip Enter (#948)
+
+{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise
+{exc}`~libtmux.exc.LibTmuxException` when the tmux client fails with empty
+stderr. After a failed send, libtmux skips the separate Enter keypress.
+
+### Documentation
+
+#### Key lookup, repetition and formats (#1000, #992)
+
+The {ref}`pane guide <pane-interaction>` shows why a count alone types
+nothing and when a key goes through a client's bindings. The
+{ref}`format examples <sending-format-values>` show how to type a pane ID
+or size and expand a search term in copy mode.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
