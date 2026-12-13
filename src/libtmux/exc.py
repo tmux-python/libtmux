@@ -16,6 +16,7 @@ if t.TYPE_CHECKING:
 
     from libtmux._internal.types import StrPath
     from libtmux.neo import ListExtraArgs
+    from libtmux.session_creation import FoundOrCreated
 
 
 _REDACTED = "***"
@@ -258,6 +259,34 @@ class DeprecatedError(LibTmuxException):
 
 class TmuxSessionExists(LibTmuxException):
     """Session does not exist in the server."""
+
+
+_OwnedResource = t.TypeVar("_OwnedResource")
+
+
+class CreationCleanupError(LibTmuxException, t.Generic[_OwnedResource]):
+    """Retain an operation failure and the failed cleanup of its creation.
+
+    Attributes
+    ----------
+    operation_error : BaseException
+        Original setup or context-body failure, including its original cause.
+    cleanup_error : BaseException
+        Failure of the guarded cleanup attempt.
+    owner : FoundOrCreated
+        Original result, retained for inspection, explicit retry or preservation.
+    """
+
+    def __init__(
+        self,
+        operation_error: BaseException,
+        cleanup_error: BaseException,
+        owner: FoundOrCreated[_OwnedResource],
+    ) -> None:
+        self.operation_error = operation_error
+        self.cleanup_error = cleanup_error
+        self.owner: FoundOrCreated[_OwnedResource] = owner
+        super().__init__("session operation and its cleanup both failed")
 
 
 class TmuxCommandNotFound(LibTmuxException):
