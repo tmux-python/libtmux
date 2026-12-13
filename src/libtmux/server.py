@@ -44,7 +44,7 @@ from libtmux.common import (
     raise_if_stderr,
     tmux_cmd,
 )
-from libtmux.constants import OptionScope
+from libtmux.constants import Forward, OptionScope
 from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import fetch_objs, get_output_format, parse_output
@@ -1539,7 +1539,7 @@ class Server(
     def bind_key(
         self,
         key: str,
-        command: str,
+        command: str | Forward,
         *,
         key_table: str | None = None,
         note: str | None = None,
@@ -1551,8 +1551,10 @@ class Server(
         ----------
         key : str
             Key to bind (e.g. ``C-a``, ``F12``, ``M-x``).
-        command : str
-            Tmux command to run when key is pressed.
+        command : str or Forward
+            A tmux command string, or :class:`~libtmux.constants.Forward`
+            to pass on the triggering key or mouse event. ``Forward.Mouse``
+            leaves the server's mouse setting and keyboard focus alone.
         key_table : str, optional
             Key table to bind in (``-T`` flag). Defaults to ``prefix``.
         note : str, optional
@@ -1564,6 +1566,9 @@ class Server(
         --------
         >>> server.bind_key('F12', 'display-message test', key_table='root')
         >>> server.unbind_key('F12', key_table='root')
+        >>> from libtmux.constants import Forward
+        >>> server.bind_key("g", Forward.Key, key_table="root")
+        >>> server.unbind_key("g", key_table="root")
         """
         tmux_args: tuple[str, ...] = ()
 
@@ -1576,7 +1581,7 @@ class Server(
         if key_table is not None:
             tmux_args += ("-T", key_table)
 
-        tmux_args += (key, command)
+        tmux_args += (key, command.value if isinstance(command, Forward) else command)
 
         proc = self.cmd("bind-key", *tmux_args)
 

@@ -28,9 +28,12 @@ from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
 from libtmux.common import tmux_cmd
+from libtmux.constants import Forward, PaneDirection
 from libtmux.pane import Pane
 from libtmux.server import Server
+from libtmux.test.retry import retry_until
 from libtmux.window import Window
+from tests.terminal import attached_terminal, raw_pane
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
@@ -1528,6 +1531,54 @@ def test_bind_unbind_key(server: Server) -> None:
     # Verify binding gone
     keys = server.list_keys(key_table="root")
     assert not any("F12" in line and "display-message" in line for line in keys)
+
+
+def test_bind_key_forwards_one_key(
+    server: Server, session: Session, tmp_path: pathlib.Path
+) -> None:
+    """A bound key passes through once and another binding still runs."""
+    received = tmp_path / "received"
+    raw_pane(session, received)
+    server.bind_key("g", "send-keys replaced", key_table="root")
+    server.bind_key("x", "send-keys done", key_table="root")
+    server.bind_key("g", Forward.Key, key_table="root")
+
+    with attached_terminal(server, session, drain_output=True) as (_, terminal):
+        os.write(terminal, b"gx")
+        retry_until(lambda: received.read_bytes().endswith(b"done"))
+    assert received.read_bytes() == b"gdone"
+
+
+def test_bind_key_forwards_click_without_moving_focus(
+    server: Server, session: Session, tmp_path: pathlib.Path
+) -> None:
+    """The clicked application receives the press while the right pane stays active."""
+    received = tmp_path / "received"
+    left = raw_pane(session, received, mouse=True)
+    right = left.split(direction=PaneDirection.Right, attach=True)
+    server.cmd("set-option", "-g", "mouse", "off")
+    server.bind_key("MouseDown1Pane", Forward.Mouse, key_table="root")
+    assert server.cmd("show-options", "-gv", "mouse").stdout == ["off"]
+
+    server.cmd("set-option", "-g", "mouse", "on")
+    click = b"\x1b[<0;4;2M"  # SGR left press at column 4, row 2.
+    with attached_terminal(server, session, drain_output=True) as (_, terminal):
+        standalone = server.cmd("send-keys", "-M")
+        assert standalone.returncode != 0
+        assert standalone.stderr == ["no mouse target"]
+        os.write(terminal, click)
+        retry_until(lambda: received.read_bytes() == click)
+        assert session.active_pane == right
+
+    server.bind_key("MouseDown1Pane", "set-option -g @clicked yes", key_table="root")
+    with attached_terminal(server, session, drain_output=True) as (_, terminal):
+        os.write(terminal, click)
+        retry_until(
+            lambda: server.cmd("show-options", "-gqv", "@clicked").stdout == ["yes"]
+        )
+        left.send_keys("x", enter=False)
+        retry_until(lambda: received.read_bytes().endswith(b"x"))
+    assert received.read_bytes() == click + b"x"
 
 
 def test_list_keys(server: Server) -> None:

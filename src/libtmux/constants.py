@@ -5,6 +5,17 @@ from __future__ import annotations
 import enum
 
 
+class Forward(enum.Enum):
+    """Pass a binding's triggering event through to an application.
+
+    Use with :meth:`~libtmux.Server.bind_key`. ``Key`` forwards the bound
+    key once. ``Mouse`` forwards the mouse event to the pane under the pointer.
+    """
+
+    Key = "send-keys"
+    Mouse = "send-keys -M"
+
+
 class ResizeAdjustmentDirection(enum.Enum):
     """Used for *adjustment* in ``resize_window``, ``resize_pane``."""
 
