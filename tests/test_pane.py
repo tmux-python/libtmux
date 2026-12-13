@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import pathlib
 import shutil
 import subprocess
@@ -587,6 +588,39 @@ def test_send_keys_checked_arguments(session: Session, tmp_path: pathlib.Path) -
     pane.send_keys(keys=keys, literal=True, repeat=Format("2"), enter=True)
     retry_until(lambda: received.read_bytes().endswith(b"\r"))
     assert received.read_bytes() == "".join(keys).encode() * 2 + b"\r"
+
+
+def test_send_keys_preserves_filename_bytes(
+    session: Session, tmp_path: pathlib.Path
+) -> None:
+    """A formatted repeat must accept the same filename bytes as a direct send."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires formatted counts")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    filename = b"a\xffb"
+    text = os.fsdecode(filename)
+    pane.send_keys(text, literal=True, repeat=1, enter=False)
+    pane.send_keys(text, literal=True, repeat=Format("1"), enter=True)
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    assert received.read_bytes() == filename * 2 + b"\r"
+
+
+def test_send_keys_search_filename_bytes(
+    session: Session, tmp_path: pathlib.Path
+) -> None:
+    """Preserve filename bytes when a leading dash needs a parser check."""
+    pane = raw_pane(session, tmp_path / "received")
+    pane.copy_mode()
+    filename = os.fsdecode(b"name-\xff")
+    # Some tmux versions display an octal escape for undecodable bytes.
+    pane.send_keys(copy_mode_cmd="search-forward-text", copy_mode_args=[filename])
+    direct = pane.display_message("#{pane_search_string}", get_text=True)
+    assert direct and direct[0].startswith("name-")
+    pane.send_keys(copy_mode_cmd="search-forward-text", copy_mode_args=["-" + filename])
+    assert pane.display_message("#{pane_search_string}", get_text=True) == [
+        "-" + direct[0]
+    ]
 
 
 def test_send_keys_copy_mode_search(session: Session, tmp_path: pathlib.Path) -> None:

@@ -76,11 +76,20 @@ if t.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-# if-shell parses a tmux command string. Double quotes keep separators and
-# whitespace intact, but tmux still expands variables, tildes and escapes.
+# Double quotes protect whitespace and separators. The tmux parser still
+# expands variables, tildes and escapes inside them.
 _COMMAND_ESCAPES = str.maketrans(
     {"\\": r"\\", '"': r"\"", "$": r"\$", "~": r"\~", "\n": r"\n", "\r": r"\r"}
 )
+
+
+def _quote_command_arg(value: str) -> str:
+    """Keep one argument intact when tmux parses a command string."""
+    if "\0" in value:
+        # tmux would silently send the prefix before the NUL.
+        msg = "embedded null byte"
+        raise ValueError(msg)
+    return '"' + value.translate(_COMMAND_ESCAPES) + '"'
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -1188,11 +1197,14 @@ class Server(
             condition = "#{&&:" + condition + ",#{==:" + pids + "," + pid + ".}}"
         # An alias can replace if-shell with a no-op. Keep both the command
         # and its confirmation in the true branch, never after if-shell.
-        words = " ".join('"' + arg.translate(_COMMAND_ESCAPES) + '"' for arg in args)
+        words = " ".join(_quote_command_arg(arg) for arg in args)
         # User hooks can print their own lines alongside the confirmation.
         tag = secrets.token_hex(8)
         branch = f"{cmd} {words} ; list-commands -F '{tag}-#{{pid}}-#{{version}}' {cmd}"
-        proc = self.cmd("-N", "if-shell", "-F", condition, branch)
+        # With signed char, tmux reads a raw 0xff as EOF. The parser
+        # decodes the octal escape after reading the input.
+        encoded = os.fsencode(branch).replace(b"\xff", rb"\377")
+        proc = self.cmd("-N", "if-shell", "-F", condition, os.fsdecode(encoded))
         _raise_if_command_failed(proc, cmd)
         if f"{tag}-{identity}" not in proc.stdout:
             msg = "tmux daemon changed before dispatch or did not confirm the command"
