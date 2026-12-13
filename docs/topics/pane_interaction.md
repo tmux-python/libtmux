@@ -117,10 +117,11 @@ several are connected.
 ```
 
 For ordinary input, `target_client` selects client dispatch on its own.
-Client dispatch omits Enter by default. Pass `enter=True` to send Enter
-through the same client. If no attached client matches, libtmux raises
-{exc}`~libtmux.exc.LibTmuxException`. A client can disconnect after the
-check. A successful send does not confirm that a binding finished.
+Client dispatch omits Enter by default. With `enter=True`, tmux checks
+the same client name and process ID again before sending Enter. If the
+client has gone or another process took its place, libtmux raises
+{exc}`~libtmux.exc.TmuxTransportError` and skips Enter. A binding can
+finish asynchronously, so check its effect before retrying.
 
 On tmux 3.3a, older versions of libtmux warned and sent the key directly
 to the pane. Now {exc}`~libtmux.exc.VersionTooLow` stops the call before

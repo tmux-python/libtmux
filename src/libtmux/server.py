@@ -1177,6 +1177,14 @@ class Server(
         """Run the command only inside the branch that checked its destination."""
         identity = f"{daemon.pid}-{daemon.version}"
         condition = "#{==:#{pid}-#{version}," + identity + "}"
+        if daemon.client is not None:
+            # A different process can attach to the same tty before the
+            # first key or Enter. L: lists the PIDs with this name. Require
+            # exactly one match, even if two clients share a terminal.
+            name, pid = daemon.client
+            match = "#{==:#{client_name}," + str(Format.escape(name)) + "}"
+            pids = "#{L:#{?" + match + ",#{client_pid}.,}}"
+            condition = "#{&&:" + condition + ",#{==:" + pids + "," + pid + ".}}"
         # An alias can replace if-shell with a no-op. Keep both the command
         # and its confirmation in the true branch, never after if-shell.
         words = " ".join('"' + arg.translate(_COMMAND_ESCAPES) + '"' for arg in args)
@@ -1185,6 +1193,8 @@ class Server(
         _raise_if_command_failed(proc, cmd)
         if proc.stdout != [identity]:
             msg = "tmux daemon changed before dispatch or did not confirm the command"
+            if daemon.client is not None:
+                msg = f"tmux did not confirm dispatch to client {daemon.client[0]!r}"
             raise exc.TmuxTransportError(msg, subcommand=cmd)
 
     @property
@@ -1835,17 +1845,23 @@ class Server(
             return proc.stdout
         return None
 
-    def _require_client(self, target: str | None) -> None:
-        """Check the same names as tmux's cmd_find_client before using -K."""
-        clients = self.cmd("list-clients", "-F", "#{client_name}\t#{client_tty}")
+    def _require_client(
+        self, target: str | None, *, pid: str | None = None
+    ) -> tuple[str, str]:
+        """Resolve a client as tmux does and return its full name and PID."""
+        clients = self.cmd(
+            "-N", "list-clients", "-F", "#{client_pid}\t#{client_name}\t#{client_tty}"
+        )
         _raise_if_command_failed(clients, "list-clients")
         wanted = target.removesuffix(":") if target is not None else None
         for row in clients.stdout:
-            name, _, tty = row.partition("\t")
+            client_pid, name, tty = row.split("\t", 2)
+            if not client_pid.isdecimal() or (pid is not None and client_pid != pid):
+                continue
             if wanted is None or (
                 wanted and wanted in (name, tty, tty.removeprefix("/dev/"))
             ):
-                return
+                return name, client_pid
         msg = (
             "no attached tmux client"
             if target is None

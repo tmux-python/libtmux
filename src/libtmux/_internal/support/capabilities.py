@@ -105,6 +105,7 @@ class Daemon(t.NamedTuple):
     pid: str
     version: str
     current_client_pid: str
+    client: tuple[str, str] | None = None
 
     def supports(self, capability: str) -> bool:
         """Compare the daemon with the first release of this capability."""

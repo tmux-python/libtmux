@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import pathlib
 import shutil
@@ -17,6 +18,7 @@ from libtmux.test.retry import retry_until
 from tests.terminal import attached_terminal, raw_pane
 
 if t.TYPE_CHECKING:
+    from libtmux._internal.support.capabilities import Daemon
     from libtmux._internal.types import StrPath
     from libtmux.common import CmdArg, tmux_cmd
     from libtmux.pane import Pane
@@ -623,6 +625,97 @@ def test_send_keys_client_destination(
     pane.send_keys("x", enter=False)
     retry_until(lambda: received.read_bytes().endswith(b"x"))
     assert received.read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["current", "named"])
+def test_send_keys_client_detaches_before_enter(
+    server: Server,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    named: bool,
+) -> None:
+    """A binding can detach the intended client while a second client remains."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires client dispatch")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    server.bind_key(
+        "F12",
+        'set-option -gF @routed "#{client_name}" ; detach-client',
+        key_table="root",
+    )
+    server.bind_key("Enter", "set-option -g @entered yes", key_table="root")
+
+    send = pane._send_keys
+
+    def send_and_wait(*args: str, daemon: Daemon | None = None) -> None:
+        send(*args, daemon=daemon)
+        if "F12" in args:
+            # Detach completes asynchronously. Hold the caller until tmux
+            # confirms that only the other client is available for Enter.
+            retry_until(lambda: len(server.cmd("list-clients").stdout) == 1)
+
+    monkeypatch.setattr(pane, "_send_keys", send_and_wait)
+    with (
+        attached_terminal(server, session, drain_output=True) as (first, _),
+        attached_terminal(server, session, drain_output=True) as (second, _),
+    ):
+        with pytest.raises(exc.TmuxTransportError, match="dispatch to client"):
+            pane.send_keys(
+                "F12", key_name=True, target_client=first if named else None, enter=True
+            )
+        (routed,) = server.cmd("show-options", "-gqv", "@routed").stdout
+        assert routed in ((first,) if named else (first, second))
+        assert server.cmd("show-options", "-gqv", "@entered").stdout == []
+        assert server.cmd("list-clients", "-F", "#{client_name}").stdout == [
+            second if routed == first else first
+        ]
+
+    pane.send_keys("x", enter=False)
+    retry_until(lambda: received.read_bytes().endswith(b"x"))
+    assert received.read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("key", ["F12", "Enter"])
+def test_send_keys_client_replaced_on_same_terminal(
+    server: Server,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
+) -> None:
+    """The tty can acquire a new owner after a successful client lookup."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires client dispatch")
+    pane = session.active_pane
+    assert pane is not None
+    other = server.new_session("other")
+    server.bind_key("F12", "set-option -g @initial yes", key_table="root")
+    server.bind_key("Enter", "set-option -g @entered yes", key_table="root")
+    dispatch = server._cmd_on_daemon
+
+    with contextlib.ExitStack() as terminals:
+        terminal = terminals.enter_context(
+            attached_terminal(server, session, drain_output=True)
+        )
+        name, _ = terminal
+
+        def replace_client(daemon: Daemon, cmd: str, *args: str) -> None:
+            if args[-1] == key:
+                server.cmd("detach-client", "-t", name)
+                retry_until(lambda: not server.cmd("list-clients").stdout)
+                terminals.enter_context(
+                    attached_terminal(server, other, reuse=terminal)
+                )
+            dispatch(daemon, cmd, *args)
+
+        monkeypatch.setattr(server, "_cmd_on_daemon", replace_client)
+        with pytest.raises(exc.TmuxTransportError, match="dispatch to client"):
+            pane.send_keys("F12", target_client=name, enter=True)
+        assert server.cmd("show-options", "-gqv", "@initial").stdout == (
+            ["yes"] if key == "Enter" else []
+        )
+        assert server.cmd("show-options", "-gqv", "@entered").stdout == []
 
 
 def test_send_keys_rejects_conflicting_routes(session: Session) -> None:

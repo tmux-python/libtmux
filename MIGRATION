@@ -145,9 +145,18 @@ For ordinary keys, `target_client` now implies `-K`. Remove
 command, `target_client` selects the client context and `key_name=True`
 raises `ValueError`.
 
+With `enter=True`, tmux checks the same client's name and process ID
+before sending Enter. If the client disconnected or a different process
+reused its terminal, libtmux raises {exc}`~libtmux.exc.TmuxTransportError`
+and skips Enter. Check the effect of the shortcut before retrying.
+
+A server restart or a command alias that prevents tmux from confirming
+dispatch can also raise this error. Check which server owns the socket
+and whether an alias overrides `if-shell`, `run-shell` or `list-commands`.
+
 To send Enter to the pane after a client shortcut, call `pane.enter()`
-explicitly. Check what the binding did first. A successful dispatch does
-not guarantee that the binding finished.
+explicitly. A successful dispatch does not guarantee that the binding
+finished.
 
 ### Repeat counts and failed sends (#997, #948)
 

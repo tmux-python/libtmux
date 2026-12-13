@@ -881,8 +881,9 @@ class Pane(
         enter : bool, optional
             Press Enter after a successful send. Defaults to true for
             ordinary strings and false for hex bytes and client dispatch.
-            A requested Enter follows the same route. A flag-only call
-            or copy-mode command never adds Enter.
+            A requested Enter follows the same route. If a binding detaches
+            its client, the check before Enter can raise after the first
+            key has run. A flag-only call or copy-mode command never adds Enter.
         suppress_history : bool, optional
             Prepend a space to command to suppress shell history, default False.
 
@@ -1001,11 +1002,14 @@ class Pane(
                 daemon.require("send-keys-repeat-format")
             if use_client:
                 daemon.require("send-keys-client")
-                self.server._require_client(target_client)
+                client = self.server._require_client(
+                    target_client,
+                    pid=daemon.current_client_pid if target_client is None else None,
+                )
+                daemon = daemon._replace(client=client)
                 if route_keys:
                     client_args += ("-K",)
-                if target_client is not None:
-                    client_args += ("-c", target_client)
+                client_args += ("-c", client[0])
 
         tmux_args = client_args
         if reset:

@@ -38,7 +38,11 @@ def raw_pane(session: Session, received: pathlib.Path, *, mouse: bool = False) -
 
 @contextlib.contextmanager
 def attached_terminal(
-    server: Server, session: Session, *, drain_output: bool = False
+    server: Server,
+    session: Session,
+    *,
+    drain_output: bool = False,
+    reuse: tuple[str, int] | None = None,
 ) -> Generator[tuple[str, int], None, None]:
     """Yield the attached client name and the master end of its test PTY."""
     socket_path = server.cmd("display-message", "-p", "#{socket_path}").stdout[0]
@@ -57,8 +61,12 @@ def attached_terminal(
 
     with contextlib.ExitStack() as cleanup:
         cleanup.callback(join_readers)
-        master, slave = os.openpty()
-        cleanup.callback(os.close, master)
+        if reuse is None:
+            master, slave = os.openpty()
+            cleanup.callback(os.close, master)
+        else:
+            name, master = reuse
+            slave = os.open(name, os.O_RDWR | os.O_NOCTTY)
         cleanup.callback(os.close, slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
         client = subprocess.Popen(

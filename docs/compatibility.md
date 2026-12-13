@@ -27,8 +27,14 @@ before sending the requested command.
 dispatch and formatted repeat counts. Both need tmux 3.4. A newer client
 binary alone cannot enable them. A client request also checks for an
 attached client. These checks add a round trip for the daemon and one for
-the client list when routing input. Direct input with an integer count
-needs neither check. See {ref}`migrate-send-keys`.
+the client list when routing input. The daemon checks the client's name
+and process ID at dispatch, including before a separate Enter. Direct
+input with an integer count needs neither check. See {ref}`migrate-send-keys`.
+
+These checks use the portable tmux release in `#{version}`. If a daemon
+reports an operating system version such as `openbsd-8.0` instead, the
+checked calls raise {exc}`~libtmux.exc.VersionTooLow`. Use a portable
+tmux build for these calls. Ordinary pane input still works.
 
 The matrix below is generated from the same capability table that drives those
 runtime gates and `capabilities.json`.
