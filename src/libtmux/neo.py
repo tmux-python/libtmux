@@ -903,7 +903,9 @@ class Obj:
         # parse_output omits empty values, so a field tmux emptied is absent.
         fields, _ = get_output_format(
             list_cmd,
-            str(get_version(tmux_bin=self.server.tmux_bin)),
+            str(
+                get_version(tmux_bin=self.server.tmux_bin, timeout=self.server.timeout)
+            ),
         )
         for k in fields:
             if k not in obj:
@@ -1175,7 +1177,7 @@ def fetch_objs(
     True
     """
     effective_timeout = _resolve_timeout(timeout, server.timeout)
-    tmux_version = str(get_version(tmux_bin=server.tmux_bin))
+    tmux_version = str(get_version(tmux_bin=server.tmux_bin, timeout=effective_timeout))
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
     tmux_cmds: list[str | int] = [

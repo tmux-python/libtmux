@@ -42,10 +42,13 @@ def test_allows_master_version(monkeypatch: pytest.MonkeyPatch) -> None:
     """Assert get_version() works with builds from git trunk."""
 
     class Hi:
+        returncode = 0
         stdout: t.ClassVar = ["tmux master"]
         stderr = None
 
-    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> Hi:
+    def mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> Hi:
         return Hi()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
@@ -63,10 +66,13 @@ def test_allows_next_version(monkeypatch: pytest.MonkeyPatch) -> None:
     TMUX_NEXT_VERSION = "3.8"
 
     class Hi:
+        returncode = 0
         stdout: t.ClassVar = [f"tmux next-{TMUX_NEXT_VERSION}"]
         stderr = None
 
-    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> Hi:
+    def mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> Hi:
         return Hi()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
@@ -81,9 +87,12 @@ def test_get_version_openbsd(monkeypatch: pytest.MonkeyPatch) -> None:
     """Assert get_version() with OpenBSD versions."""
 
     class Hi:
+        returncode = 0
         stderr: t.ClassVar = ["tmux: unknown option -- V"]
 
-    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> Hi:
+    def mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> Hi:
         return Hi()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
@@ -100,9 +109,12 @@ def test_get_version_too_low(monkeypatch: pytest.MonkeyPatch) -> None:
     """Assert get_version() raises if tmux version too low."""
 
     class Hi:
+        returncode = 0
         stderr: t.ClassVar = ["tmux: unknown option -- V"]
 
-    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> Hi:
+    def mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> Hi:
         return Hi()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
