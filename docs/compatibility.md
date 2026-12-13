@@ -26,10 +26,13 @@ before sending the requested command.
 {meth}`~libtmux.Pane.send_keys` checks the **connected daemon** for client
 dispatch and formatted repeat counts. Both need tmux 3.4. A newer client
 binary alone cannot enable them. A client request also checks for an
-attached client. These checks add a round trip for the daemon and one for
-the client list when routing input. The daemon checks the client's name
-and process ID at dispatch, including before a separate Enter. Direct
-input with an integer count needs neither check. See {ref}`migrate-send-keys`.
+attached client. The daemon probe adds one round trip. Current-client
+routing adds a `list-clients` round trip. A named client adds
+`list-sessions` and `display-message` round trips so that the preflight
+uses the same target rules as tmux's `-c`. The daemon checks the client's
+name and process ID at dispatch, including before a separate Enter. Direct
+input with an integer count needs none of these checks. See
+{ref}`migrate-send-keys`.
 
 A {ref}`copy-mode search <copy-mode-arguments>` beginning with a dash also
 checks the daemon. Through 3.5a, tmux expects the term directly. From 3.6
