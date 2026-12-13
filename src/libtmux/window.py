@@ -460,7 +460,11 @@ class Window(
                 server=self.server,
                 list_cmd="list-sessions",
             )
-        except exc.TmuxCommandTimeout:
+        except (
+            exc.TmuxCommandTimeout,
+            exc.AsyncEngineMismatch,
+            exc.EngineConfigurationMismatch,
+        ):
             raise
         except exc.LibTmuxException:
             return QueryList([])
@@ -601,6 +605,8 @@ class Window(
         ------
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When the effective timeout elapses before the client exits.
+        :exc:`~libtmux.exc.AsyncEngineMismatch`
+            The server's engine is asynchronous; see :meth:`Server.cmd`.
         TypeError
             When *timeout* is neither ``int``, ``float``, nor ``None``.
         ValueError

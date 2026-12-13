@@ -9,10 +9,12 @@ import os
 import pathlib
 import pickle
 import re
+import shlex
 import signal
 import subprocess
 import sys
 import textwrap
+import types
 import typing as t
 
 import pytest
@@ -50,35 +52,24 @@ def test_command_deadline_reaps_only_its_client(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Observe the real child because raising alone does not prove it was reaped."""
-    processes: list[subprocess.Popen[str]] = []
-    spawn = subprocess.Popen
+    processes: set[subprocess.Popen[bytes]] = set()
+    communicate = subprocess.Popen[bytes].communicate
 
-    def record(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
-        process = spawn(
-            command,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-        )
-        processes.append(process)
-        return process
+    def record_communicate(
+        process: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> tuple[bytes, bytes]:
+        processes.add(process)
+        return communicate(process, input=input, timeout=timeout)
 
     server.new_session(session_name="survives-deadline")
-    monkeypatch.setattr(subprocess, "Popen", record)
     with (
+        monkeypatch.context() as patch,
         caplog.at_level(logging.ERROR, logger="libtmux.common"),
         pytest.raises(exc.TmuxCommandTimeout, match="tmux command timed out") as caught,
     ):
+        patch.setattr(subprocess.Popen, "communicate", record_communicate)
         tmux_cmd(f"-L{server.socket_name}", "wait-for", "never-signalled", timeout=0.03)
     assert isinstance(caught.value, exc.TmuxTransportError)
     assert isinstance(caught.value, exc.LibTmuxException)
@@ -88,7 +79,7 @@ def test_command_deadline_reaps_only_its_client(
     assert caught.value.cmd[-2:] == ["wait-for", "never-signalled"]
     assert not caplog.records
     assert len(processes) == 1
-    process = processes[0]
+    (process,) = processes
     assert process.returncode is not None
     assert process.stdout is not None and process.stdout.closed
     assert process.stderr is not None and process.stderr.closed
@@ -119,40 +110,19 @@ def test_tmux_cmd_keyboard_interrupt_kills_reaps_and_closes_pipes(
 ) -> None:
     """BaseException during communicate kills with SIGKILL, reaps, and closes pipes."""
     server.new_session(session_name="interrupt-cleanup")
-    processes: list[subprocess.Popen[str]] = []
-    spawn = subprocess.Popen
+    processes: list[subprocess.Popen[bytes]] = []
 
-    def record(
-        command: list[str],
-        *,
-        stdout: int | None = None,
-        stderr: int | None = None,
-        text: bool = True,
-        encoding: str = "utf-8",
-        errors: str = "backslashreplace",
-    ) -> subprocess.Popen[str]:
-        process = spawn(
-            command,
-            stdout=stdout,
-            stderr=stderr,
-            text=text,
-            encoding=encoding,
-            errors=errors,
-        )
+    def interrupted_communicate(
+        process: subprocess.Popen[bytes],
+        input: bytes | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> t.NoReturn:
         processes.append(process)
+        assert process.poll() is None
+        raise KeyboardInterrupt
 
-        def interrupted_communicate(
-            input: str | None = None,  # noqa: A002
-            timeout: float | None = None,
-        ) -> tuple[str, str]:
-            assert process.poll() is None
-            raise KeyboardInterrupt
-
-        mp.setattr(process, "communicate", interrupted_communicate)
-        return process
-
-    with monkeypatch.context() as mp:
-        mp.setattr(subprocess, "Popen", record)
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess.Popen, "communicate", interrupted_communicate)
         with pytest.raises(KeyboardInterrupt):
             server.cmd("wait-for", "interrupt-never-signalled", timeout=5.0)
 
@@ -364,6 +334,8 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
         legacy_target.cmd("display-message", "-p", "ok", timeout=0.5)
     assert len(legacy_calls) == 1
 
+    from libtmux.engine import DaemonGuard
+
     forwarded_timeouts: list[float | _UnsetType | None] = []
 
     class DelegatingServer(libtmux.Server):
@@ -373,9 +345,26 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
             *args: CmdArg,
             target: str | int | None = None,
             timeout: float | _UnsetType | None = _UNSET,
+            client_args: t.Sequence[str] = (),
+            stdin: bytes | None = None,
+            env: t.Mapping[str, str] | None = None,
+            inherit_env: bool = True,
+            cwd: str | os.PathLike[str] | None = None,
+            daemon_guard: DaemonGuard | None = None,
         ) -> tmux_cmd:
             forwarded_timeouts.append(timeout)
-            return super().cmd(cmd, *args, target=target, timeout=timeout)
+            return super().cmd(
+                cmd,
+                *args,
+                target=target,
+                timeout=timeout,
+                client_args=client_args,
+                stdin=stdin,
+                env=env,
+                inherit_env=inherit_env,
+                cwd=cwd,
+                daemon_guard=daemon_guard,
+            )
 
     modern = DelegatingServer(socket_name=session.server.socket_name)
     window = session.active_window
@@ -397,8 +386,15 @@ def test_server_cmd_allows_engine_attribute_with_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An _engine attribute does not block stock Server.cmd or super().cmd timeouts."""
+    from libtmux.engine import SubprocessEngine
+
     server = session.server
-    monkeypatch.setattr(server, "_engine", object(), raising=False)
+    monkeypatch.setattr(
+        server,
+        "_engine",
+        SubprocessEngine.for_server(server),
+        raising=False,
+    )
     res = server.cmd("display-message", "-p", "engine-ok", timeout=0.5)
     assert res.stdout == ["engine-ok"]
 
@@ -731,6 +727,72 @@ def test_tmux_cmd_raises_on_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PATH", "")
     with pytest.raises(exc.TmuxCommandNotFound):
         tmux_cmd("-V")
+
+
+@pytest.mark.parametrize("through_server", [False, True])
+@pytest.mark.parametrize(
+    ("command", "stdout", "stderr", "stdout_lines", "stderr_lines"),
+    [
+        (
+            "display-message",
+            b"first\r\n\r\nnext\rlast\xff\vkept\r\n\r\n",
+            b"\r\nerror\r\n\rnext\xfe\vkept\r\n\r\n",
+            ["first", "", "next", "last\\xff\vkept"],
+            ["error", "next\\xfe\vkept"],
+        ),
+        (
+            "has-session",
+            b"",
+            b"\rmissing\r\nlater\r",
+            ["missing"],
+            ["missing", "later"],
+        ),
+    ],
+)
+def test_tmux_cmd_preserves_bytes_and_legacy_lines(
+    tmp_path: pathlib.Path,
+    through_server: bool,
+    command: str,
+    stdout: bytes,
+    stderr: bytes,
+    stdout_lines: list[str],
+    stderr_lines: list[str],
+) -> None:
+    """A real child writes bytes the text view normalizes or discards."""
+    script = (
+        f"import os; os.write(1, {stdout!r}); os.write(2, {stderr!r}); "
+        "raise SystemExit(7)"
+    )
+    client = tmp_path / "tmux"
+    client.write_text(f"#!/bin/sh\nexec {shlex.join([sys.executable, '-c', script])}\n")
+    client.chmod(0o700)
+
+    if through_server:
+        result = libtmux.Server(socket_name="raw-streams-fixture", tmux_bin=client).cmd(
+            command,
+        )
+    else:
+        result = tmux_cmd(command, tmux_bin=str(client))
+
+    assert result.raw_stdout == stdout
+    assert result.raw_stderr == stderr
+    assert result.returncode == 7
+    assert result.stdout == stdout_lines
+    assert result.stderr == stderr_lines
+
+
+def test_raw_streams_require_both_byte_attributes() -> None:
+    """Custom command results supply both exact streams or no pair."""
+    from libtmux.common import _raw_streams
+
+    assert _raw_streams(types.SimpleNamespace(stdout=[], stderr=[])) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout=b"")) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout="", raw_stderr=b"")) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout=b"", raw_stderr="")) is None
+    assert _raw_streams(types.SimpleNamespace(raw_stdout=b"", raw_stderr=b"")) == (
+        b"",
+        b"",
+    )
 
 
 def test_tmux_cmd_unicode(session: Session) -> None:

@@ -457,6 +457,8 @@ class Pane(
         ------
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When the effective timeout elapses before the client exits.
+        :exc:`~libtmux.exc.AsyncEngineMismatch`
+            The server's engine is asynchronous; see :meth:`Server.cmd`.
         TypeError
             When *timeout* is neither ``int``, ``float``, nor ``None``.
         ValueError
