@@ -23,9 +23,9 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import WINDOW_DIRECTION_FLAG_MAP, OptionScope, WindowDirection
-from libtmux.formats import FORMAT_SEPARATOR, Format
+from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, fetch_obj, fetch_objs
+from libtmux.neo import Obj, _created_row, fetch_obj, fetch_objs
 from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
 from libtmux.window import Window
@@ -152,6 +152,10 @@ class Session(
     server : :class:`Server`
         Server the session was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool, optional
+        Whether leaving a ``with`` block kills this session. ``None`` (the
+        default) warns on unowned handles ahead of following
+        :attr:`Session.created`.
 
     Attributes
     ----------
@@ -165,6 +169,9 @@ class Session(
         call leaves ``scope`` unset. ``None`` sends ``set-hook`` and
         ``show-hooks`` with no scope flag, which tmux resolves as session
         scope.
+    kill_on_exit : bool | None
+        Explicit ``with``-block teardown override, or ``None`` for ownership
+        defaults.
 
     Examples
     --------
@@ -178,7 +185,7 @@ class Session(
     Window(@1 ...:..., Session($1 ...))
 
     >>> session.active_pane
-    Pane(%1 Window(@1 ...:..., Session($1 ...)))
+    Pane(%1)
 
     The session can be used as a context manager to ensure proper cleanup:
 
@@ -212,6 +219,23 @@ class Session(
     default_option_scope: OptionScope | None = None
     default_hook_scope: OptionScope | None = None
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+        kw_only=True,
+    )
+    _created: bool = dataclasses.field(
+        default=False,
+        repr=False,
+        compare=False,
+        kw_only=True,
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle created its session rather than finding it."""
+        return self._created
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -221,6 +245,25 @@ class Session(
         :class:`Session`
             The session instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering 'with' on an unowned Session currently kills it on "
+                "exit; a future release will leave looked-up handles running "
+                "unless kill_on_exit=True. Pass kill_on_exit=True to keep "
+                "teardown, or kill_on_exit=False to preserve the session now.",
+                FutureWarning,
+                stacklevel=2,
+            )
+        if self._context_origin is None and self.kill_on_exit is not False:
+            if self.session_name is not None:
+                match = self.server.sessions.get(
+                    session_name=self.session_name, default=None
+                )
+                if match is not None and self.session_id in (None, match.session_id):
+                    self.session_id = match.session_id
+                    self._context_origin = match._context_origin
+            elif self.session_id and self.kill_on_exit is True:
+                self.refresh()
         return self
 
     def __exit__(
@@ -229,7 +272,7 @@ class Session(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the session if it exists.
+        """Exit the context, killing the session unless ``kill_on_exit=False``.
 
         Parameters
         ----------
@@ -240,8 +283,10 @@ class Session(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if self.session_name is not None and self.server.has_session(self.session_name):
-            self.kill()
+        if self.kill_on_exit is not False:
+            self.server._close_context(
+                "session", self.session_id, self._context_origin, exc_value
+            )
 
     def refresh(self) -> None:
         """Refresh session attributes from tmux.
@@ -262,7 +307,13 @@ class Session(
         )
 
     @classmethod
-    def from_session_id(cls, server: Server, session_id: str) -> Session:
+    def from_session_id(
+        cls,
+        server: Server,
+        session_id: str,
+        *,
+        kill_on_exit: bool | None = None,
+    ) -> Session:
         """Create Session from existing session_id.
 
         Parameters
@@ -271,6 +322,8 @@ class Session(
             The tmux server holding the session.
         session_id : str
             Session id, e.g. ``"$1"``.
+        kill_on_exit : bool, optional
+            Explicit ``with``-block teardown override.
 
         Returns
         -------
@@ -294,10 +347,15 @@ class Session(
             list_cmd="list-sessions",
             server=server,
         )
-        return cls(server=server, **session)
+        return cls(server=server, kill_on_exit=kill_on_exit, **session)
 
     @classmethod
-    def from_env(cls, env: t.Mapping[str, str] | None = None) -> Session:
+    def from_env(
+        cls,
+        env: t.Mapping[str, str] | None = None,
+        *,
+        kill_on_exit: bool | None = None,
+    ) -> Session:
         """Return the session this process's pane belongs to.
 
         The session id baked into ``$TMUX`` is frozen at pane spawn and goes
@@ -310,6 +368,8 @@ class Session(
         ----------
         env : :class:`typing.Mapping`, optional
             Environment to read. Defaults to :data:`os.environ`.
+        kill_on_exit : bool, optional
+            Explicit ``with``-block teardown override.
 
         Returns
         -------
@@ -351,6 +411,7 @@ class Session(
         return cls.from_session_id(
             server=pane.server,
             session_id=pane.session_id,
+            kill_on_exit=kill_on_exit,
         )
 
     #
@@ -1114,6 +1175,7 @@ class Session(
         target_window: str | None = None,
         kill_existing: bool | None = None,
         select_existing: bool | None = None,
+        kill_on_exit: bool | None = None,
     ) -> Window:
         """Create new window, returns new :class:`Window`.
 
@@ -1181,10 +1243,14 @@ class Session(
             while tmux names the window ``new-window``, so that name is not
             found either.
 
-            Entering ``with`` on the returned :class:`~libtmux.Window` kills it
-            on exit, even when an existing window was returned.
+            Entering ``with`` on a reused :class:`~libtmux.Window` without
+            ``kill_on_exit`` emits :exc:`FutureWarning` and still kills it on
+            exit; pass ``kill_on_exit=False`` to preserve it now.
 
             .. versionadded:: 0.56
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the returned
+            window. The default still closes reused windows after warning.
 
         .. versionchanged:: 0.28.0
 
@@ -1246,7 +1312,7 @@ class Session(
                 escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
             )
 
-        window_args += ("-F#{window_id}",)  # output
+        window_args += ("-F#{window_id}:#{pid}:#{start_time}",)
         if window_name is not None:
             window_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
 
@@ -1269,6 +1335,8 @@ class Session(
                 target_window=target_window,
             )
             if existing is not None:
+                if kill_on_exit is not None:
+                    existing.kill_on_exit = kill_on_exit
                 if attach:
                     proc = self.cmd("select-window", target=existing.window_id)
                     raise_if_stderr(proc, "select-window")
@@ -1284,19 +1352,17 @@ class Session(
         if window_shell:
             window_args += (escape_trailing_separator(window_shell),)
 
+        address = self.server._resolved_socket_address()
         cmd = self.cmd("new-window", *window_args, target=target)
 
         raise_if_stderr(cmd, "new-window")
 
-        window_output = cmd.stdout[0]
-
-        window_formatters = dict(
-            zip(["window_id"], window_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        window = Window.from_window_id(
-            server=self.server,
-            window_id=window_formatters["window_id"],
+        server = self.server._at_socket(address)
+        window = Window(
+            server=server,
+            kill_on_exit=kill_on_exit,
+            _created=True,
+            **_created_row(server, cmd, "window"),
         )
 
         logger.info(

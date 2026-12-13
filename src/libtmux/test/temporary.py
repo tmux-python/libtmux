@@ -33,6 +33,7 @@ def temp_session(
     detach_others: bool | None = None,
     no_size: bool | None = None,
     client_flags: str | None = None,
+    kill_on_exit: bool | None = None,
     **kwargs: object,
 ) -> Generator[Session, None, None]:
     """
@@ -83,6 +84,7 @@ def temp_session(
         detach_others=detach_others,
         no_size=no_size,
         client_flags=client_flags,
+        kill_on_exit=kill_on_exit,
         **kwargs,
     )
 
@@ -141,7 +143,7 @@ def temp_window(
 
     >>> with temp_window(session) as window:
     ...     window.split()
-    Pane(%4 Window(@3 2:libtmux_..., Session($1 libtmux_...)))
+    Pane(%4)
     """
     resolved_window_name = (
         get_test_window_name(session) if window_name is None else window_name

@@ -40,11 +40,10 @@ Import `libtmux`:
 
 ## Server context manager
 
-A {class}`~libtmux.Server` is a handle on a socket, not a connection. The same
-handle addresses a daemon whether or not your process started it, and a bare
-`Server()` addresses the default socket — usually the tmux you have been
-working in all day. Scoping one to a block is not grounds to destroy it, so
-leaving the block changes nothing:
+A {class}`~libtmux.Server` is a handle on a socket. Use
+{meth}`~libtmux.Server.from_env` to address the enclosing pane's server or
+`Server(socket_name="default")` to choose the default server. Leaving the
+block keeps the server running.
 
 ```python
 >>> already_running = Server()
@@ -76,9 +75,20 @@ The default also preserves a server started during the block, including one
 started by another client, and an exception from the block propagates without
 destroying the server. Constructing a handle does not establish ownership.
 
-Session, window and pane contexts still destroy their selected object on exit,
-including objects retrieved from an existing server. Use those contexts only
-when you intend to destroy that object.
+Session, window and pane handles record whether your call created the tmux
+object ({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
+{attr}`~libtmux.Pane.created`) and accept `kill_on_exit=True` or
+`kill_on_exit=False` to override teardown explicitly. Entering `with` on a
+looked-up or `select_existing=True` reused handle without `kill_on_exit`
+emits a {class}`FutureWarning` in 0.71 and closes the object on exit. In 0.72,
+the default preserves borrowed handles. See {ref}`migration`.
+
+For handles returned by tmux, cleanup checks the original server PID, start
+time and native object ID on the original socket. Refreshing the handle
+does not transfer cleanup to another daemon. For a manually constructed
+handle, pass `kill_on_exit=True` to check its native ID on entry. For a
+session identified by name, the name must match exactly. If the block and
+cleanup both fail, the block's exception carries a note about cleanup.
 
 ## Session context manager
 
@@ -109,9 +119,10 @@ True
 False
 ```
 
-{meth}`~libtmux.Window.__exit__` kills the window even when
+{meth}`~libtmux.Window.__exit__` currently kills the window even when
 {meth}`~libtmux.Session.new_window` returned an existing window for
-`select_existing=True`, so do not wrap a reuse call in `with`.
+`select_existing=True`, emitting a {class}`FutureWarning` on `__enter__`; pass
+`kill_on_exit=False` to preserve a reused window now.
 
 ## Pane context manager
 
@@ -154,17 +165,13 @@ This tears down each layer in reverse order (pane → window → session → ser
 When `kill_on_exit` is left `False`, tmux may still exit after its last session
 ends according to its [`exit-empty` option](https://man.openbsd.org/tmux.1#exit-empty).
 
-## Benefits
+## Cleanup order
 
-Reaching for a context manager buys you a few things. Sessions, windows and
-panes clean themselves up the moment you leave the block, so you never manually
-call {meth}`~libtmux.Session.kill`, {meth}`~libtmux.Window.kill`, or
-{meth}`~libtmux.Pane.kill` and the code stays uncluttered. Because cleanup runs
-on the way out of the block, it fires even when an exception unwinds the stack —
-so you don't leak a stray session or pane on the error path. And when you nest
-contexts, the objects tear down in hierarchical order, which keeps tmux's own
-bookkeeping consistent. A server is the exception: call
-{meth}`~libtmux.Server.kill` yourself, or ask for it with `kill_on_exit`.
+When you nest creation handles, Python closes the innermost context first,
+even if the block raises. A new pane closes before its window, then the
+window closes before its session. Use `kill_on_exit=False` to keep work
+running after the block. Use `kill_on_exit=True` on a server only when
+every session on that socket can be discarded.
 
 ## When to use
 

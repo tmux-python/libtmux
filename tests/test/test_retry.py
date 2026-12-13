@@ -111,12 +111,14 @@ def test_retry_three_times_no_raise_assert() -> None:
 
 def test_retry_until_forwards_args_from_loop(session: Session) -> None:
     """Waiting on a loop variable needs no closure, so no B023 suppression."""
-    window = session.new_window(window_name="retry_until_args")
+    shell = "exec env PS1='input> ' sh"
+    window = session.new_window(window_name="retry_until_args", window_shell=shell)
     active_pane = window.active_pane
     assert active_pane is not None
-    panes = [active_pane, window.split()]
+    panes = [active_pane, window.split(shell=shell)]
 
     for pane in panes:
+        retry_until(lambda p: p.capture_pane() == ["input>"], 2, args=(pane,))
         pane.send_keys("echo ready")
 
     for pane in panes:
