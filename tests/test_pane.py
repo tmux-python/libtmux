@@ -9,6 +9,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import typing as t
 
@@ -760,6 +761,57 @@ def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> No
     pane.send_keys("w", repeat=2, enter=False)
     retry_until(lambda: received.read_bytes().endswith(b"ww"))
     assert received.read_bytes() == expected + b"ww"
+
+
+@pytest.mark.parametrize("caller", ["attached", "detached", "shared-terminal"])
+def test_send_keys_repeat_format_uses_callers_terminal(
+    server: Server, session: Session, tmp_path: pathlib.Path, caller: str
+) -> None:
+    """An inherited pane tty selects the current client for repeat expansion."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires formatted counts")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    assert pane.pane_tty is not None
+    assert pane.pane_id is not None
+    first = server.new_session("first") if caller == "detached" else session
+    other = server.new_session("other")
+    (socket,) = server.cmd("display-message", "-p", "#{socket_path}").stdout
+    code = """import sys
+from libtmux import Format, Pane, Server
+server = Server(socket_path=sys.argv[1], tmux_bin=sys.argv[2])
+pane = Pane(server=server, pane_id=sys.argv[3])
+count = Format("#{?#{==:#{client_session},other},3,2}")
+pane.send_keys("q", repeat=count, enter=True)
+"""
+    env = dict(os.environ)
+    env.pop("TMUX_PANE", None)
+    env.pop("TMUX", None)
+    shared = caller == "shared-terminal"
+    with (
+        attached_terminal(server, first, drain_output=True) as terminal,
+        attached_terminal(
+            server, other, drain_output=not shared, reuse=terminal if shared else None
+        ),
+        pathlib.Path(pane.pane_tty).open("rb") as tty,
+    ):
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                code,
+                socket,
+                server.tmux_bin or "tmux",
+                pane.pane_id,
+            ],
+            stdin=tty,
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+        retry_until(lambda: received.read_bytes().endswith(b"\r"))
+        assert received.read_bytes() == (b"qqq\r" if caller == "detached" else b"qq\r")
 
 
 def test_send_keys_repeat_format_context(

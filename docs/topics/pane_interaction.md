@@ -212,7 +212,9 @@ It sends `ww`. A repeat count alone sends no key and no Enter.
 
 From tmux 3.4, wrap a repeat expression in {class}`~libtmux.Format`.
 The daemon evaluates it when it processes the command. An integer works on
-every supported version.
+every supported version. With several clients attached, a count that
+uses `#{client_session}` follows tmux's choice of current client. Use
+`target_client` only when you want client dispatch for ordinary input.
 
 ```python
 >>> from libtmux import Format, exc
