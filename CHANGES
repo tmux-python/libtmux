@@ -71,6 +71,15 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### Replace only the session you name (#993)
+
+With `kill_session=True`, {meth}`~libtmux.Server.new_session` replaces
+`worker;` without touching `worker`. A literal `$0` no longer selects an
+unrelated session by ID. Replacing the last session keeps tmux running.
+If creation fails after removal, the original session is lost.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
