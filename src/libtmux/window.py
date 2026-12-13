@@ -19,6 +19,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _Utf8OutputArg,
     escape_trailing_separator,
     has_gte_version,
     raise_if_stderr,
@@ -1276,12 +1277,14 @@ class Window(
 
         if start_directory is not None:
             tmux_args += (
-                escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
+                escape_trailing_separator(
+                    _format_path_arg(start_directory, prefix="-c")
+                ),
             )
 
         if environment:
             for k, v in environment.items():
-                tmux_args += (escape_trailing_separator(f"-e{k}={v}"),)
+                tmux_args += (escape_trailing_separator(_format_text(f"-e{k}={v}")),)
 
         if shell:
             tmux_args += (shell,)
@@ -1461,7 +1464,7 @@ class Window(
         tmux_args: tuple[str, ...] = ()
 
         if get_text:
-            tmux_args += ("-p",)
+            tmux_args += (_Utf8OutputArg("-p"),)
 
         if all_formats:
             tmux_args += ("-a",)
@@ -1488,7 +1491,7 @@ class Window(
             tmux_args += ("-d", str(delay))
 
         if format_string is not None:
-            tmux_args += ("-F", escape_trailing_separator(format_string))
+            tmux_args += ("-F", escape_trailing_separator(_format_text(format_string)))
 
         if cmd:
             tmux_args += ("--", escape_trailing_separator(_format_text(cmd)))
@@ -1682,7 +1685,7 @@ class Window(
             "move-window",
             *tmux_args,
             f"-s{self.session_id}:{self.window_index}",
-            target=f"{session}:{destination}",
+            target=_format_text(f"{session}:{destination}"),
         )
 
         raise_if_stderr(proc, "move-window")

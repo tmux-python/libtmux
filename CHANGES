@@ -13,6 +13,14 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Fixes
+
+#### Use UTF-8 for typed tmux text (#953)
+
+Typed session and window names, environment values, and internal format strings
+retain Unicode when Python starts with an ASCII filesystem codec, while literal
+filesystem paths preserve their native bytes.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
