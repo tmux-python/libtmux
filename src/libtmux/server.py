@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import pathlib
+import secrets
 import shutil
 import subprocess
 import typing as t
@@ -1188,10 +1189,12 @@ class Server(
         # An alias can replace if-shell with a no-op. Keep both the command
         # and its confirmation in the true branch, never after if-shell.
         words = " ".join('"' + arg.translate(_COMMAND_ESCAPES) + '"' for arg in args)
-        branch = f"{cmd} {words} ; list-commands -F '#{{pid}}-#{{version}}' {cmd}"
+        # User hooks can print their own lines alongside the confirmation.
+        tag = secrets.token_hex(8)
+        branch = f"{cmd} {words} ; list-commands -F '{tag}-#{{pid}}-#{{version}}' {cmd}"
         proc = self.cmd("-N", "if-shell", "-F", condition, branch)
         _raise_if_command_failed(proc, cmd)
-        if proc.stdout != [identity]:
+        if f"{tag}-{identity}" not in proc.stdout:
             msg = "tmux daemon changed before dispatch or did not confirm the command"
             if daemon.client is not None:
                 msg = f"tmux did not confirm dispatch to client {daemon.client[0]!r}"
@@ -1849,13 +1852,21 @@ class Server(
         self, target: str | None, *, pid: str | None = None
     ) -> tuple[str, str]:
         """Resolve a client as tmux does and return its full name and PID."""
+        # An after-list-clients hook may print arbitrary text.
+        tag = secrets.token_hex(8)
         clients = self.cmd(
-            "-N", "list-clients", "-F", "#{client_pid}\t#{client_name}\t#{client_tty}"
+            "-N",
+            "list-clients",
+            "-F",
+            tag + "\t#{client_pid}\t#{client_name}\t#{client_tty}",
         )
         _raise_if_command_failed(clients, "list-clients")
         wanted = target.removesuffix(":") if target is not None else None
         for row in clients.stdout:
-            client_pid, name, tty = row.split("\t", 2)
+            fields = row.split("\t", 3)
+            if len(fields) != 4 or fields[0] != tag:
+                continue
+            _, client_pid, name, tty = fields
             if not client_pid.isdecimal() or (pid is not None and client_pid != pid):
                 continue
             if wanted is None or (

@@ -656,6 +656,22 @@ def test_send_keys_rejects_conflicting_inputs(session: Session) -> None:
         pane.send_keys("cmd", copy_mode_args=["term"])
 
 
+def test_send_keys_with_hook_output(
+    server: Server, session: Session, tmp_path: pathlib.Path
+) -> None:
+    """Hook output must not hide a successful send and suppress Enter."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires formatted counts")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    server.set_hook("after-send-keys", "display-message -p sent", global_=True)
+    assert pane.cmd("send-keys", "x").stdout == ["sent"]
+
+    pane.send_keys("q", repeat=Format("2"), enter=True)
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    assert received.read_bytes() == b"xqq\r"
+
+
 def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> None:
     """An unsupported or failed format must send neither input nor Enter."""
     received = tmp_path / "received"
@@ -830,6 +846,8 @@ def test_send_keys_requires_attached_client(
         pytest.skip("requires client dispatch")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
+    server.set_hook("after-list-clients", "display-message -p audit", global_=True)
+    assert server.cmd("list-clients").stdout == ["audit"]
     with pytest.raises(exc.LibTmuxException, match="no attached"):
         pane.send_keys("q", key_name=True, enter=True)
     server.bind_key("F12", "send-keys bound", key_table="root")
