@@ -3,17 +3,11 @@
 # VT Integration (`libtmux.vt`)
 
 {mod}`libtmux.vt` pairs `libtmux` with [libvt](https://libvt.git-pull.com) on
-<<<<<<< HEAD
-Python 3.12+ to reconstruct pane screens, immutable `Frame` grids, and `SGR`
-styles via {meth}`~libtmux.Pane.capture_vt`, stream live `tmux -C` updates via
-{meth}`~libtmux.Session.observe_vt`, {meth}`~libtmux.Pane.observe_vt`, and
-=======
 Python 3.12+ to reconstruct pane and multi-pane window screens, immutable
-`Snapshot` grids, and `SGR` styles via {meth}`~libtmux.Pane.capture_vt` and
+`Frame` grids, and `SGR` styles via {meth}`~libtmux.Pane.capture_vt` and
 {meth}`~libtmux.Window.capture_vt`, stream live `tmux -C` updates via
 {meth}`~libtmux.Session.observe_vt`, {meth}`~libtmux.Pane.observe_vt`,
 {meth}`~libtmux.vt.VtSessionObserver.snapshot_window`, and
->>>>>>> ae8d80be (docs(vt): Document window VT capture)
 {fixture}`vt_observer`, encode mode-aware input via
 {meth}`~libtmux.Pane.send_vt_input`, and check screens with
 {func}`~libtmux.vt.assert_pane_screen`,
@@ -166,7 +160,7 @@ individual capture in `win_captured.panes`):
 True
 >>> win_captured = split_win.capture_vt()
 >>> print(serialize_vt_snapshot(win_captured.frame))
-size=21x5 cursor=(3,14,vis=True) alt=False modes=[?DECAWM]
+size=21x5 cursor=(3,14,vis=True) alt=False modes=unknown
 ┌─────────────────────┐
 │200 OK    │pg:up     │
 │ready     │          │

@@ -269,7 +269,7 @@ def capture_window_vt(
     >>> retry_until(_ready)
     True
     >>> print(serialize_vt_snapshot(capture_window_vt(w).frame))
-    size=15x3 cursor=(1,12,vis=True) alt=False modes=[?DECAWM]
+    size=15x3 cursor=(1,12,vis=True) alt=False modes=unknown
     ┌───────────────┐
     │api    │worker │
     │ok     │idle   │
@@ -283,17 +283,8 @@ def capture_window_vt(
     ...     _ = p.send_vt_input("enter")
     """
     _require_libvt()
-<<<<<<< HEAD
     from libvt.config import Limits as VtLimits
     from libvt.contrib.tmux import capture_window, list_window
-=======
-    from libvt.config import DEFAULT_LIMITS
-    from libvt.contrib.tmux.profile import TMUX_CAPTURE_POLICY
-    from libvt.contrib.tmux.window import (
-        build_tmux_window_capture_command,
-        build_tmux_window_list_command,
-    )
->>>>>>> 1f526948 (Window(fix[vt]): Refresh layout inline and test focus switches)
 
     _ = include_saved_primary
     if window.window_id is None:
@@ -1010,13 +1001,7 @@ async def observe_pane_vt(
 
 def _resolve_screen_target(
     target: (
-        Pane
-        | Window
-        | VtPaneHandle
-        | PaneCapture
-        | WindowCapture
-        | Terminal
-        | Region
+        Pane | Window | VtPaneHandle | PaneCapture | WindowCapture | Terminal | Region
     ),
 ) -> Terminal | Region:
     """Extract a ``Terminal`` or ``Region``/``Frame`` from *target*."""
