@@ -177,7 +177,9 @@ def test_html_matrix_links_documented_sphinx_apis(
             assert short in html
 
     assert "api.html#libtmux.exc.LibTmuxException" in html
-    assert "run-shell working directory, tmux 3.3a: Warns and falls back" in html
+    assert "Copy-mode search delimiter, tmux 3.5: Uses older syntax" in html
+    assert "Copy-mode search delimiter, tmux 3.6: Works" in html
+    assert "run-shell working directory, tmux 3.3a: Uses older syntax" in html
     assert "run-shell working directory, tmux 3.4: Works" in html
     assert (
         "Floating panes, tmux 3.6: Refused with an error (exc.LibTmuxException)" in html

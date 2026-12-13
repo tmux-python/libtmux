@@ -588,6 +588,60 @@ def test_send_keys_checked_arguments(session: Session, tmp_path: pathlib.Path) -
     assert received.read_bytes() == "".join(keys).encode() * 2 + b"\r"
 
 
+def test_send_keys_copy_mode_search(session: Session, tmp_path: pathlib.Path) -> None:
+    """Check the stored term because tmux can silently ignore a search."""
+    pane = raw_pane(session, tmp_path / "received")
+    pane.copy_mode()
+    pane.send_keys(copy_mode_cmd="start-of-line")
+    pane.send_keys(
+        copy_mode_cmd="search-forward",
+        copy_mode_args=["#{copy_cursor_word}"],
+        expand_formats=True,
+    )
+    assert pane.display_message("#{pane_search_string}", get_text=True) == ["ready"]
+
+    for command, term in (
+        ("search-forward", "-two words;"),
+        ("search-backward", "-other;"),
+    ):
+        pane.send_keys(copy_mode_cmd=command, copy_mode_args=(term,))
+        assert pane.display_message("#{pane_search_string}", get_text=True) == [term]
+
+
+def test_send_keys_copy_mode_operands(session: Session, tmp_path: pathlib.Path) -> None:
+    """Preserve a real option and an empty argument before a buffer name."""
+    pane = raw_pane(session, tmp_path / "received")
+    pane.copy_mode()
+
+    def buffers() -> list[str]:
+        return session.server.cmd("list-buffers", "-F", "#{buffer_name}").stdout
+
+    if has_gte_version("3.6"):
+        pane.send_keys(copy_mode_cmd="select-line")
+        pane.send_keys(copy_mode_cmd="copy-selection", copy_mode_args=["-P"])
+        assert not buffers()
+
+    pane.send_keys(copy_mode_cmd="select-line")
+    pane.send_keys(copy_mode_cmd="copy-pipe", copy_mode_args=("", "my buffer;"))
+    assert buffers() == ["my buffer;0"]
+
+
+def test_send_keys_copy_mode_cancel(session: Session, tmp_path: pathlib.Path) -> None:
+    """An empty cmd is a legacy placeholder. An operand would defeat cancel."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    pane.copy_mode()
+    with pytest.raises(ValueError, match="cancel"):
+        pane.send_keys(copy_mode_cmd="cancel", copy_mode_args=[""])
+    assert pane.display_message("#{pane_in_mode}", get_text=True) == ["1"]
+
+    pane.send_keys("", copy_mode_cmd="cancel", enter=True)
+    assert pane.display_message("#{pane_in_mode}", get_text=True) == ["0"]
+    pane.send_keys("x", enter=False)
+    retry_until(lambda: received.read_bytes().endswith(b"x"))
+    assert received.read_bytes() == b"x"
+
+
 def test_send_keys_rejects_conflicting_inputs(session: Session) -> None:
     """Catch ambiguous calls before starting a tmux command."""
     pane = session.active_pane
@@ -598,6 +652,8 @@ def test_send_keys_rejects_conflicting_inputs(session: Session) -> None:
         pane.send_keys(copy_mode_cmd="cancel", keys=["C-b"])
     with pytest.raises(ValueError, match="keys"):
         pane.send_keys(keys=[])
+    with pytest.raises(ValueError, match="copy_mode_cmd"):
+        pane.send_keys("cmd", copy_mode_args=["term"])
 
 
 def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> None:

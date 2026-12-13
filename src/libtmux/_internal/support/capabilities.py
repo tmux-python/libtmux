@@ -51,8 +51,9 @@ class Capability:
     since : str
         First tmux release at which it works, spelled as tmux prints it.
     handling : str
-        What libtmux does on an older tmux. ``"fallback"`` warns and sends
-        the command without the flag; ``"refuse"`` raises before tmux runs.
+        What libtmux does on an older tmux. ``"fallback"`` uses the older
+        syntax. Dropping an optional flag emits a warning. ``"refuse"``
+        raises before sending the command.
     apis : tuple[str, ...]
         Public names that need the capability.
     commands : tuple[Command, ...]
@@ -144,6 +145,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         apis=("libtmux.Pane.send_keys",),
         commands=(Command("send-keys", ("-N",)),),
         error="libtmux.exc.VersionTooLow",
+    ),
+    Capability(
+        id="send-keys-copy-mode-options",
+        name="Copy-mode search delimiter",
+        summary="Use -- before a search term that starts with a dash.",
+        since="3.6",
+        handling="fallback",
+        apis=("libtmux.Pane.send_keys",),
+        commands=(Command("send-keys", ("-X",)),),
     ),
     Capability(
         id="run-shell-start-directory",

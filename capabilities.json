@@ -45,6 +45,24 @@
       ]
     },
     {
+      "id": "send-keys-copy-mode-options",
+      "name": "Copy-mode search delimiter",
+      "summary": "Use -- before a search term that starts with a dash.",
+      "since": "3.6",
+      "handling": "fallback",
+      "apis": [
+        "libtmux.Pane.send_keys"
+      ],
+      "commands": [
+        {
+          "command": "send-keys",
+          "flags": [
+            "-X"
+          ]
+        }
+      ]
+    },
+    {
       "id": "run-shell-start-directory",
       "name": "run-shell working directory",
       "summary": "Start a run-shell job in a chosen directory.",

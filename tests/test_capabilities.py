@@ -13,6 +13,7 @@ import pytest
 
 from libtmux import Format, exc
 from libtmux._internal.support import capabilities
+from libtmux.common import has_gte_version
 
 if t.TYPE_CHECKING:
     from libtmux.pane import Pane
@@ -98,6 +99,22 @@ def _pane(session: Session) -> Pane:
     pane = session.active_pane
     assert pane is not None
     return pane
+
+
+def test_copy_mode_search_uses_capability(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reversing the parser rule leaves the old search in place on both sides."""
+    entry = capabilities.get("send-keys-copy-mode-options")
+    wrong_floor = "99.0" if has_gte_version("3.6") else "3.3a"
+    monkeypatch.setitem(
+        capabilities._BY_ID, entry.id, dataclasses.replace(entry, since=wrong_floor)
+    )
+    pane = _pane(session)
+    pane.copy_mode()
+    pane.send_keys(copy_mode_cmd="search-forward", copy_mode_args=["initial"])
+    pane.send_keys(copy_mode_cmd="search-forward", copy_mode_args=["-ignored"])
+    assert pane.display_message("#{pane_search_string}", get_text=True) == ["initial"]
 
 
 def _paste_without_vis(session: Session) -> None:

@@ -193,14 +193,21 @@ To find the next occurrence of the word under the cursor, enter
 The `-X` flag sends a copy-mode command. The `-F` flag expands the search
 term using the copy-mode cursor position.
 
-Use {meth}`~libtmux.Pane.cmd` to pass the command and search term separately.
-`send_keys(copy_mode_cmd=...)` takes only the command name and ignores `cmd`.
+Pass the expression as a single copy-mode argument. A positional `cmd`
+is ignored when you supply `copy_mode_cmd`.
 
 ```python
 >>> pane.copy_mode()
->>> _ = pane.cmd("send-keys", "-FX", "search-forward", "#{copy_cursor_word}")
+>>> pane.send_keys(
+...     copy_mode_cmd="search-forward",
+...     copy_mode_args=["#{copy_cursor_word}"],
+...     expand_formats=True,
+... )
 >>> pane.send_keys(copy_mode_cmd="cancel")
 ```
+
+For a plain search term leave `expand_formats` off. See
+{ref}`copy-mode-arguments` for terms that start with a dash.
 
 ## What literal means for titles
 

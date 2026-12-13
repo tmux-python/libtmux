@@ -31,6 +31,11 @@ the client list when routing input. The daemon checks the client's name
 and process ID at dispatch, including before a separate Enter. Direct
 input with an integer count needs neither check. See {ref}`migrate-send-keys`.
 
+A {ref}`copy-mode search <copy-mode-arguments>` beginning with a dash also
+checks the daemon. Through 3.5a, tmux expects the term directly. From 3.6
+it needs `--` before that term. Both forms preserve the search, so choosing
+the older syntax needs no warning.
+
 These checks use the portable tmux release in `#{version}`. If a daemon
 reports an operating system version such as `openbsd-8.0` instead, the
 checked calls raise {exc}`~libtmux.exc.VersionTooLow`. Use a portable

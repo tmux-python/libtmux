@@ -65,7 +65,7 @@ CELL_LABEL: dict[CellState, str] = {
     "supported": "Works",
     "workaround": "Works with a workaround",
     "repaired": "Repaired after the command",
-    "fallback": "Warns and falls back",
+    "fallback": "Uses older syntax",
     "refused": "Refused with an error",
 }
 

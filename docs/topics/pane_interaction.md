@@ -234,6 +234,29 @@ moves two columns to the right.
 Use `pane.send_keys(reset=True)` to reset the terminal without typing.
 Calling `pane.send_keys()` with no input or operation raises `ValueError`.
 
+(copy-mode-arguments)=
+
+### Pass arguments to a copy-mode command
+
+Give the command name and its arguments separately. This example searches
+for one term with a leading dash, a space and a final semicolon.
+
+```python
+>>> pane.copy_mode()
+>>> pane.send_keys(copy_mode_cmd="search-forward", copy_mode_args=["-two words;"])
+>>> pane.display_message("#{pane_search_string}", get_text=True)
+['-two words;']
+>>> pane.send_keys(copy_mode_cmd="cancel")
+```
+
+Pass the term as written. Through tmux 3.5a, `search-forward` takes it
+directly. From 3.6, libtmux places `--` between the command and a term
+beginning with `-`. The same rule applies to backward searches. Options
+on other commands, such as `copy-selection -P`, keep their meaning.
+
+An empty string in `copy_mode_args` counts as an argument. `cancel` takes
+none. Leave `copy_mode_args` out to exit copy mode.
+
 ## Capturing output
 
 {meth}`~libtmux.Pane.capture_pane` reads the pane's screen back to you as a list

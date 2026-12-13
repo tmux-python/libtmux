@@ -874,6 +874,7 @@ class Pane(
         key_name: bool | None = None,
         *,
         keys: list[str] | tuple[str, ...] | None = None,
+        copy_mode_args: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         r"""Send text or a named key with ``tmux send-keys``.
 
@@ -910,9 +911,9 @@ class Pane(
 
             .. versionadded:: 0.56
         copy_mode_cmd : str, optional
-            Send a single copy-mode command name (``-X`` flag). This ignores
-            *cmd*. For commands with arguments, such as ``search-forward``,
-            use :meth:`cmd`. See :ref:`sending-format-values`.
+            Run a copy-mode command (``-X``) with *copy_mode_args*. This
+            ignores *cmd*, including the old empty placeholder for
+            ``cancel``. See :ref:`sending-format-values`.
 
             .. versionadded:: 0.56
         repeat : int or Format, optional
@@ -951,6 +952,10 @@ class Pane(
             Send separate keys in one command. For example, ``("C-a", "C-b")``
             sends two control keys. Use *keys* without *cmd* or *copy_mode_cmd*.
             With *hex_keys*, supply one hex byte per element.
+        copy_mode_args : list or tuple of str, optional
+            Arguments following *copy_mode_cmd*. Pass a search term as a
+            single element, even if it contains spaces or starts with a
+            dash. libtmux adds the search delimiter where tmux needs it.
 
         Raises
         ------
@@ -968,6 +973,8 @@ class Pane(
             key dispatch for a copy-mode command or disables dispatch
             while targeting a client for ordinary input. An empty *keys*
             sequence or combining it with another input also raises.
+            *copy_mode_args* requires *copy_mode_cmd*. ``cancel`` takes
+            no arguments.
 
         Examples
         --------
@@ -995,6 +1002,16 @@ class Pane(
         ):
             msg = "keys must be nonempty and used without cmd or copy_mode_cmd"
             raise ValueError(msg)
+        operands: tuple[str, ...] = ()
+        if copy_mode_args is not None:
+            if copy_mode_cmd is None:
+                msg = "copy_mode_args requires copy_mode_cmd"
+                raise ValueError(msg)
+            operands = _key_arguments("copy_mode_args", copy_mode_args)
+            if copy_mode_cmd == "cancel" and operands:
+                msg = "cancel takes no arguments"
+                raise ValueError(msg)
+
         has_keys = cmd is not None or keys is not None
         if not has_keys and copy_mode_cmd is None and not reset and repeat is None:
             msg = (
@@ -1047,7 +1064,16 @@ class Pane(
             tmux_args += ("-N", str(repeat))
 
         if copy_mode_cmd is not None:
-            tmux_args += ("-X", copy_mode_cmd)
+            if (
+                copy_mode_cmd.startswith(("search-forward", "search-backward"))
+                and len(operands) == 1
+                and operands[0].startswith("-")
+            ):
+                # Older tmux silently ignores a search with the extra delimiter.
+                daemon = daemon or self.server._get_daemon()
+                if daemon.supports("send-keys-copy-mode-options"):
+                    operands = ("--", *operands)
+            tmux_args += ("-X", copy_mode_cmd, *operands)
         elif keys is not None:
             prefix = (" ",) if suppress_history and not hex_keys else ()
             tmux_args += ("--", *prefix, *_key_arguments("keys", keys))

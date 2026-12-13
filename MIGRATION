@@ -178,6 +178,25 @@ A client that exits unsuccessfully with empty stderr now raises
 {exc}`~libtmux.exc.LibTmuxException`. A failed send skips Enter.
 Inspect the pane before retrying because it may have received some input.
 
+### Pass separate keys and copy-mode arguments (#998)
+
+A single string such as `"C-a C-b"` still types the spaces and letters.
+Use `keys` to replace `pane.cmd("send-keys", "--", "C-a", "C-b")`.
+A sequence omits Enter unless you set `enter=True`.
+
+```python
+>>> pane.send_keys(keys=("C-a", "C-b"))
+>>> pane.copy_mode()
+>>> pane.send_keys(copy_mode_cmd="search-forward", copy_mode_args=["-two words;"])
+>>> pane.send_keys(copy_mode_cmd="cancel")
+```
+
+Remove the manual `--` from a dash-prefixed search. libtmux supplies
+it on tmux 3.6 and later. The old `pane.send_keys("", copy_mode_cmd="cancel")`
+still works because copy-mode commands ignore the positional string.
+Do not move the empty string into `copy_mode_args`. That would give
+`cancel` an extra argument, so libtmux raises `ValueError`.
+
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
 ### An unusable tmux binary raises `TmuxCommandNotFound`
