@@ -83,14 +83,28 @@ Pane(%... Window(@... ..., Session($... ...)))
 True
 ```
 
-### Literal mode for special characters
+(literal-mode-for-special-characters)=
 
-Both tmux and your shell interpret certain characters. Pass `literal=True` to
-send them through untouched, so a tab or escape arrives as the literal byte
-rather than a key tmux acts on.
+### Type text or press a key
 
-Literal mode bypasses tmux's key-name parsing; the shell still interprets
-the resulting text.
+By default, tmux treats a key name such as `Enter` as a keypress. To type
+the five letters and leave the cursor after them, set both `literal=True`
+and `enter=False`.
+
+```python
+>>> pane.send_keys("Enter", literal=True, enter=False)
+```
+
+| Argument | Effect |
+| --- | --- |
+| `literal=True` | Skip tmux key-name lookup and type the text. |
+| `enter=False` | Omit the Enter keypress that follows the input. |
+| `expand_formats=True` | Pass `-F` to tmux. Ordinary input such as `#{pane_id}` stays unchanged with either value of `literal`. |
+
+See {ref}`sending-format-values` to type a value from tmux or use a format
+in a copy-mode search.
+
+The shell still interprets the text it receives when you press Enter.
 
 ```python
 >>> import time

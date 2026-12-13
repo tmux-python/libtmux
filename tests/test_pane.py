@@ -58,6 +58,38 @@ def test_send_keys_text_starting_with_a_dash(
     retry_until(lambda: text in "\n".join(pane.capture_pane()), 2, raises=True)
 
 
+@pytest.mark.parametrize("literal", [False, True], ids=["key_lookup", "literal"])
+def test_send_keys_forwards_format_flag_and_delivers_literal_input(
+    session: Session,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    literal: bool,
+) -> None:
+    """Check the flag on the client and the text received by the pane program."""
+    window = session.new_window(
+        start_directory=tmp_path,
+        window_shell='IFS= read -r line && printf "%s" "$line" > received',
+    )
+    pane = window.active_pane
+    assert pane is not None
+    text = "id=#{pane_id}"
+    assert pane.display_message(text, get_text=True) == [f"id={pane.pane_id}"]
+
+    with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+        pane.send_keys(text, literal=literal, expand_formats=True, enter=False)
+    pane.enter()
+
+    assert any(
+        "-F" in getattr(record, "tmux_cmd", "").split()
+        for record in caplog.records
+        if getattr(record, "tmux_subcommand", None) == "send-keys"
+    )
+    received = tmp_path / "received"
+    assert retry_until(
+        lambda: received.exists() and received.read_bytes() == text.encode()
+    )
+
+
 def test_send_keys_hex_keys_sends_each_byte(session: Session) -> None:
     """Space-separated hex bytes all reach the pane.
 
