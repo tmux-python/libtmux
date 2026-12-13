@@ -106,19 +106,54 @@ The shell still interprets the text it receives when you press Enter.
 
 ### Send a key through a client
 
-On tmux 3.4 and later, `key_name=True` passes `-K`. The attached client's
-key table gets the key first. If `F12` has a binding there, tmux runs it.
-Pass `target_client` to select that client and `enter=False` to avoid a
-separate Enter in the pane.
+On tmux 3.4 and later, `key_name=True` routes input through a client's
+key table (`-K`). If `F12` has a binding there, tmux runs it. Use the
+`client_name` of an {ref}`attached client <clients>` to choose one when
+several are connected.
 
 ```python
 >>> def press_f12(pane, client_name):
 ...     pane.send_keys("F12", key_name=True, target_client=client_name, enter=False)
 ```
 
-On tmux 3.3a, libtmux warns and drops both client flags. The pane gets
-the key directly. Ordinary key names such as `C-a` work on 3.3a without
-either flag.
+For ordinary input, `target_client` selects client dispatch on its own.
+Client dispatch omits Enter by default. Pass `enter=True` to send Enter
+through the same client. If no attached client matches, libtmux raises
+{exc}`~libtmux.exc.LibTmuxException`. A client can disconnect after the
+check. A successful send does not confirm that a binding finished.
+
+On tmux 3.3a, older versions of libtmux warned and sent the key directly
+to the pane. Now {exc}`~libtmux.exc.VersionTooLow` stops the call before
+any input. Ordinary key names such as `C-a` still work without client
+dispatch.
+
+Use `pane.send_keys("a", enter=False)` when the application needs the
+character. On tmux 3.4 an unbound `a` sent through `-K` can disappear even
+when the command succeeds.
+
+(forward-binding-events)=
+
+### Forward the event that triggered a binding
+
+Use {class}`~libtmux.constants.Forward` with {meth}`~libtmux.Server.bind_key`
+to let the application receive the original event. These examples replace
+two root-table bindings on the server. Try them on a private server.
+
+```python
+>>> from libtmux.constants import Forward
+>>> server.bind_key("g", Forward.Key, key_table="root")
+>>> server.bind_key("MouseDown1Pane", Forward.Mouse, key_table="root")
+```
+
+`Forward.Key` runs `send-keys` without arguments. Pressing `g` sends one
+`g` to the application. `Forward.Mouse` runs `send-keys -M`. With tmux's
+`mouse` option on and an application listening for mouse input, the pane
+under the pointer receives the click. Keyboard focus can stay in another
+pane. Binding the click leaves the `mouse` option unchanged.
+
+The event belongs to the binding. A standalone `send-keys -M` has no
+mouse target, even when a client is attached. Forwarding a click requires
+a real event. It does not generate mouse bytes for a chosen pane.
 
 ### Suppress shell history
 
@@ -144,6 +179,19 @@ It sends `ww`. A repeat count alone sends no key and no Enter.
 ```python
 >>> pane.send_keys("w", repeat=2, enter=False)
 >>> pane.send_keys(repeat=2)
+```
+
+From tmux 3.4, wrap a repeat expression in {class}`~libtmux.Format`.
+The daemon evaluates it when it processes the command. An integer works on
+every supported version.
+
+```python
+>>> from libtmux import Format, exc
+>>> _ = session.set_option("@reps", "3")
+>>> try:
+...     pane.send_keys("w", repeat=Format("#{@reps}"), enter=False)
+... except exc.VersionTooLow:
+...     pane.send_keys("w", repeat=3, enter=False)
 ```
 
 In copy mode a count alone applies to the next motion. Here the cursor

@@ -107,6 +107,18 @@ def _paste_without_vis(session: Session) -> None:
 
 GATE_CASES: list[GateCase] = [
     GateCase(
+        "send_keys_client",
+        "send-keys-client",
+        lambda session: _pane(session).send_keys("F12", key_name=True),
+        None,
+    ),
+    GateCase(
+        "send_keys_repeat_format",
+        "send-keys-repeat-format",
+        lambda session: _pane(session).send_keys("q", repeat=Format("2")),
+        None,
+    ),
+    GateCase(
         "run_shell_cwd",
         "run-shell-start-directory",
         lambda session: session.server.run_shell("true", cwd="/", background=True),

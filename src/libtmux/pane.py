@@ -36,7 +36,7 @@ from libtmux.constants import (
     PaneDirection,
     ResizeAdjustmentDirection,
 )
-from libtmux.formats import FORMAT_SEPARATOR
+from libtmux.formats import FORMAT_SEPARATOR, Format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
@@ -45,7 +45,7 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
-    from libtmux.formats import Format
+    from libtmux._internal.support.capabilities import Daemon
 
     from .server import Server
     from .session import Session
@@ -53,7 +53,7 @@ if t.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Default for ``send_keys(enter=...)``: Enter unless ``hex_keys`` is set.
+#: Omission lets the input type determine whether to press Enter.
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
 
 
@@ -857,7 +857,7 @@ class Pane(
         literal: bool | None = False,
         reset: bool | None = None,
         copy_mode_cmd: str | None = None,
-        repeat: int | None = None,
+        repeat: int | Format | None = None,
         expand_formats: bool | None = None,
         hex_keys: bool | None = None,
         target_client: str | None = None,
@@ -880,7 +880,8 @@ class Pane(
                Now optional. ``None`` triggers tmux's flag-only path.
         enter : bool, optional
             Press Enter after a successful send. Defaults to true for
-            ordinary strings and false for hex bytes. A flag-only call
+            ordinary strings and false for hex bytes and client dispatch.
+            A requested Enter follows the same route. A flag-only call
             or copy-mode command never adds Enter.
         suppress_history : bool, optional
             Prepend a space to command to suppress shell history, default False.
@@ -901,10 +902,11 @@ class Pane(
             use :meth:`cmd`. See :ref:`sending-format-values`.
 
             .. versionadded:: 0.56
-        repeat : int, optional
-            Repeat the supplied input (``-N``). Without a key, this sends
-            no ordinary input. In copy mode it sets the count for the
-            next command.
+        repeat : int or Format, optional
+            Repeat the input (``-N``). An integer works on tmux 3.3a. From
+            tmux 3.4, pass a :class:`~libtmux.Format` to have the daemon
+            compute the count. Without a key, this sends no ordinary
+            input and can set the next copy-mode command's count.
 
             .. versionadded:: 0.56
         expand_formats : bool, optional
@@ -920,24 +922,34 @@ class Pane(
 
             .. versionadded:: 0.56
         target_client : str, optional
-            Specify a target client (``-c`` flag). Requires tmux 3.4+.
+            Select an attached client by name or tty (``-c``). For ordinary
+            keys this also selects client key dispatch (``-K``). For a
+            copy-mode command it supplies the client context.
 
             .. versionadded:: 0.56
         key_name : bool, optional
-            Route keys through a client's key table (``-K``). Use
-            ``enter=False`` to avoid a separate Enter in the pane.
-            On tmux 3.3a, libtmux warns and drops ``-K`` and ``-c``,
-            so the key goes to the pane.
+            Route keys through the current client's key table (``-K``).
+            Choose a specific client with *target_client*. Ordinary key
+            names work without this flag. Earlier versions of libtmux
+            warned and sent the key to the pane on tmux 3.3a.
 
             .. versionadded:: 0.56
 
         Raises
         ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            If the connected daemon predates tmux 3.4 and the call needs
+            client dispatch, a target client or a formatted repeat count.
+        :exc:`~libtmux.exc.TmuxTransportError`
+            If the checked daemon or client changes, or tmux cannot
+            confirm dispatch. Check the destination before retrying.
         :exc:`~libtmux.exc.LibTmuxException`
-            If the tmux client fails. A failed text send skips Enter.
+            If no attached client matches a client request or a tmux
+            command fails. A failed send skips Enter.
         ValueError
-            If ``cmd`` is ``None`` and no flag-only path is selected
-            (``reset``, ``repeat``, or ``copy_mode_cmd``).
+            If the call supplies no input or operation, requests client
+            key dispatch for a copy-mode command or disables dispatch
+            while targeting a client for ordinary input.
 
         Examples
         --------
@@ -960,74 +972,75 @@ class Pane(
         >>> pane.send_keys("w", repeat=2, enter=False)
         >>> pane.send_keys(reset=True)
         """
-        if enter is _ENTER_DEFAULT:
-            enter = not hex_keys
+        if cmd is None and copy_mode_cmd is None and not reset and repeat is None:
+            msg = (
+                "send_keys(cmd=None) requires at least one of: "
+                "reset=True, repeat=N, copy_mode_cmd=..."
+            )
+            raise ValueError(msg)
+        if repeat is not None and (
+            isinstance(repeat, bool) or not isinstance(repeat, (int, Format))
+        ):
+            msg = "repeat must be an integer or Format"
+            raise TypeError(msg)
 
-        prefix = " " if suppress_history else ""
+        use_client = bool(key_name) or target_client is not None
+        route_keys = use_client and copy_mode_cmd is None
+        if key_name and copy_mode_cmd is not None:
+            msg = "key_name cannot route a copy-mode command"
+            raise ValueError(msg)
+        if route_keys and key_name is False:
+            msg = "target_client requires client key dispatch"
+            raise ValueError(msg)
 
-        tmux_args: tuple[str, ...] = ()
+        daemon = None
+        client_args: tuple[str, ...] = ()
+        if use_client or isinstance(repeat, Format):
+            daemon = self.server._get_daemon()
+            if isinstance(repeat, Format):
+                daemon.require("send-keys-repeat-format")
+            if use_client:
+                daemon.require("send-keys-client")
+                self.server._require_client(target_client)
+                if route_keys:
+                    client_args += ("-K",)
+                if target_client is not None:
+                    client_args += ("-c", target_client)
 
+        tmux_args = client_args
         if reset:
             tmux_args += ("-R",)
-
         if expand_formats:
             tmux_args += ("-F",)
-
         if hex_keys:
             tmux_args += ("-H",)
-
-        if key_name:
-            if has_gte_version("3.4", tmux_bin=self.server.tmux_bin):
-                tmux_args += ("-K",)
-            else:
-                warnings.warn(
-                    "key_name requires tmux 3.4+, ignoring",
-                    stacklevel=2,
-                )
-
         if literal:
             tmux_args += ("-l",)
-
         if repeat is not None:
             tmux_args += ("-N", str(repeat))
 
-        if target_client is not None:
-            if has_gte_version("3.4", tmux_bin=self.server.tmux_bin):
-                tmux_args += ("-c", target_client)
-            else:
-                warnings.warn(
-                    "target_client requires tmux 3.4+, ignoring",
-                    stacklevel=2,
-                )
-
         if copy_mode_cmd is not None:
-            tmux_args += ("-X",)
-            proc = self.cmd("send-keys", *tmux_args, copy_mode_cmd)
-        elif cmd is None:
-            # Flag-only path — tmux's cmd-send-keys.c:223-225 explicitly
-            # supports count == 0 when -R or -N is set, returning
-            # CMD_RETURN_NORMAL without sending keys.
-            if not reset and repeat is None:
-                msg = (
-                    "send_keys(cmd=None) requires at least one of: "
-                    "reset=True, repeat=N, copy_mode_cmd=..."
-                )
-                raise ValueError(msg)
-            _raise_if_command_failed(self.cmd("send-keys", *tmux_args), "send-keys")
-            return
-        else:
+            tmux_args += ("-X", copy_mode_cmd)
+        elif cmd is not None:
+            prefix = " " if suppress_history else ""
             # tmux reads one byte per argument under -H.
-            keys = (
-                (prefix + cmd).split()
-                if hex_keys
-                else [escape_trailing_separator(prefix + cmd)]
-            )
-            proc = self.cmd("send-keys", *tmux_args, "--", *keys)
+            keys = cmd.split() if hex_keys else [prefix + cmd]
+            tmux_args += ("--", *keys)
 
+        self._send_keys(*tmux_args, daemon=daemon)
+        if enter is _ENTER_DEFAULT:
+            enter = not hex_keys and not route_keys
+        if enter and copy_mode_cmd is None and cmd is not None:
+            self._send_keys(*client_args, "Enter", daemon=daemon)
+
+    def _send_keys(self, *args: str, daemon: Daemon | None = None) -> None:
+        """Keep a checked send and any following Enter on the same server."""
+        if daemon is not None:
+            target = ("-t", self.pane_id) if self.pane_id is not None else ()
+            self.server._cmd_on_daemon(daemon, "send-keys", *target, *args)
+            return
+        proc = self.cmd("send-keys", *(escape_trailing_separator(arg) for arg in args))
         _raise_if_command_failed(proc, "send-keys")
-
-        if enter and copy_mode_cmd is None:
-            self.enter()
 
     @t.overload
     def display_message(
@@ -1852,7 +1865,7 @@ class Pane(
 
         ``$ tmux send-keys`` send Enter to the pane.
         """
-        _raise_if_command_failed(self.cmd("send-keys", "Enter"), "send-keys")
+        self._send_keys("Enter")
         return self
 
     def display_popup(

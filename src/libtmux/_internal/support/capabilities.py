@@ -125,6 +125,26 @@ class Daemon(t.NamedTuple):
 
 CAPABILITIES: tuple[Capability, ...] = (
     Capability(
+        id="send-keys-client",
+        name="Client key dispatch",
+        summary="Send input through an attached client's key table.",
+        since="3.4",
+        handling="refuse",
+        apis=("libtmux.Pane.send_keys",),
+        commands=(Command("send-keys", ("-K", "-c")),),
+        error="libtmux.exc.VersionTooLow",
+    ),
+    Capability(
+        id="send-keys-repeat-format",
+        name="Formatted repeat count",
+        summary="Expand a tmux format for the number of repeats.",
+        since="3.4",
+        handling="refuse",
+        apis=("libtmux.Pane.send_keys",),
+        commands=(Command("send-keys", ("-N",)),),
+        error="libtmux.exc.VersionTooLow",
+    ),
+    Capability(
         id="run-shell-start-directory",
         name="run-shell working directory",
         summary="Start a run-shell job in a chosen directory.",
@@ -278,8 +298,9 @@ def manifest() -> dict[str, t.Any]:
     >>> doc = manifest()
     >>> doc["schema"], doc["port"]
     ('libtmux-capabilities/1', 'py')
-    >>> [entry["id"] for entry in doc["capabilities"]][:2]
-    ['run-shell-start-directory', 'run-shell-start-directory-format']
+    >>> by_id = {entry["id"]: entry for entry in doc["capabilities"]}
+    >>> by_id["send-keys-client"]["since"]
+    '3.4'
     """
     return {
         "schema": SCHEMA,

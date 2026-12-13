@@ -19,10 +19,16 @@
 
 Core {class}`~libtmux.Server`, {class}`~libtmux.Session`,
 {class}`~libtmux.Window`, and {class}`~libtmux.Pane` calls work from tmux 3.3a
-up. Flags and commands added in newer tmux releases check the running tmux
-version first: optional flags warn and send the command without the flag, while
-features that have no fallback raise {exc}`~libtmux.exc.LibTmuxException` before
-tmux runs.
+up. When libtmux drops an optional flag on an older release it warns.
+Features that require a newer release raise {exc}`~libtmux.exc.LibTmuxException`
+before sending the requested command.
+
+{meth}`~libtmux.Pane.send_keys` checks the **connected daemon** for client
+dispatch and formatted repeat counts. Both need tmux 3.4. A newer client
+binary alone cannot enable them. A client request also checks for an
+attached client. These checks add a round trip for the daemon and one for
+the client list when routing input. Direct input with an integer count
+needs neither check. See {ref}`migrate-send-keys`.
 
 The matrix below is generated from the same capability table that drives those
 runtime gates and `capabilities.json`.

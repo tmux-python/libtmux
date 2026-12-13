@@ -1835,6 +1835,24 @@ class Server(
             return proc.stdout
         return None
 
+    def _require_client(self, target: str | None) -> None:
+        """Check the same names as tmux's cmd_find_client before using -K."""
+        clients = self.cmd("list-clients", "-F", "#{client_name}\t#{client_tty}")
+        _raise_if_command_failed(clients, "list-clients")
+        wanted = target.removesuffix(":") if target is not None else None
+        for row in clients.stdout:
+            name, _, tty = row.partition("\t")
+            if wanted is None or (
+                wanted and wanted in (name, tty, tty.removeprefix("/dev/"))
+            ):
+                return
+        msg = (
+            "no attached tmux client"
+            if target is None
+            else f"no attached tmux client {target!r}"
+        )
+        raise exc.LibTmuxException(msg, subcommand="send-keys")
+
     def refresh_client(
         self,
         *,

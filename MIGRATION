@@ -118,6 +118,57 @@ sections below for detailed migration examples and code samples.
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+(migrate-send-keys)=
+
+### Choose where keys and Enter go (#997, #1000)
+
+Earlier versions of {meth}`~libtmux.Pane.send_keys` warned and dropped
+`key_name=True` and `target_client` on tmux 3.3a. A shortcut could reach a
+program as input. On newer tmux, a separate Enter could reach the pane
+even when a client binding handled the shortcut.
+
+Client dispatch now requires a running tmux 3.4 or later and an attached
+client. On 3.3a, {exc}`~libtmux.exc.VersionTooLow` stops the call before
+any input. If the requested client is missing, libtmux raises
+{exc}`~libtmux.exc.LibTmuxException`. Choose the destination explicitly.
+
+| Intended result | Call |
+| --- | --- |
+| Send a named key directly to the pane on any supported tmux | `pane.send_keys("F12", enter=False)` |
+| Use the current client's key table | `pane.send_keys("F12", key_name=True)` |
+| Use a particular client's key table | `pane.send_keys("F12", target_client=name)` |
+| Dispatch both the key and Enter through that client | `pane.send_keys("F12", target_client=name, enter=True)` |
+
+For ordinary keys, `target_client` now implies `-K`. Remove
+`target_client` if you relied on direct pane input. Combining it with
+`key_name=False` for ordinary input raises `ValueError`. For a copy-mode
+command, `target_client` selects the client context and `key_name=True`
+raises `ValueError`.
+
+To send Enter to the pane after a client shortcut, call `pane.enter()`
+explicitly. Check what the binding did first. A successful dispatch does
+not guarantee that the binding finished.
+
+### Repeat counts and failed sends (#997, #948)
+
+Use an integer for a fixed count. If you passed a string such as `"3"`,
+pass `3` instead. For a count computed by tmux, use
+{class}`~libtmux.Format` on tmux 3.4 or later. Here the application
+chooses a fixed count on 3.3a.
+
+```python
+>>> from libtmux import Format, exc
+>>> _ = session.set_option("@reps", "3")
+>>> try:
+...     pane.send_keys("w", repeat=Format("#{@reps}"), enter=False)
+... except exc.VersionTooLow:
+...     pane.send_keys("w", repeat=3, enter=False)
+```
+
+A client that exits unsuccessfully with empty stderr now raises
+{exc}`~libtmux.exc.LibTmuxException`. A failed send skips Enter.
+Inspect the pane before retrying because it may have received some input.
+
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
 ### An unusable tmux binary raises `TmuxCommandNotFound`

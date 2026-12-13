@@ -6,6 +6,45 @@
   },
   "capabilities": [
     {
+      "id": "send-keys-client",
+      "name": "Client key dispatch",
+      "summary": "Send input through an attached client's key table.",
+      "since": "3.4",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.Pane.send_keys"
+      ],
+      "commands": [
+        {
+          "command": "send-keys",
+          "flags": [
+            "-K",
+            "-c"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "send-keys-repeat-format",
+      "name": "Formatted repeat count",
+      "summary": "Expand a tmux format for the number of repeats.",
+      "since": "3.4",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.Pane.send_keys"
+      ],
+      "commands": [
+        {
+          "command": "send-keys",
+          "flags": [
+            "-N"
+          ]
+        }
+      ]
+    },
+    {
       "id": "run-shell-start-directory",
       "name": "run-shell working directory",
       "summary": "Start a run-shell job in a chosen directory.",

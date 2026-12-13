@@ -10,7 +10,7 @@ import typing as t
 
 import pytest
 
-from libtmux import exc
+from libtmux import Format, exc
 from libtmux.common import has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
 from libtmux.test.retry import retry_until
@@ -560,6 +560,100 @@ def test_split_start_directory_pathlib(
     assert actual_path == expected_path
 
 
+def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> None:
+    """An unsupported or failed format must send neither input nor Enter."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    session.server.cmd("set-option", "-g", "@reps", "3")
+    count = Format("#{@reps}")
+
+    with pytest.raises(TypeError, match="integer or Format"):
+        pane.send_keys("q", repeat=True)
+
+    if has_gte_version("3.4"):
+        pane.send_keys("q", repeat=count)
+        with pytest.raises(exc.LibTmuxException, match="repeat count"):
+            pane.send_keys("x", repeat=Format("#{@unset}"))
+        expected = b"qqq\r"
+    else:
+        with pytest.raises(exc.VersionTooLow, match=r"3\.4"):
+            pane.send_keys("q", repeat=count)
+        expected = b""
+
+    pane.send_keys("w", repeat=2, enter=False)
+    retry_until(lambda: received.read_bytes().endswith(b"ww"))
+    assert received.read_bytes() == expected + b"ww"
+
+
+def test_send_keys_client_destination(
+    server: Server, session: Session, tmp_path: pathlib.Path
+) -> None:
+    """The selected client handles the key and any requested Enter."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    server.bind_key("F12", 'set-option -gF @routed "#{client_name}"', key_table="root")
+    server.bind_key("Enter", "set-option -g @entered yes", key_table="root")
+
+    def option(name: str) -> list[str]:
+        return server.cmd("show-options", "-gqv", name).stdout
+
+    with (
+        attached_terminal(server, session, drain_output=True) as (first, _),
+        attached_terminal(server, session, drain_output=True) as (second, _),
+    ):
+        if has_gte_version("3.4"):
+            pane.send_keys("F12", key_name=True, target_client=first)
+            retry_until(lambda: option("@routed") == [first])
+            assert not option("@entered")
+            pane.send_keys(
+                "F12", target_client=second.removeprefix("/dev/"), enter=True
+            )
+            retry_until(lambda: option("@entered") == ["yes"])
+            assert option("@routed") == [second]
+
+            pane.copy_mode()
+            pane.send_keys(copy_mode_cmd="cancel", target_client=first)
+            assert pane.display_message("#{pane_in_mode}", get_text=True) == ["0"]
+        else:
+            with pytest.raises(exc.VersionTooLow, match=r"3\.4"):
+                pane.send_keys("F12", key_name=True, target_client=first, enter=True)
+            assert not option("@routed")
+            assert not option("@entered")
+
+    pane.send_keys("x", enter=False)
+    retry_until(lambda: received.read_bytes().endswith(b"x"))
+    assert received.read_bytes() == b"x"
+
+
+def test_send_keys_rejects_conflicting_routes(session: Session) -> None:
+    """Ambiguous routes fail before the version or client check."""
+    pane = session.active_pane
+    assert pane is not None
+    with pytest.raises(ValueError, match="target_client"):
+        pane.send_keys("F12", target_client="client", key_name=False)
+    with pytest.raises(ValueError, match="copy-mode"):
+        pane.send_keys(copy_mode_cmd="cancel", key_name=True)
+
+
+def test_send_keys_requires_attached_client(
+    server: Server, session: Session, tmp_path: pathlib.Path
+) -> None:
+    """Check for an attached client before dispatch through its key table."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires client dispatch")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    with pytest.raises(exc.LibTmuxException, match="no attached"):
+        pane.send_keys("q", key_name=True, enter=True)
+    server.bind_key("F12", "send-keys bound", key_table="root")
+    with attached_terminal(server, session, drain_output=True):
+        with pytest.raises(exc.LibTmuxException, match="missing"):
+            pane.send_keys("q", target_client="missing", enter=True)
+        pane.send_keys("F12", key_name=True)
+        retry_until(lambda: received.read_bytes().endswith(b"bound"))
+    assert received.read_bytes() == b"bound"
+
+
 class SendKeysCase(t.NamedTuple):
     """Test case for send_keys() flag variations."""
 
@@ -568,7 +662,6 @@ class SendKeysCase(t.NamedTuple):
     kwargs: dict[str, t.Any]
     expected_in_capture: str | None
     not_expected_in_capture: str | None
-    min_tmux_version: str | None
 
 
 SEND_KEYS_CASES: list[SendKeysCase] = [
@@ -578,7 +671,6 @@ SEND_KEYS_CASES: list[SendKeysCase] = [
         kwargs={"reset": True, "enter": False},
         expected_in_capture=None,
         not_expected_in_capture=None,
-        min_tmux_version=None,
     ),
     SendKeysCase(
         test_id="repeat_count",
@@ -586,7 +678,6 @@ SEND_KEYS_CASES: list[SendKeysCase] = [
         kwargs={"repeat": 3, "literal": True, "enter": False},
         expected_in_capture="aaa",
         not_expected_in_capture=None,
-        min_tmux_version=None,
     ),
     SendKeysCase(
         test_id="hex_key_A",
@@ -594,7 +685,6 @@ SEND_KEYS_CASES: list[SendKeysCase] = [
         kwargs={"hex_keys": True, "enter": False},
         expected_in_capture="A",
         not_expected_in_capture=None,
-        min_tmux_version=None,
     ),
     SendKeysCase(
         test_id="expand_formats",
@@ -602,15 +692,6 @@ SEND_KEYS_CASES: list[SendKeysCase] = [
         kwargs={"expand_formats": True, "repeat": 2, "enter": False},
         expected_in_capture="aa",
         not_expected_in_capture=None,
-        min_tmux_version=None,
-    ),
-    SendKeysCase(
-        test_id="key_name_flag",
-        key="a",
-        kwargs={"key_name": True, "enter": False},
-        expected_in_capture=None,
-        not_expected_in_capture=None,
-        min_tmux_version="3.4",
     ),
 ]
 
@@ -626,13 +707,9 @@ def test_send_keys_flags(
     kwargs: dict[str, t.Any],
     expected_in_capture: str | None,
     not_expected_in_capture: str | None,
-    min_tmux_version: str | None,
     session: Session,
 ) -> None:
     """Test send_keys() with various flag combinations."""
-    if min_tmux_version and not has_gte_version(min_tmux_version):
-        pytest.skip(f"Requires tmux {min_tmux_version}+")
-
     env = shutil.which("env")
     assert env is not None, "Cannot find usable `env` in PATH."
 

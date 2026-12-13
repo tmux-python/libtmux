@@ -140,6 +140,7 @@ def test_html_matrix_links_documented_sphinx_apis(
         "   .. py:method:: run_shell()\n"
         "   .. py:method:: list_keys()\n\n"
         ".. py:class:: libtmux.Pane\n\n"
+        "   .. py:method:: send_keys()\n"
         "   .. py:method:: capture_pane()\n"
         "   .. py:method:: paste_buffer()\n"
         "   .. py:method:: new_pane()\n\n"
