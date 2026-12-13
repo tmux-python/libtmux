@@ -408,6 +408,31 @@ def test_direct_kill_lifecycle_logging(
         ) == ("kill-session", survivor.session_name, survivor.session_id)
 
 
+def test_context_exit_logs_only_confirmed_removal(
+    server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A second exit for a missing target must not emit a second event."""
+    with (
+        caplog.at_level(logging.INFO, logger="libtmux"),
+        server.new_session("temporary") as session,
+        session.new_window() as window,
+    ):
+        with window.split() as pane:
+            pass
+        with pane:
+            pass
+
+    assert [
+        (record.name, getattr(record, "tmux_target", None))
+        for record in caplog.records
+        if record.levelno == logging.INFO and record.getMessage().endswith(" killed")
+    ] == [
+        ("libtmux.pane", pane.pane_id),
+        ("libtmux.window", window.window_id),
+        ("libtmux.session", session.session_id),
+    ]
+
+
 def test_server_kill_info_logging(caplog: pytest.LogCaptureFixture) -> None:
     """Killing a server emits its lifecycle record."""
     from libtmux.server import Server

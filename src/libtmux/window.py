@@ -234,6 +234,9 @@ class Window(
         :class:`Window`
             The window instance
         """
+        if self._context_origin is None and self.window_id:
+            self.refresh()
+        self._context_target = self.window_id
         return self
 
     def __exit__(
@@ -253,11 +256,10 @@ class Window(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if (
-            self.window_id is not None
-            and len(self.session.windows.filter(window_id=self.window_id)) > 0
+        if self.server._close_context(
+            "window", self._context_target, self._context_origin, exc_value
         ):
-            self.kill()
+            self._log_kill(self._context_target)
 
     def refresh(self) -> None:
         """Refresh window attributes from tmux.
@@ -1595,14 +1597,16 @@ class Window(
         )
 
         raise_if_stderr(proc, "kill-window")
+        self._log_kill(self.window_id, all_except=all_except)
 
+    def _log_kill(self, target: str | None, *, all_except: bool | None = None) -> None:
         logger.info(
             "other windows killed" if all_except else "window killed",
             extra=object_extra(
                 "kill-window",
                 socket=self.server.socket_path or self.server.socket_name,
                 window=self.window_name,
-                target=self.window_id,
+                target=target,
             ),
         )
 

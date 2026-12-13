@@ -23,9 +23,9 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import WINDOW_DIRECTION_FLAG_MAP, OptionScope, WindowDirection
-from libtmux.formats import FORMAT_SEPARATOR, Format
+from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, fetch_obj, fetch_objs
+from libtmux.neo import Obj, _created_row, fetch_obj, fetch_objs
 from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
 from libtmux.window import Window
@@ -221,6 +221,14 @@ class Session(
         :class:`Session`
             The session instance
         """
+        if self._context_origin is None and self.session_name is not None:
+            match = self.server.sessions.get(
+                session_name=self.session_name, default=None
+            )
+            if match is not None and self.session_id in (None, match.session_id):
+                self.session_id = match.session_id
+                self._context_origin = match._context_origin
+        self._context_target = self.session_id
         return self
 
     def __exit__(
@@ -240,8 +248,10 @@ class Session(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if self.session_name is not None and self.server.has_session(self.session_name):
-            self.kill()
+        if self.server._close_context(
+            "session", self._context_target, self._context_origin, exc_value
+        ):
+            self._log_kill(self._context_target)
 
     def refresh(self) -> None:
         """Refresh session attributes from tmux.
@@ -869,14 +879,16 @@ class Session(
         )
 
         raise_if_stderr(proc, "kill-session")
+        self._log_kill(self.session_id, all_except=all_except)
 
+    def _log_kill(self, target: str | None, *, all_except: bool | None = None) -> None:
         logger.info(
             "other sessions killed" if all_except else "session killed",
             extra=object_extra(
                 "kill-session",
                 socket=self.server.socket_path or self.server.socket_name,
                 session=self.session_name,
-                target=self.session_id,
+                target=target,
             ),
         )
 
@@ -1246,7 +1258,7 @@ class Session(
                 escape_trailing_separator(f"-c{_format_path_arg(start_directory)}"),
             )
 
-        window_args += ("-F#{window_id}",)  # output
+        window_args += ("-F#{window_id}:#{pid}:#{start_time}",)
         if window_name is not None:
             window_args += ("-n", escape_trailing_separator(_format_arg(window_name)))
 
@@ -1284,20 +1296,13 @@ class Session(
         if window_shell:
             window_args += (escape_trailing_separator(window_shell),)
 
+        address = self.server._resolved_socket_address()
         cmd = self.cmd("new-window", *window_args, target=target)
 
         raise_if_stderr(cmd, "new-window")
 
-        window_output = cmd.stdout[0]
-
-        window_formatters = dict(
-            zip(["window_id"], window_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        window = Window.from_window_id(
-            server=self.server,
-            window_id=window_formatters["window_id"],
-        )
+        server = self.server._at_socket(address)
+        window = Window(server=server, **_created_row(server, cmd, "window"))
 
         logger.info(
             "window created",
