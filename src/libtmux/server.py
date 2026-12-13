@@ -1941,8 +1941,10 @@ class Server(
                 target,
                 # Targeting the same client keeps its formats in that
                 # client's session instead of the command client's session.
+                # The colon makes tmux parse a session target, so an exact
+                # window name cannot shadow the client name.
                 "-t",
-                context_target,
+                context_target + ":",
                 "-F",
                 tag + "\t#{client_pid}",
             )

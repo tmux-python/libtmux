@@ -943,6 +943,15 @@ def test_send_keys_suspended_client_sharing_terminal(
         with attached_terminal(server, other, reuse=terminal):
             name = terminal[0]
             try:
+                other_window = other.active_window
+                assert other_window.window_id is not None
+                short_name = name.removeprefix("/dev/")
+                assert (
+                    server.cmd(
+                        "rename-window", "-t", other_window.window_id, short_name
+                    ).returncode
+                    == 0
+                )
                 assert server.cmd("rename-session", "-t", "other", name).returncode == 0
                 assert server.cmd("suspend-client", "-t", name).returncode == 0
                 retry_until(lambda: len(server.cmd("list-clients").stdout) == 1)
@@ -965,7 +974,6 @@ def test_send_keys_suspended_client_sharing_terminal(
                 ]
                 collision = server.new_session("collision")
                 assert collision.session_id is not None
-                short_name = name.removeprefix("/dev/")
                 assert (
                     server.cmd(
                         "rename-session", "-t", collision.session_id, short_name
