@@ -5,17 +5,35 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import shlex
 import struct
 import subprocess
 import termios
 import threading
 import typing as t
 
+from libtmux.test.retry import retry_until
+
 if t.TYPE_CHECKING:
+    import pathlib
     from collections.abc import Generator
 
+    from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
+
+
+def raw_pane(session: Session, received: pathlib.Path, *, mouse: bool = False) -> Pane:
+    """Record the bytes a terminal program reads, including control keys."""
+    reporting = r"\033[?1000h\033[?1006h" if mouse else ""
+    command = (
+        f"stty raw -echo && printf 'ready\\r{reporting}' && "
+        f"exec cat > {shlex.quote(str(received))}"
+    )
+    pane = session.new_window(window_shell=command, attach=True).active_pane
+    assert pane is not None
+    retry_until(received.exists)
+    return pane
 
 
 @contextlib.contextmanager
