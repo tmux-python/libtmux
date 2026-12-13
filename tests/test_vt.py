@@ -667,10 +667,21 @@ def test_vt_interactive_picker_lifecycle(
             assert captured_frame.cursor.row == filtered_frame.cursor.row
             assert captured_frame.cursor.col == filtered_frame.cursor.col
             assert captured_frame.cursor.visible == filtered_frame.cursor.visible
-            expected_modes = filtered_frame.modes
-            if not capture_reports_paste:
-                expected_modes = expected_modes - {DecMode.BRACKETED_PASTE}
-            assert captured_frame.modes == expected_modes
+            # tmux 3.8+ exposes pane screen modes via #{pane_private_modes},
+            # excluding libvt defaults (AUTO_REPEAT, ALTERNATE_SCROLL,
+            # GRAPHEME_CLUSTERING) and ALT_SAVE (reported via #{alternate_on}).
+            if "private_modes" not in captured.fidelity.unavailable:
+                assert captured_frame.modes <= filtered_frame.modes
+                assert filtered_frame.modes - captured_frame.modes <= {
+                    DecMode.AUTO_REPEAT,
+                    DecMode.ALTERNATE_SCROLL,
+                    DecMode.ALT_SAVE,
+                    DecMode.GRAPHEME_CLUSTERING,
+                }
+            assert DecMode.AUTOWRAP in captured_frame.modes
+            assert (
+                DecMode.BRACKETED_PASTE in captured_frame.modes
+            ) is capture_reports_paste
             assert tuple(captured_frame[:]) == tuple(filtered_frame[:])
 
             win.resize(height=6, width=34)
