@@ -20,8 +20,6 @@ from libtmux.test.constants import TEST_SESSION_PREFIX
 from libtmux.test.random import get_test_session_name, namer
 
 if t.TYPE_CHECKING:
-    from libvt.config import Limits, Policy, Profile
-
     from libtmux.session import Session
     from libtmux.vt import VtSessionObserver
 
@@ -335,11 +333,7 @@ class VtObserverFactory(t.Protocol):
         self,
         *,
         history_lines: int | None = None,
-        scrollback: int = 2_000,
         ignore_size: bool = True,
-        profile: Profile | None = None,
-        policy: Policy | None = None,
-        limits: Limits | None = None,
     ) -> VtSessionObserver:
         """Create a :class:`~libtmux.vt.VtSessionObserver` bound to ``session``."""
         ...
@@ -358,19 +352,11 @@ def vt_observer(
     def _make_vt_observer(
         *,
         history_lines: int | None = None,
-        scrollback: int = 2_000,
         ignore_size: bool = True,
-        profile: Profile | None = None,
-        policy: Policy | None = None,
-        limits: Limits | None = None,
     ) -> VtSessionObserver:
         return session.observe_vt(
             history_lines=history_lines,
-            scrollback=scrollback,
             ignore_size=ignore_size,
-            profile=profile,
-            policy=policy,
-            limits=limits,
         )
 
     return _make_vt_observer

@@ -44,8 +44,6 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
-    from libvt.config import Limits, Policy, Profile
-
     from libtmux.vt import VtSessionObserver
 
     from .server import Server
@@ -1402,11 +1400,7 @@ class Session(
         self,
         *,
         history_lines: int | None = None,
-        scrollback: int = 2_000,
         ignore_size: bool = True,
-        profile: Profile | None = None,
-        policy: Policy | None = None,
-        limits: Limits | None = None,
     ) -> VtSessionObserver:
         r"""Create a session-scoped async ``tmux -C`` VT observer.
 
@@ -1417,18 +1411,9 @@ class Session(
         Parameters
         ----------
         history_lines : int or None, optional
-            Default scrollback line bound for watched panes.
-        scrollback : int, default 2000
-            Default scrollback capacity in lines for watched panes.
+            Default scrollback line hint stored for callers.
         ignore_size : bool, default True
-            Pass ``-f ignore-size`` on ``attach-session`` so passive observation
-            does not alter window geometry.
-        profile : Profile or None, optional
-            Optional ``libvt`` terminal profile override.
-        policy : Policy or None, optional
-            Optional ``libvt`` security/reply policy override.
-        limits : Limits or None, optional
-            Optional ``libvt`` parser/buffer limits override.
+            Whether passive attachment avoids altering window geometry.
 
         Returns
         -------
@@ -1457,9 +1442,9 @@ class Session(
         >>> async def observe_one() -> str:
         ...     async with s.observe_vt(history_lines=0) as observer:
         ...         handle = await observer.watch_pane(p)
-        ...         snap = await handle.wait_until("session_ok")
+        ...         frame = await handle.wait_until("session_ok")
         ...         await handle.send_input("enter")
-        ...         return format_screen_box(snap)
+        ...         return format_screen_box(frame)
         >>> print(asyncio.run(observe_one()))
         ┌────────────┐
         │session_ok  │
@@ -1471,11 +1456,7 @@ class Session(
         return VtSessionObserver(
             self,
             history_lines=history_lines,
-            scrollback=scrollback,
             ignore_size=ignore_size,
-            profile=profile,
-            policy=policy,
-            limits=limits,
         )
 
     #
