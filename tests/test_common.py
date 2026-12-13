@@ -26,6 +26,7 @@ from libtmux.common import (
     TMUX_MIN_VERSION,
     get_libtmux_version,
     get_version,
+    get_version_str,
     has_gt_version,
     has_gte_version,
     has_lt_version,
@@ -598,29 +599,59 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
     assert len(clients) == 1
 
 
+@pytest.mark.parametrize(
+    ("report", "status"),
+    [
+        ("", 0),
+        ("other 3.3a", 0),
+        ("tmux 3.3a extra", 0),
+        ("tmux 3.3a\ntmux 3.4", 0),
+        ("tmux 3.3a", 1),
+    ],
+)
+def test_version_requires_a_single_successful_report(
+    tmp_path: pathlib.Path, report: str, status: int
+) -> None:
+    """A missing or unrelated banner cannot decide which options to send."""
+    client = tmp_path / "custom"
+    client.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' '{report}'\nexit {status}\n", encoding="utf-8"
+    )
+    client.chmod(0o755)
+    with pytest.raises(exc.VersionTooLow):
+        get_version(str(client))
+    with pytest.raises(exc.VersionTooLow):
+        get_version_str(str(client))
+
+
+@pytest.mark.parametrize("deadline", [None, 0.2])
 def test_get_version_is_memoized_for_same_tmux_bin(
     monkeypatch: pytest.MonkeyPatch,
+    deadline: float | None,
 ) -> None:
     """Two calls with the same tmux_bin fork tmux -V once.
 
-    Validates the @functools.cache contract: identical-arg calls hit the
-    cache after the first miss.
+    Identical arguments hit the cache after the first miss.
     """
     call_count = {"n": 0}
 
     class _MockProc:
+        returncode = 0
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
+    def _mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> _MockProc:
+        assert timeout == deadline
         call_count["n"] += 1
         return _MockProc()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", _mock_tmux_cmd)
     get_version.cache_clear()
 
-    v1 = get_version()
-    v2 = get_version()
+    v1 = get_version(timeout=deadline)
+    v2 = get_version(timeout=deadline)
 
     assert v1 == v2
     assert call_count["n"] == 1
@@ -634,6 +665,8 @@ def test_get_version_cache_keyed_by_tmux_bin(
     versions = {"/path/a/tmux": "tmux 3.4", "/path/b/tmux": "tmux 3.6a"}
 
     class _MockProc:
+        returncode = 0
+
         def __init__(self, line: str) -> None:
             self.stdout = [line]
             self.stderr: list[str] = []
@@ -641,6 +674,7 @@ def test_get_version_cache_keyed_by_tmux_bin(
     def _mock_tmux_cmd(
         *args: CmdArg,
         tmux_bin: str | None = None,
+        timeout: float | None = None,
     ) -> _MockProc:
         call_count["n"] += 1
         assert tmux_bin is not None
@@ -665,10 +699,13 @@ def test_get_version_cache_clear_invalidates(
     call_count = {"n": 0}
 
     class _MockProc:
+        returncode = 0
         stdout: t.ClassVar[list[str]] = ["tmux 3.6a"]
         stderr: t.ClassVar[list[str]] = []
 
-    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
+    def _mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> _MockProc:
         call_count["n"] += 1
         return _MockProc()
 
@@ -699,11 +736,15 @@ def test_get_version_binary_swap_requires_explicit_cache_clear(
     call_count = {"n": 0}
 
     class _MockProc:
+        returncode = 0
+
         def __init__(self, line: str) -> None:
             self.stdout = [line]
             self.stderr: list[str] = []
 
-    def _mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> _MockProc:
+    def _mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> _MockProc:
         proc = _MockProc(versions[call_count["n"]])
         call_count["n"] += 1
         return proc
@@ -1033,10 +1074,13 @@ def test_version_parsing(
     """Test version parsing and validation."""
 
     class MockTmuxOutput:
+        returncode = 0
         stdout = mock_stdout
         stderr = mock_stderr
 
-    def mock_tmux_cmd(*args: CmdArg, tmux_bin: str | None = None) -> MockTmuxOutput:
+    def mock_tmux_cmd(
+        *args: CmdArg, tmux_bin: str | None = None, timeout: float | None = None
+    ) -> MockTmuxOutput:
         return MockTmuxOutput()
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)

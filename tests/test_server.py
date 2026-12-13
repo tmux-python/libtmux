@@ -27,7 +27,8 @@ from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
-from libtmux.common import tmux_cmd
+from libtmux.common import get_version, get_version_str, tmux_cmd
+from libtmux.neo import fetch_objs
 from libtmux.pane import Pane
 from libtmux.server import Server
 from libtmux.window import Window
@@ -39,6 +40,78 @@ if t.TYPE_CHECKING:
     from libtmux.session import Session
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.mark.parametrize(
+    "name", ["not-standard-tmux-bin", "tmux with spaces", "tmux\udcff"]
+)
+@pytest.mark.parametrize("named", [True, False])
+def test_renamed_tmux_client(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, name: str, named: bool
+) -> None:
+    """The 3.3a banner includes the executable name. Later clients print tmux."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    selected = tmp_path / name
+    selected.symlink_to(binary)
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    server = Server(
+        tmux_bin=selected,
+        socket_name="custom" if named else None,
+        socket_path=None if named else str(tmp_path / "s"),
+        config_file=os.devnull,
+        timeout=2,
+    )
+    try:
+        session = server.new_session("old", window_command="cat")
+        assert session.session_name == "old"
+        assert server.sessions[0].session_id == session.session_id
+        assert get_version_str(str(selected)) == get_version_str(binary)
+        assert get_version(str(selected)) == get_version(binary)
+    finally:
+        server.cmd("kill-server")
+
+
+@pytest.mark.parametrize(
+    "action", ["new_session", "sessions", "listing_override", "run_shell", "break_pane"]
+)
+def test_version_probe_timeout(tmp_path: pathlib.Path, action: str) -> None:
+    """A cold version lookup inherits the timeout of the command it precedes."""
+    client = tmp_path / "slow"
+    client.write_text(
+        '#!/bin/sh\nif [ "$1" = -V ]; then exec sleep 0.75; fi\nexit 1\n',
+        encoding="utf-8",
+    )
+    client.chmod(0o755)
+    server = Server(tmux_bin=client, timeout=0.12)
+    expected = 0.05 if action == "listing_override" else server.timeout
+    with pytest.raises(exc.TmuxCommandTimeout) as caught:
+        if action == "new_session":
+            server.new_session("ordinary")
+        elif action == "sessions":
+            _ = server.sessions
+        elif action == "listing_override":
+            fetch_objs(server, "list-sessions", timeout=expected)
+        elif action == "run_shell":
+            server.run_shell("true")
+        else:
+            Pane(server=server, pane_id="%0").break_pane()
+    assert caught.value.argv == (str(client), "-V")
+    assert caught.value.timeout == expected
+
+
+def test_listing_timeout_none_applies_to_the_version_probe(
+    tmp_path: pathlib.Path,
+) -> None:
+    """An explicitly unbounded listing can wait for the client on a cold cache."""
+    client = tmp_path / "slow"
+    client.write_text(
+        '#!/bin/sh\nif [ "$1" = -V ]; then sleep 0.15; echo "tmux 3.4"; fi\n',
+        encoding="utf-8",
+    )
+    client.chmod(0o755)
+    server = Server(tmux_bin=client, timeout=0.03)
+    assert fetch_objs(server, "list-sessions", timeout=None) == []
 
 
 def test_has_session(server: Server, session: Session) -> None:
@@ -1723,15 +1796,8 @@ def test_run_shell_cwd_warns_on_old_tmux(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
 ) -> None:
-    """``cwd=`` emits a warning and skips ``-c`` on tmux <3.4.
-
-    Simulates older tmux by patching ``has_gte_version`` in the
-    :mod:`libtmux.server` module namespace (where it's bound at
-    import time).
-    """
-    import libtmux.server
-
-    monkeypatch.setattr(libtmux.server, "has_gte_version", lambda *a, **kw: False)
+    """``cwd=`` emits a warning and skips ``-c`` on tmux <3.4."""
+    monkeypatch.setattr(server, "_has_gte_version", lambda minimum: False)
     server.new_session(session_name="run_shell_cwd_warn_test")
     with pytest.warns(UserWarning, match="cwd requires tmux 3.4+"):
         server.run_shell("true", cwd=tmp_path, background=True)
@@ -1741,14 +1807,8 @@ def test_run_shell_show_stderr_warns_on_old_tmux(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``show_stderr=True`` emits a warning and skips ``-E`` on tmux <3.6.
-
-    Simulates older tmux by patching ``has_gte_version`` in the
-    :mod:`libtmux.server` module namespace.
-    """
-    import libtmux.server
-
-    monkeypatch.setattr(libtmux.server, "has_gte_version", lambda *a, **kw: False)
+    """``show_stderr=True`` emits a warning and skips ``-E`` on tmux <3.6."""
+    monkeypatch.setattr(server, "_has_gte_version", lambda minimum: False)
     server.new_session(session_name="run_shell_stderr_warn_test")
     with pytest.warns(UserWarning, match="show_stderr requires tmux 3.6+"):
         server.run_shell("true", show_stderr=True, background=True)

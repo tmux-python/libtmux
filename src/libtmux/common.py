@@ -11,6 +11,7 @@ import errno
 import functools
 import logging
 import math
+import os
 import pathlib
 import re
 import shutil
@@ -628,7 +629,7 @@ def _no_version_flag_fallback() -> str:
     raise exc.LibTmuxException(msg)
 
 
-def _query_version(tmux_bin: str | None = None) -> str:
+def _query_version(tmux_bin: str | None = None, *, timeout: float | None = None) -> str:
     """Return the raw ``tmux -V`` version token, letter suffix intact.
 
     Runs ``tmux -V`` and extracts the version token (e.g. ``"3.7a"``,
@@ -639,6 +640,8 @@ def _query_version(tmux_bin: str | None = None) -> str:
     ----------
     tmux_bin : str, optional
         Path to tmux binary. If *None*, uses the system tmux.
+    timeout : float, optional
+        Maximum seconds to wait for the client.
 
     Returns
     -------
@@ -653,17 +656,33 @@ def _query_version(tmux_bin: str | None = None) -> str:
     :exc:`~libtmux.exc.VersionTooLow`
         tmux reported another error on ``-V``.
     """
-    proc = tmux_cmd("-V", tmux_bin=tmux_bin)
+    proc = tmux_cmd("-V", tmux_bin=tmux_bin, timeout=timeout)
     if proc.stderr:
         if proc.stderr[0] == "tmux: unknown option -- V":
             raise _TmuxVersionUnavailable
         raise exc.VersionTooLow(proc.stderr)
 
-    return proc.stdout[0].split("tmux ")[1]
+    # tmux 3.3a prints argv[0]'s basename. Decode it as tmux_cmd decodes stdout.
+    name = os.fsencode(pathlib.Path(tmux_bin or "tmux").name).decode(
+        "utf-8", errors="backslashreplace"
+    )
+    if proc.returncode == 0 and len(proc.stdout) == 1:
+        banner = proc.stdout[0]
+        program, _, version = banner.rpartition(" ")
+        if (
+            program in {name, "tmux"}
+            and version
+            and not any(c.isspace() for c in version)
+        ):
+            return version
+    msg = "tmux -V did not report a single version"
+    raise exc.VersionTooLow(msg)
 
 
-@functools.cache
-def get_version_str(tmux_bin: str | None = None) -> str:
+@functools.lru_cache(typed=True)
+def get_version_str(
+    tmux_bin: str | None = None, *, timeout: float | None = None
+) -> str:
     """Return the tmux version string verbatim, preserving letter suffixes.
 
     :func:`get_version` normalizes point releases for numeric comparison
@@ -675,6 +694,10 @@ def get_version_str(tmux_bin: str | None = None) -> str:
     ----------
     tmux_bin : str, optional
         Path to tmux binary. If *None*, uses the system tmux.
+    timeout : float, optional
+        Maximum seconds to wait for an uncached ``-V`` command.
+
+        .. versionadded:: 0.71
 
     Returns
     -------
@@ -689,18 +712,20 @@ def get_version_str(tmux_bin: str | None = None) -> str:
 
     Notes
     -----
-    Memoized via :func:`functools.cache`, keyed on *tmux_bin*, independently of
+    Cached by *tmux_bin* and *timeout*, independently of
     :func:`get_version`. Call ``get_version_str.cache_clear()`` after swapping
     the tmux binary.
     """
     try:
-        return _query_version(tmux_bin=tmux_bin)
+        return _query_version(tmux_bin=tmux_bin, timeout=timeout)
     except _TmuxVersionUnavailable:
         return _no_version_flag_fallback()
 
 
-@functools.cache
-def get_version(tmux_bin: str | None = None) -> LooseVersion:
+@functools.lru_cache(typed=True)
+def get_version(
+    tmux_bin: str | None = None, *, timeout: float | None = None
+) -> LooseVersion:
     """Return tmux version.
 
     If tmux is built from git master, the version returned will be the latest
@@ -714,6 +739,10 @@ def get_version(tmux_bin: str | None = None) -> LooseVersion:
     tmux_bin : str, optional
         Path to tmux binary. If *None*, uses the system tmux from
         :func:`shutil.which`.
+    timeout : float, optional
+        Maximum seconds to wait for an uncached ``-V`` command.
+
+        .. versionadded:: 0.71
 
     Returns
     -------
@@ -723,7 +752,7 @@ def get_version(tmux_bin: str | None = None) -> LooseVersion:
 
     Notes
     -----
-    Memoized via :func:`functools.cache`, keyed on the *tmux_bin* argument
+    Cached by *tmux_bin* and *timeout*
     (``None`` is a distinct key from any explicit path), independently of
     :func:`get_version_str`. The cache is sticky across ``PATH`` changes and
     on-disk binary swaps when *tmux_bin* is ``None`` or the same path string --
@@ -732,7 +761,7 @@ def get_version(tmux_bin: str | None = None) -> LooseVersion:
     parsed-version behavior.
     """
     try:
-        version = _query_version(tmux_bin=tmux_bin)
+        version = _query_version(tmux_bin=tmux_bin, timeout=timeout)
     except _TmuxVersionUnavailable:
         # OpenBSD base tmux lacks ``-V``; skip letter-stripping on the synthetic.
         return LooseVersion(_no_version_flag_fallback())
