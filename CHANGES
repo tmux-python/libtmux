@@ -13,6 +13,15 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Fixes
+
+#### Version checks for renamed or slow tmux clients (#994)
+
+Session startup works with a renamed tmux 3.3a executable. Client
+version checks respect {attr}`~libtmux.Server.timeout` and per-call
+listing timeouts. Both {func}`~libtmux.common.get_version` and
+{func}`~libtmux.common.get_version_str` accept `timeout=` directly.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
