@@ -156,6 +156,10 @@ hidden from `list-clients`. `target_client` follows that native lookup.
 Resume the hidden client or give each client a distinct terminal if you
 meant to select the visible one.
 
+If session names occupy both the full and short spelling of a client tty,
+libtmux raises {exc}`~libtmux.exc.LibTmuxException` before dispatch. Rename
+one of those sessions before using the tty as `target_client`.
+
 A server restart or a command alias that prevents tmux from confirming
 dispatch can also raise this error. Check which server owns the socket
 and whether an alias overrides `if-shell`, `run-shell`, `source-file` or

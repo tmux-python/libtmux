@@ -158,6 +158,11 @@ lookup and selects that hidden client. Resume it or use a distinct terminal
 when you meant to reach the visible client. A binding can finish asynchronously,
 so check its effect before retrying.
 
+Client names also participate in tmux's session target syntax. libtmux uses
+the equivalent full or short tty spelling to avoid an exact session-name
+collision. If sessions occupy both spellings, rename one of them before using
+that tty as `target_client`.
+
 On tmux 3.3a, older versions of libtmux warned and sent the key directly
 to the pane. Now {exc}`~libtmux.exc.VersionTooLow` stops the call before
 any input. Ordinary key names such as `C-a` still work without client

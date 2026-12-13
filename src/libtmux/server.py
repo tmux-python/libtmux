@@ -1914,6 +1914,25 @@ class Server(
         if target is not None:
             # display-message and send-keys share tmux's native -c lookup.
             # list-clients can hide a suspended client that -c still selects.
+            sessions = self.cmd("-N", "list-sessions", "-F", tag + "\t#{session_name}")
+            _raise_if_command_failed(sessions, "list-sessions")
+            session_names = {
+                fields[1]
+                for row in sessions.stdout
+                if len(fields := row.split("\t", 1)) == 2 and fields[0] == tag
+            }
+            client_name = target.removesuffix(":")
+            context_targets = [client_name]
+            if client_name.startswith("/dev/"):
+                context_targets.insert(0, client_name.removeprefix("/dev/"))
+            elif client_name.startswith(("pts/", "tty")):
+                context_targets.insert(0, "/dev/" + client_name)
+            context_target = next(
+                (name for name in context_targets if name not in session_names), None
+            )
+            if context_target is None:
+                msg = f"client target {target!r} conflicts with a session name"
+                raise exc.LibTmuxException(msg, subcommand="send-keys")
             selected = self.cmd(
                 "-N",
                 "display-message",
@@ -1923,7 +1942,7 @@ class Server(
                 # Targeting the same client keeps its formats in that
                 # client's session instead of the command client's session.
                 "-t",
-                target,
+                context_target,
                 "-F",
                 tag + "\t#{client_pid}",
             )

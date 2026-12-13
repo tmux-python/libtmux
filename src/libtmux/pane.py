@@ -944,6 +944,8 @@ class Pane(
             clients share a tty, tmux chooses the first match. Use
             *key_name* alone for the current client. A suspended client
             can remain the first match while hidden from ``list-clients``.
+            A session using the same tty spelling can make the target
+            ambiguous; rename that session before dispatch.
 
             .. versionadded:: 0.56
         key_name : bool, optional

@@ -905,6 +905,8 @@ def test_send_keys_clients_sharing_terminal(
         attached_terminal(server, other, reuse=terminal),
     ):
         name = terminal[0]
+        if named:
+            assert server.cmd("rename-session", "-t", "other", name).returncode == 0
         target = ("-c", name) if named else ()
         server.cmd("send-keys", "-K", *target, "-t", pane.pane_id, "F12")
         retry_until(lambda: bool(option("@key")))
@@ -941,6 +943,7 @@ def test_send_keys_suspended_client_sharing_terminal(
         with attached_terminal(server, other, reuse=terminal):
             name = terminal[0]
             try:
+                assert server.cmd("rename-session", "-t", "other", name).returncode == 0
                 assert server.cmd("suspend-client", "-t", name).returncode == 0
                 retry_until(lambda: len(server.cmd("list-clients").stdout) == 1)
                 pane.send_keys("printf 'client-line\\n'")
@@ -960,6 +963,17 @@ def test_send_keys_suspended_client_sharing_terminal(
                 assert server.cmd("list-buffers", "-F", "#{buffer_name}").stdout == [
                     f"selected-{first}-0"
                 ]
+                collision = server.new_session("collision")
+                assert collision.session_id is not None
+                short_name = name.removeprefix("/dev/")
+                assert (
+                    server.cmd(
+                        "rename-session", "-t", collision.session_id, short_name
+                    ).returncode
+                    == 0
+                )
+                with pytest.raises(exc.LibTmuxException, match="conflicts"):
+                    pane.send_keys("F12", target_client=name)
             finally:
                 os.kill(int(first), signal.SIGCONT)
 
