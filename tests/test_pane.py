@@ -193,13 +193,13 @@ def test_capture_pane(session: Session) -> None:
     )
     pane = session.active_window.active_pane
     assert pane is not None
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == "$"
+    retry_until(lambda: pane.capture_pane() == ["$"])
     pane.send_keys(
         r'printf "\n%s\n" "Hello World !"',
         literal=True,
         suppress_history=False,
     )
+    retry_until(lambda: "$" in pane.capture_pane()[1:])
     pane_contents = "\n".join(pane.capture_pane())
     assert pane_contents == r'$ printf "\n%s\n" "Hello World !"{}'.format(
         "\n\nHello World !\n$",
@@ -218,9 +218,9 @@ def test_capture_pane_start(session: Session) -> None:
     )
     pane = session.active_window.active_pane
     assert pane is not None
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == "$"
+    retry_until(lambda: pane.capture_pane() == ["$"])
     pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
+    retry_until(lambda: "$" in pane.capture_pane()[1:])
     pane_contents = "\n".join(pane.capture_pane())
     assert pane_contents == '$ printf "%s"\n$'
     pane.send_keys("clear -x", literal=True, suppress_history=False)
@@ -263,9 +263,9 @@ def test_capture_pane_end(session: Session) -> None:
     )
     pane = session.active_window.active_pane
     assert pane is not None
-    pane_contents = "\n".join(pane.capture_pane())
-    assert pane_contents == "$"
+    retry_until(lambda: pane.capture_pane() == ["$"])
     pane.send_keys(r'printf "%s"', literal=True, suppress_history=False)
+    retry_until(lambda: "$" in pane.capture_pane()[1:])
     pane_contents = "\n".join(pane.capture_pane())
     assert pane_contents == '$ printf "%s"\n$'
     pane_contents = "\n".join(pane.capture_pane(end=0))
