@@ -20,7 +20,7 @@ import typing as t
 import warnings
 
 from libtmux import exc
-from libtmux._compat import _UNSET, _UnsetType
+from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux._internal.env import (
     TMUX,
     TMUX_TMPDIR,
@@ -45,7 +45,6 @@ from libtmux.common import (
     _tmux_version_key,
     _validate_timeout,
     get_version,
-    has_gte_version,
     raise_if_stderr,
     tmux_cmd,
 )
@@ -972,6 +971,11 @@ class Server(
     #
     # Command
     #
+    def _has_gte_version(self, minimum: str) -> bool:
+        """Apply this server's client and timeout to every feature check."""
+        version = get_version(tmux_bin=self.tmux_bin, timeout=self.timeout)
+        return version >= LooseVersion(minimum)
+
     def _socket_args(self) -> list[str]:
         """Return this server's ``-S``/``-L`` flags, measuring the socket path.
 
@@ -1480,9 +1484,7 @@ class Server(
         """
         captures_output = not (background or as_tmux_command or target_pane)
         output_since = capability_since("run-shell-output-in-copy-mode")
-        if captures_output and not has_gte_version(
-            output_since, tmux_bin=self.tmux_bin
-        ):
+        if captures_output and not self._has_gte_version(output_since):
             # tmux 3.3a and 3.4 send a foreground run-shell's output to the
             # pane's copy mode, not back to the caller.
             msg = f"run_shell output requires tmux {output_since}+"
@@ -1503,17 +1505,14 @@ class Server(
             tmux_args += ("-t", target_pane)
 
         if cwd is not None:
-            expands_cwd = has_gte_version(
-                capability_since("run-shell-start-directory-format"),
-                tmux_bin=self.tmux_bin,
+            expands_cwd = self._has_gte_version(
+                capability_since("run-shell-start-directory-format")
             )
             if isinstance(cwd, Format) and not expands_cwd:
                 # Before 3.8, tmux uses run-shell -c as given, without expanding it.
                 msg = "cwd=Format(...) requires tmux 3.8+"
                 raise exc.LibTmuxException(msg)
-            if not has_gte_version(
-                capability_since("run-shell-start-directory"), tmux_bin=self.tmux_bin
-            ):
+            if not self._has_gte_version(capability_since("run-shell-start-directory")):
                 warnings.warn(
                     "cwd requires tmux 3.4+, ignoring",
                     stacklevel=2,
@@ -1526,9 +1525,7 @@ class Server(
                 tmux_args += ("-c", str(cwd))
 
         if show_stderr:
-            if has_gte_version(
-                capability_since("run-shell-show-stderr"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("run-shell-show-stderr")):
                 tmux_args += ("-E",)
             else:
                 warnings.warn(
@@ -1539,9 +1536,7 @@ class Server(
         tmux_args += ("--", _format_text(command))
 
         if args:
-            if has_gte_version(
-                capability_since("run-shell-args"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("run-shell-args")):
                 tmux_args += tuple(args)
             else:
                 warnings.warn(
@@ -1781,9 +1776,7 @@ class Server(
             tmux_args += ("-T", key_table)
 
         if format_ is not None:
-            if has_gte_version(
-                capability_since("list-keys-format"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("list-keys-format")):
                 tmux_args += ("-F", format_)
             else:
                 warnings.warn(
@@ -2006,7 +1999,7 @@ class Server(
             tmux_args += ("-t", target_client)
 
         if request_clipboard:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -2216,7 +2209,7 @@ class Server(
             tmux_args += ("-p", prompt)
 
         if confirm_key is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-c", confirm_key)
             else:
                 warnings.warn(
@@ -2225,7 +2218,7 @@ class Server(
                 )
 
         if default_yes:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-y",)
             else:
                 warnings.warn(
@@ -2347,7 +2340,7 @@ class Server(
             tmux_args += ("-F",)
 
         if literal:
-            if has_gte_version("3.6", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.6"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -2356,7 +2349,7 @@ class Server(
                 )
 
         if bspace_exit:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-e",)
             else:
                 warnings.warn(
@@ -2365,7 +2358,7 @@ class Server(
                 )
 
         if no_freeze:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-C",)
             else:
                 warnings.warn(
@@ -2484,7 +2477,7 @@ class Server(
             tmux_args += ("-y", str(y))
 
         if starting_choice is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-C", str(starting_choice))
             else:
                 warnings.warn(
@@ -2493,7 +2486,7 @@ class Server(
                 )
 
         if border_lines is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-b", escape_trailing_separator(border_lines))
             else:
                 warnings.warn(
@@ -2502,7 +2495,7 @@ class Server(
                 )
 
         if style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-s", escape_trailing_separator(style))
             else:
                 warnings.warn(
@@ -2511,7 +2504,7 @@ class Server(
                 )
 
         if border_style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-S", escape_trailing_separator(border_style))
             else:
                 warnings.warn(
@@ -2520,7 +2513,7 @@ class Server(
                 )
 
         if selected_style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-H", escape_trailing_separator(selected_style))
             else:
                 warnings.warn(
@@ -2529,7 +2522,7 @@ class Server(
                 )
 
         if mouse:
-            if has_gte_version("3.5", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.5"):
                 tmux_args += ("-M",)
             else:
                 warnings.warn(
@@ -2763,7 +2756,7 @@ class Server(
             tmux_args += ("-v",)
 
         if no_expand:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -3448,7 +3441,9 @@ class Server(
             del os.environ["TMUX"]
 
         try:
-            tmux_version = str(get_version(tmux_bin=self.tmux_bin))
+            tmux_version = str(
+                get_version(tmux_bin=self.tmux_bin, timeout=self.timeout)
+            )
             _fields, format_string = get_output_format("list-sessions", tmux_version)
 
             tmux_args: tuple[str | int, ...] = (
