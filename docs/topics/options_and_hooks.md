@@ -208,8 +208,8 @@ Events such as `pane-created`, `pane-resized`, and `window-zoomed` use the
 same indexed values:
 
 ```python
->>> from libtmux.common import has_gte_version
->>> if has_gte_version("3.8"):
+>>> from libtmux._internal.support import is_at_least, server_version
+>>> if is_at_least(server_version(server), "3.8"):
 ...     _ = session.set_hook("pane-created[7]", "display-message created")
 ...     assert session.show_hook("pane-created[7]") == "display-message created"
 ```
