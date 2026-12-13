@@ -1209,13 +1209,7 @@ class Server(
             name, pid = daemon.client
             if name is None:
                 selected = "#{==:#{client_pid}," + pid + "}"
-            else:
-                # Like -c, the L: loop follows tmux's client list. The
-                # first matching client must still have the original PID.
-                match = "#{==:#{client_name}," + str(Format.escape(name)) + "}"
-                pids = "#{L:#{?" + match + ",#{client_pid}.,}}"
-                selected = "#{m:" + pid + ".*," + pids + "}"
-            condition = "#{&&:" + condition + "," + selected + "}"
+                condition = "#{&&:" + condition + "," + selected + "}"
         # An alias can replace if-shell with a no-op. Keep both the command
         # and its confirmation in the true branch, never after if-shell.
         words = " ".join(_quote_command_arg(arg) for arg in args)
@@ -1243,6 +1237,20 @@ class Server(
                 # tmux globs the path from the daemon's working directory.
                 path = re.sub(r"([\\*?\[\]])", r"\\\1", os.path.realpath(source.name))
                 proc = self.cmd("-N", "source-file", path)
+        if (
+            proc.returncode
+            and proc.stderr == ["repeat count invalid"]
+            and daemon.client is not None
+            and daemon.client[0] is not None
+        ):
+            name, pid = daemon.client
+            try:
+                current = self._require_client(name)
+            except exc.LibTmuxException:
+                current = None
+            if current is None or current[1] != pid:
+                msg = f"tmux did not confirm dispatch to client PID {pid}"
+                raise exc.TmuxTransportError(msg, subcommand=cmd)
         _raise_if_command_failed(proc, cmd)
         if f"{tag}-{identity}" not in proc.stdout:
             msg = "tmux daemon changed before dispatch or did not confirm the command"
@@ -1902,32 +1910,48 @@ class Server(
         self, target: str | None, *, pid: str | None = None
     ) -> tuple[str | None, str]:
         """Keep the current client implicit unless the caller requested a name."""
-        # An after-list-clients hook may print arbitrary text.
         tag = secrets.token_hex(8)
+        if target is not None:
+            # display-message and send-keys share tmux's native -c lookup.
+            # list-clients can hide a suspended client that -c still selects.
+            selected = self.cmd(
+                "-N",
+                "display-message",
+                "-p",
+                "-c",
+                target,
+                # Targeting the same client keeps its formats in that
+                # client's session instead of the command client's session.
+                "-t",
+                target,
+                "-F",
+                tag + "\t#{client_pid}",
+            )
+            _raise_if_command_failed(selected, "display-message")
+            for row in selected.stdout:
+                fields = row.split("\t", 1)
+                if len(fields) == 2 and fields[0] == tag and fields[1].isdecimal():
+                    return target, fields[1]
+            msg = f"no attached tmux client {target!r}"
+            raise exc.LibTmuxException(msg, subcommand="send-keys")
+
+        # An after-list-clients hook may print arbitrary text.
         clients = self.cmd(
             "-N",
             "list-clients",
             "-F",
-            tag + "\t#{client_pid}\t#{client_name}\t#{client_tty}",
+            tag + "\t#{client_pid}",
         )
         _raise_if_command_failed(clients, "list-clients")
-        wanted = target.removesuffix(":") if target is not None else None
         for row in clients.stdout:
-            fields = row.split("\t", 3)
-            if len(fields) != 4 or fields[0] != tag:
+            fields = row.split("\t", 1)
+            if len(fields) != 2 or fields[0] != tag:
                 continue
-            _, client_pid, name, tty = fields
+            _, client_pid = fields
             if not client_pid.isdecimal() or (pid is not None and client_pid != pid):
                 continue
-            if wanted is None or (
-                wanted and wanted in (name, tty, tty.removeprefix("/dev/"))
-            ):
-                return (name if wanted is not None else None), client_pid
-        msg = (
-            "no attached tmux client"
-            if target is None
-            else f"no attached tmux client {target!r}"
-        )
+            return None, client_pid
+        msg = "no attached tmux client"
         raise exc.LibTmuxException(msg, subcommand="send-keys")
 
     def refresh_client(

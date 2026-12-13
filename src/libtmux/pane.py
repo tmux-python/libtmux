@@ -942,7 +942,8 @@ class Pane(
             keys this also selects client key dispatch (``-K``). For a
             copy-mode command it supplies the client context. If two
             clients share a tty, tmux chooses the first match. Use
-            *key_name* alone for the current client.
+            *key_name* alone for the current client. A suspended client
+            can remain the first match while hidden from ``list-clients``.
 
             .. versionadded:: 0.56
         key_name : bool, optional

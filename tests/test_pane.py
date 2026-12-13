@@ -918,15 +918,24 @@ def test_send_keys_clients_sharing_terminal(
 
 
 def test_send_keys_suspended_client_sharing_terminal(
-    server: Server, session: Session
+    server: Server,
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A suspended client can match -c even when list-clients hides it."""
+    """Use the client selected by -c even when list-clients hides it."""
     if not has_gte_version("3.7"):
         pytest.skip("list-clients hides suspended clients from tmux 3.7")
     pane = session.active_pane
     assert pane is not None
     other = server.new_session("other")
-    server.bind_key("Enter", "set-option -g @entered yes", key_table="root")
+    selected: list[tuple[str | None, str] | None] = []
+    original = server._cmd_on_daemon
+
+    def record_client(daemon: Daemon, cmd: str, *args: str) -> None:
+        selected.append(daemon.client)
+        original(daemon, cmd, *args)
+
+    monkeypatch.setattr(server, "_cmd_on_daemon", record_client)
     with attached_terminal(server, session, drain_output=True) as terminal:
         (first,) = server.cmd("list-clients", "-F", "#{client_pid}").stdout
         with attached_terminal(server, other, reuse=terminal):
@@ -934,9 +943,23 @@ def test_send_keys_suspended_client_sharing_terminal(
             try:
                 assert server.cmd("suspend-client", "-t", name).returncode == 0
                 retry_until(lambda: len(server.cmd("list-clients").stdout) == 1)
-                with pytest.raises(exc.LibTmuxException, match="repeat count"):
-                    pane.send_keys("F12", target_client=name, enter=True)
-                assert server.cmd("show-options", "-gqv", "@entered").stdout == []
+                pane.send_keys("printf 'client-line\\n'")
+                retry_until(lambda: "client-line" in "\n".join(pane.capture_pane()))
+                pane.copy_mode()
+                pane.send_keys(copy_mode_cmd="history-top")
+                pane.send_keys(copy_mode_cmd="start-of-line")
+                pane.send_keys(repeat=2)
+                pane.send_keys(copy_mode_cmd="cursor-right", target_client=name)
+                assert pane.display_message("#{copy_cursor_x}", get_text=True) == ["2"]
+                pane.send_keys(
+                    copy_mode_cmd="copy-line",
+                    copy_mode_args=("selected-#{client_pid}-",),
+                    target_client=name,
+                )
+                assert selected[-2:] == [(name, first), (name, first)]
+                assert server.cmd("list-buffers", "-F", "#{buffer_name}").stdout == [
+                    f"selected-{first}-0"
+                ]
             finally:
                 os.kill(int(first), signal.SIGCONT)
 
@@ -1055,10 +1078,13 @@ def test_send_keys_requires_attached_client(
     with pytest.raises(exc.LibTmuxException, match="no attached"):
         pane.send_keys("q", key_name=True, enter=True)
     server.bind_key("F12", "send-keys bound", key_table="root")
-    with attached_terminal(server, session, drain_output=True):
+    with attached_terminal(server, session, drain_output=True) as (client, _):
         with pytest.raises(exc.LibTmuxException, match="missing"):
             pane.send_keys("q", target_client="missing", enter=True)
-        pane.send_keys("F12", key_name=True)
+        server.set_hook(
+            "after-display-message", "display-message -p client-audit", global_=True
+        )
+        pane.send_keys("F12", target_client=client)
         retry_until(lambda: received.read_bytes().endswith(b"bound"))
     assert received.read_bytes() == b"bound"
 

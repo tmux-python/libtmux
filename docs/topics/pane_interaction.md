@@ -153,10 +153,10 @@ Client dispatch omits Enter by default. With `enter=True`, libtmux checks
 the selected process ID again before sending Enter. If the client changed,
 libtmux raises {exc}`~libtmux.exc.TmuxTransportError` and skips Enter.
 A suspended client can still match a terminal name on tmux 3.7 and later
-even when `list-clients` hides it. In that case libtmux stops the send
-with {exc}`~libtmux.exc.LibTmuxException` (`repeat count invalid`).
-Resume the client or choose a distinct terminal. A binding can finish
-asynchronously, so check its effect before retrying.
+even when `list-clients` hides it. `target_client` follows tmux's `-c`
+lookup and selects that hidden client. Resume it or use a distinct terminal
+when you meant to reach the visible client. A binding can finish asynchronously,
+so check its effect before retrying.
 
 On tmux 3.3a, older versions of libtmux warned and sent the key directly
 to the pane. Now {exc}`~libtmux.exc.VersionTooLow` stops the call before
