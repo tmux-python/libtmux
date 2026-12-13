@@ -19,6 +19,7 @@ from .formats import Format
 from .pane import Pane
 from .server import Server
 from .session import Session
+from .transaction import ResourceReceipt, TmuxTransaction
 from .window import Window
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())
@@ -27,8 +28,10 @@ __all__ = (
     "Client",
     "Format",
     "Pane",
+    "ResourceReceipt",
     "Server",
     "Session",
+    "TmuxTransaction",
     "Window",
     "__author__",
     "__copyright__",

@@ -154,6 +154,126 @@ This tears down each layer in reverse order (pane → window → session → ser
 When `kill_on_exit` is left `False`, tmux may still exit after its last session
 ends according to its [`exit-empty` option](https://man.openbsd.org/tmux.1#exit-empty).
 
+## Compensating `TmuxTransaction` scopes and plain handles
+
+Multi-step workspace builders and orchestrators rarely create one isolated
+object: they boot or connect to a server, reuse or create a session, add
+windows, split panes, and register metadata in a database. Wrapping each step in
+its own nested `with` block forces per-handle `preserve()` calls and cannot
+coalesce child teardowns when their parent session is already rolling back.
+
+{meth}`~libtmux.Server.transaction` opens a {class}`~libtmux.TmuxTransaction`
+modeled on {class}`contextlib.ExitStack` and database `BEGIN` / `commit` /
+`rollback`:
+
+- Every resource **newly created** through `tx` (`tx.connect_or_start()`,
+  `tx.get_or_create_session()`, `tx.get_or_create_window()`, `tx.new_window()`,
+  `tx.split()`) pushes an immutable {class}`~libtmux.ResourceReceipt` onto the
+  transaction's rollback stack.
+- Every **reused** or looked-up resource (`created=False`) returns a plain
+  handle and is never pushed onto the rollback stack.
+- Leaving `with server.transaction() as tx:` without calling
+  {meth}`~libtmux.TmuxTransaction.commit` unwinds all uncommitted creations in
+  parent-pruned LIFO order, while a single `tx.commit()` keeps everything
+  alive.
+
+```python
+>>> server = Server().connect_or_start()
+>>> with server.transaction() as tx:
+...     sess = tx.get_or_create_session('shared-work')
+...     win = tx.get_or_create_window(sess, 'editor')
+...     _ = tx.split(win)
+...     tx.commit()
+>>> server.has_session_strict('shared-work')
+True
+>>> try:
+...     with server.transaction() as tx2:
+...         reused = tx2.get_or_create_session('shared-work')
+...         extra = tx2.get_or_create_window(reused, 'temp-worker')
+...         raise RuntimeError('setup failed')
+... except RuntimeError:
+...     pass
+>>> [w.window_name for w in sess.windows if w.window_name == 'temp-worker']
+[]
+>>> server.has_session_strict('shared-work')
+True
+```
+
+When you only want an idempotent lookup without transactional rollback, call
+{meth}`~libtmux.Server.get_or_create_session` and
+{meth}`~libtmux.Session.get_or_create_window` directly on the server or session.
+
+## Adopting pre-existing objects
+
+To take fenced teardown responsibility for a server, session, window, or pane
+that another process created earlier, capture a
+{class}`~libtmux.ResourceReceipt` with {meth}`~libtmux.Server.adopt` and
+destroy it with {meth}`~libtmux.Server.reap` — or push it onto a transaction
+via {meth}`~libtmux.TmuxTransaction.adopt`:
+
+```python
+>>> server = Server().connect_or_start()
+>>> external = server.new_session(session_name='external-job')
+>>> receipt = server.adopt(external)
+>>> server.reap(receipt)
+True
+>>> server.has_session_strict('external-job')
+False
+```
+
+Each receipt pins `(socket_path, server_pid, server_start_time,
+@libtmux_owner_generation, kind, object_id)`. If the tmux server restarts before
+{meth}`~libtmux.Server.reap` or {meth}`~libtmux.TmuxTransaction.rollback` runs,
+tmux's queue-atomic `if-shell -F` check refuses destruction and raises
+{exc}`~libtmux.exc.StaleTmuxOwner`. When rollback encounters errors across
+multiple siblings, it finishes unwinding every remaining root before raising
+{exc}`~libtmux.exc.TransactionRollbackError` with `rollback_errors` and
+remaining uncommitted `receipts` attached.
+
+### Stateless receipts across processes
+
+Services spanning separate requests or processes (such as HTTP or MCP tool
+servers) serialize `receipt.to_dict()` to JSON and pass the reconstructed
+receipt to {meth}`~libtmux.Server.reap`:
+
+```python
+>>> import json
+>>> from libtmux import ResourceReceipt
+>>> server = Server().connect_or_start()
+>>> with server.transaction() as tx:
+...     _ = tx.new_session(session_name='stateless-job')
+...     tx.commit()
+>>> payload = json.dumps(tx.owned[0].to_dict())
+>>> server.reap(ResourceReceipt.from_dict(json.loads(payload)))
+True
+>>> server.has_session_strict('stateless-job')
+False
+```
+
+## Trade-offs and behavioral boundaries
+
+Putting multi-resource rollback in {class}`~libtmux.TmuxTransaction` while
+keeping {class}`~libtmux.Session`, {class}`~libtmux.Window`, and
+{class}`~libtmux.Pane` plain handles optimizes multi-step orchestration. Know
+the trade-offs that come with a transaction ledger:
+
+- **Routing mutations through `tx`.** Only operations invoked on `tx` (or
+  registered via `tx.adopt()`) join the rollback stack; calling
+  `sess.new_window()` directly bypasses `tx` unless adopted.
+- **Explicit `tx.commit()` by default.** Like SQLAlchemy's `Session` or
+  {class}`contextlib.ExitStack`, `commit_on_exit` defaults to `False` so an
+  early `return` before setup finishes rolls back cleanly; pass
+  `server.transaction(commit_on_exit=True)` when normal block exit should
+  commit automatically.
+- **Parent-pruned unwind.** When a newly created session and several child
+  windows and panes all roll back together, `TmuxTransaction` kills the owning
+  session in one tmux command rather than issuing redundant `kill-pane` and
+  `kill-window` commands first.
+- **Looked-up handles directly in `with`.** Entering `with` directly on an
+  unowned looked-up handle emits {exc}`FutureWarning` during the transition
+  release; use `server.reap(handle)` or `tx.adopt(handle)` when destroying a
+  pre-existing object, and see {ref}`migration`.
+
 ## Benefits
 
 Reaching for a context manager buys you a few things. Sessions, windows and

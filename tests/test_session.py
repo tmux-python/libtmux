@@ -966,11 +966,14 @@ def test_new_window_select_existing_context_exit_kills_reused_window(
     """Entering ``with`` on a reused window kills it on exit."""
     existing = session.new_window(window_name="kept", window_index="6")
 
-    with session.new_window(
-        window_name="kept" if by == "name" else None,
-        window_index="6" if by == "index" else "",
-        select_existing=True,
-    ) as reused:
+    with (
+        pytest.warns(FutureWarning, match="unowned Window"),
+        session.new_window(
+            window_name="kept" if by == "name" else None,
+            window_index="6" if by == "index" else "",
+            select_existing=True,
+        ) as reused,
+    ):
         assert reused.window_id == existing.window_id
 
     assert existing not in session.windows
