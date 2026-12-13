@@ -14,7 +14,7 @@ from libtmux import exc
 from libtmux.common import has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
 from libtmux.test.retry import retry_until
-from tests.terminal import attached_terminal
+from tests.terminal import attached_terminal, raw_pane
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
@@ -26,17 +26,15 @@ if t.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def test_send_keys(session: Session) -> None:
-    """Verify Pane.send_keys()."""
-    pane = session.active_window.active_pane
-    assert pane is not None
+def test_send_keys(session: Session, tmp_path: pathlib.Path) -> None:
+    """A literal string and a named key each get one Enter by default."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
     pane.send_keys("c-c", literal=True)
-
-    pane_contents = "\n".join(pane.cmd("capture-pane", "-p").stdout)
-    assert "c-c" in pane_contents
-
     pane.send_keys("c-a", literal=False)
-    assert "c-a" not in pane_contents, "should not print to pane"
+
+    retry_until(lambda: received.read_bytes().count(b"\r") >= 2)
+    assert received.read_bytes() == b"c-c\r\x01\r"
 
 
 def test_send_keys_raises_before_enter_on_quiet_failure(tmp_path: pathlib.Path) -> None:
@@ -79,6 +77,60 @@ def test_send_keys_text_starting_with_a_dash(
     pane.send_keys(text, literal=literal, enter=False)
 
     retry_until(lambda: text in "\n".join(pane.capture_pane()), 2, raises=True)
+
+
+@pytest.mark.parametrize("literal", [False, True], ids=["key_lookup", "literal"])
+def test_send_keys_forwards_format_flag_and_delivers_literal_input(
+    session: Session,
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+    literal: bool,
+) -> None:
+    """Check the flag on the client and the text received by the pane program."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    text = "id=#{pane_id}"
+
+    with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
+        pane.send_keys(text, literal=literal, expand_formats=True, enter=False)
+    pane.send_keys(f"id={pane.pane_id}", literal=True, enter=False)
+    (size,) = pane.display_message("#{pane_width}x#{pane_height}", get_text=True)
+    pane.send_keys(size, literal=True, enter=False)
+    pane.enter()
+
+    assert any(
+        "-F" in getattr(record, "tmux_cmd", "").split()
+        for record in caplog.records
+        if getattr(record, "tmux_subcommand", None) == "send-keys"
+    )
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    expected = f"{text}id={pane.pane_id}{pane.pane_width}x{pane.pane_height}\r"
+    assert received.read_bytes() == expected.encode()
+
+
+def test_send_keys_repeat_and_lookup(session: Session, tmp_path: pathlib.Path) -> None:
+    """Only an explicit key repeats. Literal input bypasses key lookup."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+
+    pane.send_keys("w", repeat=2, enter=False)
+    pane.send_keys(repeat=2)
+    pane.send_keys("C-a", enter=False)
+    pane.send_keys("Enter", literal=True, enter=False)
+    pane.send_keys("Enter", enter=False)
+
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    assert received.read_bytes() == b"ww\x01Enter\r"
+
+
+def test_send_keys_copy_mode_count(session: Session, tmp_path: pathlib.Path) -> None:
+    """A count with no key applies to the next copy-mode motion."""
+    pane = raw_pane(session, tmp_path / "received")
+    pane.copy_mode()
+    pane.send_keys(copy_mode_cmd="start-of-line")
+    pane.send_keys(repeat=2)
+    pane.send_keys(copy_mode_cmd="cursor-right")
+    assert pane.display_message("#{copy_cursor_x}", get_text=True) == ["2"]
 
 
 def test_send_keys_hex_keys_sends_each_byte(session: Session) -> None:

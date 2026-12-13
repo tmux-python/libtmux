@@ -164,6 +164,44 @@ show it exactly. Some of them also expand `%` as a time field, which
 Menu item names given to {meth}`~libtmux.Server.display_menu` are formats as
 well, so a name such as `#{?pane_marked,Unmark,Mark}` changes with the pane.
 
+(sending-format-values)=
+
+## Sending a value to a pane
+
+{meth}`~libtmux.Pane.send_keys` types `#{pane_id}` as written, even with
+`expand_formats=True`. To type the ID, use the value on the pane.
+
+```python
+>>> pane.send_keys(f"id={pane.pane_id}", literal=True, enter=False)
+```
+
+A program running inside the pane can read its own ID from `$TMUX_PANE`.
+See {ref}`self-location`.
+
+For a value that can change, ask tmux to render the format first.
+This example reads the current pane size and types it without pressing Enter.
+
+```python
+>>> size, = pane.display_message("#{pane_width}x#{pane_height}", get_text=True)
+>>> pane.send_keys(size, literal=True, enter=False)
+```
+
+### Search for the word under the cursor
+
+To find the next occurrence of the word under the cursor, enter
+{meth}`copy mode <libtmux.Pane.copy_mode>` and ask tmux to search forward.
+The `-X` flag sends a copy-mode command. The `-F` flag expands the search
+term using the copy-mode cursor position.
+
+Use {meth}`~libtmux.Pane.cmd` to pass the command and search term separately.
+`send_keys(copy_mode_cmd=...)` takes only the command name and ignores `cmd`.
+
+```python
+>>> pane.copy_mode()
+>>> _ = pane.cmd("send-keys", "-FX", "search-forward", "#{copy_cursor_word}")
+>>> pane.send_keys(copy_mode_cmd="cancel")
+```
+
 ## What literal means for titles
 
 A literal title is not expanded as a format. tmux still reads `#[...]` style

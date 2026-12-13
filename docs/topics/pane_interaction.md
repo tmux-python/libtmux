@@ -28,12 +28,10 @@ $ python
 
 ## Sending commands
 
-{meth}`~libtmux.Pane.send_keys` types text into the pane exactly as if you had
-typed it at the keyboard, and by default presses Enter so the shell runs it.
-That default is what you want most of the time: hand it a command string and it
-executes. The arguments below come into play only when you need to type without
-running, send characters tmux would otherwise interpret, or invoke send-keys
-purely for its flags.
+{meth}`~libtmux.Pane.send_keys` sends a command string and presses Enter by
+default. Pass `enter=False` to type without submitting the line. If tmux
+reports a failure, libtmux raises {exc}`~libtmux.exc.LibTmuxException`
+and skips Enter.
 
 ### Basic command execution
 
@@ -83,22 +81,44 @@ Pane(%... Window(@... ..., Session($... ...)))
 True
 ```
 
-### Literal mode for special characters
+(literal-mode-for-special-characters)=
 
-Both tmux and your shell interpret certain characters. Pass `literal=True` to
-send them through untouched, so a tab or escape arrives as the literal byte
-rather than a key tmux acts on.
+### Type text or press a key
 
-Literal mode bypasses tmux's key-name parsing; the shell still interprets
-the resulting text.
+By default, tmux treats a key name such as `Enter` as a keypress. To type
+the five letters and leave the cursor after them, set both `literal=True`
+and `enter=False`.
 
 ```python
->>> import time
-
->>> pane.send_keys('echo "Tab:\\tNewline:\\n"', literal=True)
-
->>> time.sleep(0.1)
+>>> pane.send_keys("Enter", literal=True, enter=False)
 ```
+
+| Argument | Effect |
+| --- | --- |
+| `literal=True` | Skip tmux key-name lookup and type the text. |
+| `enter=False` | Omit the Enter keypress that follows the input. |
+| `expand_formats=True` | Pass `-F` to tmux. Ordinary input such as `#{pane_id}` stays unchanged with either value of `literal`. |
+
+See {ref}`sending-format-values` to type a value from tmux or use a format
+in a copy-mode search.
+
+The shell still interprets the text it receives when you press Enter.
+
+### Send a key through a client
+
+On tmux 3.4 and later, `key_name=True` passes `-K`. The attached client's
+key table gets the key first. If `F12` has a binding there, tmux runs it.
+Pass `target_client` to select that client and `enter=False` to avoid a
+separate Enter in the pane.
+
+```python
+>>> def press_f12(pane, client_name):
+...     pane.send_keys("F12", key_name=True, target_client=client_name, enter=False)
+```
+
+On tmux 3.3a, libtmux warns and drops both client flags. The pane gets
+the key directly. Ordinary key names such as `C-a` work on 3.3a without
+either flag.
 
 ### Suppress shell history
 
@@ -114,23 +134,30 @@ history — useful when the command carries a secret:
 >>> time.sleep(0.1)
 ```
 
-### Flag-only invocation
+(flag-only-invocation)=
 
-Sometimes you want send-keys only for its side effects — resetting the pane or
-repeating the last key — and have no text to type. Pass `cmd=None` to invoke it
-for the flags alone:
+### Repeat input or set a copy-mode count
+
+Supply the key to repeat it. Only the first call below types anything.
+It sends `ww`. A repeat count alone sends no key and no Enter.
 
 ```python
->>> # Repeat the last key 5 times (-N 5)
->>> pane.send_keys(cmd=None, repeat=5)
-
->>> # Reset the pane to default state (-R)
->>> pane.send_keys(cmd=None, reset=True)
+>>> pane.send_keys("w", repeat=2, enter=False)
+>>> pane.send_keys(repeat=2)
 ```
 
-`cmd=None` requires at least one of `reset=True`, `repeat=N`, or
-`copy_mode_cmd=...`; calling it with no flag raises `ValueError` to
-prevent silent no-ops.
+In copy mode a count alone applies to the next motion. Here the cursor
+moves two columns to the right.
+
+```python
+>>> pane.copy_mode()
+>>> pane.send_keys(repeat=2)
+>>> pane.send_keys(copy_mode_cmd="cursor-right")
+>>> pane.send_keys(copy_mode_cmd="cancel")
+```
+
+Use `pane.send_keys(reset=True)` to reset the terminal without typing.
+Calling `pane.send_keys()` with no input or operation raises `ValueError`.
 
 ## Capturing output
 

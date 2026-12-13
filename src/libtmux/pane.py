@@ -863,29 +863,25 @@ class Pane(
         target_client: str | None = None,
         key_name: bool | None = None,
     ) -> None:
-        r"""``$ tmux send-keys`` to the pane.
+        r"""Send text or a named key with ``tmux send-keys``.
 
-        A leading space character is added to cmd to avoid polluting the
-        user's history.
-
-        When ``cmd`` is omitted (``None``), the wrapper emits a flag-only
-        invocation — useful with ``reset=True`` or ``repeat=N`` to invoke
-        tmux's deliberate ``count == 0`` branch in ``cmd-send-keys.c`` that
-        runs the flag effect without sending any keys. In flag-only mode,
-        ``enter`` is forced ``False`` (no keys → no Enter).
+        tmux looks up a key name such as ``C-a`` before treating the string
+        as text. Pass ``literal=True`` to type the three characters. Pass
+        ``enter=False`` to leave the input at the prompt.
 
         Parameters
         ----------
         cmd : str | None, optional
-            Text or input into pane. ``None`` for flag-only invocation
-            (requires ``reset``, ``repeat``, or ``copy_mode_cmd`` to be set).
+            A single key or string. Omit it to reset the terminal, set a
+            copy-mode count or run a copy-mode command.
 
             .. versionchanged:: 0.57
 
                Now optional. ``None`` triggers tmux's flag-only path.
         enter : bool, optional
-            Send Enter after the input. When omitted, Enter is sent unless
-            ``hex_keys`` is set, so hex bytes arrive alone.
+            Press Enter after a successful send. Defaults to true for
+            ordinary strings and false for hex bytes. A flag-only call
+            or copy-mode command never adds Enter.
         suppress_history : bool, optional
             Prepend a space to command to suppress shell history, default False.
 
@@ -893,22 +889,29 @@ class Pane(
 
                Default changed from True to False.
         literal : bool, optional
-            Send keys literally, default False.
+            Type key names such as ``Enter`` as text. Set ``enter=False`` to
+            omit the final Enter keypress.
         reset : bool, optional
             Reset terminal state before sending keys (``-R`` flag).
 
             .. versionadded:: 0.56
         copy_mode_cmd : str, optional
-            Send a command to copy mode instead of keys (``-X`` flag).
-            When set, *cmd* is ignored.
+            Send a single copy-mode command name (``-X`` flag). This ignores
+            *cmd*. For commands with arguments, such as ``search-forward``,
+            use :meth:`cmd`. See :ref:`sending-format-values`.
 
             .. versionadded:: 0.56
         repeat : int, optional
-            Repeat count for the key (``-N`` flag).
+            Repeat the supplied input (``-N``). Without a key, this sends
+            no ordinary input. In copy mode it sets the count for the
+            next command.
 
             .. versionadded:: 0.56
         expand_formats : bool, optional
-            Expand tmux format strings in keys (``-F`` flag).
+            Pass ``-F`` to tmux. Ordinary input such as ``#{pane_id}`` stays
+            unchanged with either setting of *literal*. To type a computed
+            value, render it with :meth:`display_message` and
+            ``get_text=True`` first.
 
             .. versionadded:: 0.56
         hex_keys : bool, optional
@@ -921,7 +924,10 @@ class Pane(
 
             .. versionadded:: 0.56
         key_name : bool, optional
-            Handle keys as key names (``-K`` flag). Requires tmux 3.4+.
+            Route keys through a client's key table (``-K``). Use
+            ``enter=False`` to avoid a separate Enter in the pane.
+            On tmux 3.3a, libtmux warns and drops ``-K`` and ``-c``,
+            so the key goes to the pane.
 
             .. versionadded:: 0.56
 
@@ -949,8 +955,9 @@ class Pane(
         Hello world
         $
 
-        Flag-only invocation — reset terminal state without sending any keys:
+        Type two letters, then reset the terminal without pressing Enter.
 
+        >>> pane.send_keys("w", repeat=2, enter=False)
         >>> pane.send_keys(reset=True)
         """
         if enter is _ENTER_DEFAULT:
