@@ -13,6 +13,23 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### What's new
+
+#### `FutureWarning` and `kill_on_exit` on unowned context-manager handles (#963)
+
+{class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
+expose {attr}`~libtmux.Session.created` (`True` when returned by
+{meth}`Server.new_session() <libtmux.Server.new_session>`, newly created
+{meth}`Session.new_window() <libtmux.Session.new_window>`,
+{meth}`Window.split() <libtmux.Window.split>`,
+{meth}`Pane.split() <libtmux.Pane.split>`, or
+{meth}`Pane.new_pane() <libtmux.Pane.new_pane>`) and accept `kill_on_exit` to
+control `with` teardown explicitly. Entering `with` on a looked-up or
+`select_existing=True` reused handle without `kill_on_exit` emits a
+{class}`FutureWarning`. {meth}`Session.__exit__() <libtmux.Session.__exit__>`
+also targets `session_id` rather than `session_name` when `session_id` is set.
+See {doc}`migration`.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)

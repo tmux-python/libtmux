@@ -102,6 +102,12 @@ sections below for detailed migration examples and code samples.
 | `str_from_console()` | 0.42.0 (2025-02-02) | Use `text=True` in subprocess |
 | `common.which()` | 0.12.0 (2022-07-13) | Use `shutil.which()` |
 
+### Upcoming Default Behavior Changes
+
+| Method | Current Default | Planned Default | Warns Since | Migration |
+|--------|-----------------|-----------------|-------------|-----------|
+| `{Session, Window, Pane}.__exit__()` on looked-up or reused handles | Kills the object (`_(FutureWarning)_` on `__enter__`) | Leaves unowned objects running (`kill_on_exit=None` follows `handle.created`) | 0.72.0 | Pass `kill_on_exit=True` to keep teardown, or `kill_on_exit=False` to preserve now |
+
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
@@ -117,6 +123,60 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.72.0: Context-manager ownership warning on unowned handles (#959)
+
+### `Session`, `Window`, and `Pane` warn before preserving unowned handles on `with` exit (#804, #925, #959)
+
+{class}`~libtmux.Session`, {class}`~libtmux.Window`, and {class}`~libtmux.Pane`
+record whether the handle created its tmux object (`handle.created`) and accept
+`kill_on_exit: bool | None = None`. Handles returned by
+{meth}`Server.new_session() <libtmux.Server.new_session>`, newly created
+{meth}`Session.new_window() <libtmux.Session.new_window>`,
+{meth}`Window.split() <libtmux.Window.split>`,
+{meth}`Pane.split() <libtmux.Pane.split>`, and
+{meth}`Pane.new_pane() <libtmux.Pane.new_pane>` carry `created == True` and
+continue to kill on `with` exit without warning.
+
+Entering `with` on a looked-up (`server.sessions`, `from_session_id()`,
+`from_env()`) or reused (`new_window(..., select_existing=True)`) handle with
+`kill_on_exit=None` now emits a `FutureWarning` ahead of leaving unowned
+objects running by default in 0.73.0. `Session.__exit__` also checks
+`session_id` rather than `session_name` when `session_id` is available.
+
+**Who is affected:** test suites or scripts wrapping looked-up or
+`select_existing=True` handles in `with` blocks. Pass `kill_on_exit=True` when
+teardown is intended, or `kill_on_exit=False` to preserve the existing object
+now.
+
+**Before:**
+
+```python
+# Looked-up handle implicitly killed the shared session on exit:
+with server.sessions.get(session_name="shared") as shared:
+    shared.new_window(window_name="probe")
+```
+
+**After:**
+
+```python
+>>> shared_src = server.new_session(session_name="mig-shared")
+>>> borrowed = server.sessions.get(session_id=shared_src.session_id)
+>>> borrowed.created
+False
+>>> borrowed.kill_on_exit = False
+>>> with borrowed:
+...     _ = borrowed.new_window(window_name="probe")
+>>> shared_src in server.sessions
+True
+>>> disposable = server.new_session(session_name="mig-temp")
+>>> disposable.created
+True
+>>> with disposable:
+...     assert disposable in server.sessions
+>>> disposable in server.sessions
+False
+```
 
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
