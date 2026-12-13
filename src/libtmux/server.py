@@ -28,7 +28,7 @@ from libtmux._internal.env import (
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
-from libtmux._internal.support.capabilities import capability_since
+from libtmux._internal.support.capabilities import Daemon, capability_since
 from libtmux._internal.types import StrPath
 from libtmux.client import Client
 from libtmux.common import (
@@ -36,8 +36,10 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _literal,
+    _raise_if_command_failed,
     _raise_if_unusable_tmux,
     _resolve_timeout,
+    _tmux_version_key,
     _validate_timeout,
     get_version,
     has_gte_version,
@@ -71,6 +73,13 @@ if t.TYPE_CHECKING:
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+
+# if-shell parses a tmux command string. Double quotes keep separators and
+# whitespace intact, but tmux still expands variables, tildes and escapes.
+_COMMAND_ESCAPES = str.maketrans(
+    {"\\": r"\\", '"': r"\"", "$": r"\$", "~": r"\~", "\n": r"\n", "\r": r"\r"}
+)
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -1140,6 +1149,43 @@ class Server(
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
         )
+
+    def _get_daemon(self) -> Daemon:
+        """Read the connected server without running display-message hooks."""
+        # Expand in the current client's context. list-commands prints one
+        # line for send-keys and has no after-list-commands hook.
+        probe = self.cmd(
+            "-N",
+            "run-shell",
+            "-C",
+            "list-commands -F '#{pid}-#{client_pid}-#{version}' send-keys",
+        )
+        _raise_if_command_failed(probe, "run-shell")
+        if len(probe.stdout) == 1:
+            pid, _, rest = probe.stdout[0].partition("-")
+            client_pid, _, version = rest.partition("-")
+            if pid.isdecimal() and version:
+                try:
+                    _tmux_version_key(version)
+                except ValueError as error:
+                    raise exc.VersionTooLow(str(error)) from error
+                return Daemon(pid, version, client_pid)
+        msg = "tmux did not report a daemon version"
+        raise exc.LibTmuxException(msg)
+
+    def _cmd_on_daemon(self, daemon: Daemon, cmd: str, *args: str) -> None:
+        """Run the command only inside the branch that checked its destination."""
+        identity = f"{daemon.pid}-{daemon.version}"
+        condition = "#{==:#{pid}-#{version}," + identity + "}"
+        # An alias can replace if-shell with a no-op. Keep both the command
+        # and its confirmation in the true branch, never after if-shell.
+        words = " ".join('"' + arg.translate(_COMMAND_ESCAPES) + '"' for arg in args)
+        branch = f"{cmd} {words} ; list-commands -F '#{{pid}}-#{{version}}' {cmd}"
+        proc = self.cmd("-N", "if-shell", "-F", condition, branch)
+        _raise_if_command_failed(proc, cmd)
+        if proc.stdout != [identity]:
+            msg = "tmux daemon changed before dispatch or did not confirm the command"
+            raise exc.TmuxTransportError(msg, subcommand=cmd)
 
     @property
     def attached_sessions(self) -> list[Session]:

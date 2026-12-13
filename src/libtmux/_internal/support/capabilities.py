@@ -19,7 +19,8 @@ import json
 import typing as t
 from dataclasses import dataclass
 
-from libtmux.common import TMUX_MIN_VERSION
+from libtmux import exc
+from libtmux.common import TMUX_MIN_VERSION, _tmux_version_key
 
 SCHEMA = "libtmux-capabilities/1"
 PORT = "py"
@@ -96,6 +97,30 @@ class Capability:
             for command in self.commands
         ]
         return entry
+
+
+class Daemon(t.NamedTuple):
+    """The connected server and its choice of current client for one operation."""
+
+    pid: str
+    version: str
+    current_client_pid: str
+
+    def supports(self, capability: str) -> bool:
+        """Compare the daemon with the first release of this capability."""
+        return _tmux_version_key(self.version) >= _tmux_version_key(
+            capability_since(capability)
+        )
+
+    def require(self, capability: str) -> None:
+        """Fail before dispatch when the daemon lacks the requested feature."""
+        if not self.supports(capability):
+            feature = get(capability)
+            msg = (
+                f"{feature.name} requires tmux {feature.since} or newer "
+                f"(daemon {self.version})"
+            )
+            raise exc.VersionTooLow(msg)
 
 
 CAPABILITIES: tuple[Capability, ...] = (
@@ -230,8 +255,7 @@ def get(capability_id: str) -> Capability:
 def capability_since(capability_id: str) -> str:
     """Return the first tmux release that has *capability_id*.
 
-    Gates pass the result to :func:`libtmux.common.has_gte_version`, so the
-    release a gate compares against lives in the table and nowhere else.
+    The runtime gate and the compatibility table use the same release.
 
     Raises
     ------

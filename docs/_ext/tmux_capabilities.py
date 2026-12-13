@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import inspect
 import pathlib
-import re
 import typing as t
 from dataclasses import dataclass
 
@@ -28,6 +27,7 @@ from sphinx.util.docutils import SphinxDirective
 from sphinx_ux_badges import SAB, build_badge
 
 from libtmux._internal.support import capabilities as support_capabilities
+from libtmux.common import _tmux_version_key as tmux_version_key
 
 if t.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -77,10 +77,6 @@ LEGEND_ORDER: tuple[CellState, ...] = (
     "refused",
 )
 
-_VERSION_RE: t.Final[re.Pattern[str]] = re.compile(
-    r"^(?:next-(0|[1-9]\d*)\.(0|[1-9]\d*)|(0|[1-9]\d*)\.(0|[1-9]\d*)([a-z]?)(?:-rc(\d*))?)$",
-)
-
 
 @dataclass(frozen=True, slots=True)
 class ReleaseColumn:
@@ -99,53 +95,6 @@ class ReleaseColumn:
     key: str
     label: str
     title: str
-
-
-def tmux_version_key(version: str) -> tuple[int, int, int, int, int]:
-    """Return a sortable key in tmux's release order.
-
-    Orders ``next-X.Y < X.Y-rc < X.Y-rcN < X.Y < X.Ya`` and rejects strings
-    tmux never prints.
-
-    Parameters
-    ----------
-    version : str
-        tmux release identifier such as ``"3.2a"``, ``"3.7"``, ``"3.8-rc1"``,
-        or ``"next-3.9"``.
-
-    Returns
-    -------
-    tuple[int, int, int, int, int]
-        Sortable tuple ``(major, minor, stage, rc_number, patch_letter)``.
-
-    Raises
-    ------
-    ValueError
-        If *version* does not match tmux's release grammar.
-
-    Examples
-    --------
-    >>> versions = ["3.7a", "3.7", "3.7-rc2", "3.7-rc", "next-3.7"]
-    >>> sorted(versions, key=tmux_version_key)
-    ['next-3.7', '3.7-rc', '3.7-rc2', '3.7', '3.7a']
-    """
-    match = _VERSION_RE.match(version.strip())
-    if match is None:
-        msg = f"Not a tmux release string: {version!r}"
-        raise ValueError(msg)
-    if match.group(1) is not None:
-        return (int(match.group(1)), int(match.group(2)), 0, 0, 0)
-    major = int(match.group(3))
-    minor = int(match.group(4))
-    patch = match.group(5)
-    rc_digits = match.group(6)
-    letter = ord(patch) - ord("a") + 1 if patch else 0
-    if rc_digits is not None:
-        if letter:
-            msg = f"Release candidate cannot carry a patch letter: {version!r}"
-            raise ValueError(msg)
-        return (major, minor, 1, int(rc_digits) if rc_digits else 0, 0)
-    return (major, minor, 2, 0, letter)
 
 
 def resolve_versions(

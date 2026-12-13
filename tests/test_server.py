@@ -27,7 +27,7 @@ from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
-from libtmux.common import tmux_cmd
+from libtmux.common import get_version_str, tmux_cmd
 from libtmux.constants import Forward, PaneDirection
 from libtmux.pane import Pane
 from libtmux.server import Server
@@ -986,6 +986,70 @@ def test_tmux_bin_custom_path(caplog: pytest.LogCaptureFixture) -> None:
     finally:
         if s.is_alive():
             s.kill()
+
+
+def test_daemon_version_uses_the_socket(server: Server, tmp_path: pathlib.Path) -> None:
+    """Offline diagnostics can disagree with the daemon on the selected socket."""
+    client = tmp_path / "tmux-client"
+    client.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = -V ]; then echo "tmux 99.0"; exit 0; fi\n'
+        'exec tmux "$@"\n'
+    )
+    client.chmod(0o700)
+    other = Server(socket_name=server.socket_name, tmux_bin=client)
+    assert get_version_str(tmux_bin=other.tmux_bin) == "99.0"
+    with pytest.raises(exc.LibTmuxException):
+        other._get_daemon()
+    assert not server.is_alive()
+
+    server.new_session("live")
+    expected = server.cmd("display-message", "-p", "#{version}").stdout
+    assert [other._get_daemon().version] == expected
+    assert get_version_str(tmux_bin=other.tmux_bin) == "99.0"
+
+
+def test_daemon_replacement_stops_dispatch(server: Server) -> None:
+    """A replacement at the same socket must not receive the first server's command."""
+    server.new_session("first")
+    first = server._get_daemon()
+    server.kill()
+    retry_until(lambda: not server.is_alive())
+    server.new_session("replacement")
+    second = server._get_daemon()
+
+    assert second.pid != first.pid
+    with pytest.raises(exc.TmuxTransportError, match="changed before dispatch"):
+        server._cmd_on_daemon(first, "set-option", "-g", "@sent", "wrong")
+    assert server.cmd("show-options", "-gqv", "@sent").stdout == []
+    server._cmd_on_daemon(second, "set-option", "-g", "@sent", "right")
+    assert server.cmd("show-options", "-gqv", "@sent").stdout == ["right"]
+
+
+def test_daemon_guard_cannot_skip_the_check(server: Server) -> None:
+    """An empty if-shell alias must disable the send along with its check."""
+    server.new_session("checked")
+    daemon = server._get_daemon()
+    alias = server.cmd("set-option", "-g", "command-alias[99]", "if-shell=")
+    assert alias.returncode == 0
+
+    with pytest.raises(exc.TmuxTransportError, match="confirm"):
+        server._cmd_on_daemon(daemon, "set-option", "-g", "@sent", "wrong")
+    assert server.cmd("show-options", "-gqv", "@sent").stdout == []
+
+
+def test_daemon_probe_skips_user_hooks(session: Session) -> None:
+    """Only the explicit control commands should fire the hooks."""
+    server = session.server
+    server.set_hook("after-display-message", "set-option -ag @after x", global_=True)
+    errors = server.cmd("set-hook", "-g", "command-error", "set-option -ag @error y")
+    server._get_daemon()
+
+    server.cmd("display-message", "-p", "control")
+    assert server.cmd("show-options", "-gqv", "@after").stdout == ["x"]
+    if errors.returncode == 0:
+        assert server.cmd("kill-session", "-t", "=absent").returncode != 0
+        assert server.cmd("show-options", "-gqv", "@error").stdout == ["y"]
 
 
 def test_tmux_bin_invalid_path() -> None:
