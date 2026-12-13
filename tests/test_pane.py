@@ -1082,7 +1082,7 @@ def test_send_keys_requires_attached_client(
         with pytest.raises(exc.LibTmuxException, match="missing"):
             pane.send_keys("q", target_client="missing", enter=True)
         server.set_hook(
-            "after-display-message", "display-message -p client-audit", global_=True
+            "after-display-message", "display-message -p 'wrong\\t123'", global_=True
         )
         pane.send_keys("F12", target_client=client)
         retry_until(lambda: received.read_bytes().endswith(b"bound"))
