@@ -22,6 +22,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _raise_if_command_failed,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -926,6 +927,8 @@ class Pane(
 
         Raises
         ------
+        :exc:`~libtmux.exc.LibTmuxException`
+            If the tmux client fails. A failed text send skips Enter.
         ValueError
             If ``cmd`` is ``None`` and no flag-only path is selected
             (``reset``, ``repeat``, or ``copy_mode_cmd``).
@@ -1003,7 +1006,7 @@ class Pane(
                     "reset=True, repeat=N, copy_mode_cmd=..."
                 )
                 raise ValueError(msg)
-            raise_if_stderr(self.cmd("send-keys", *tmux_args), "send-keys")
+            _raise_if_command_failed(self.cmd("send-keys", *tmux_args), "send-keys")
             return
         else:
             # tmux reads one byte per argument under -H.
@@ -1014,7 +1017,7 @@ class Pane(
             )
             proc = self.cmd("send-keys", *tmux_args, "--", *keys)
 
-        raise_if_stderr(proc, "send-keys")
+        _raise_if_command_failed(proc, "send-keys")
 
         if enter and copy_mode_cmd is None:
             self.enter()
@@ -1842,7 +1845,7 @@ class Pane(
 
         ``$ tmux send-keys`` send Enter to the pane.
         """
-        raise_if_stderr(self.cmd("send-keys", "Enter"), "send-keys")
+        _raise_if_command_failed(self.cmd("send-keys", "Enter"), "send-keys")
         return self
 
     def display_popup(
