@@ -2495,7 +2495,9 @@ def test_client_session_target_exact(
     for exact in (True, False):
         with pytest.raises(exc.LibTmuxException):
             getattr(server, method)("foo", exact=exact)
-    assert seen == ["=foo", "foo"]
+        with pytest.raises(exc.LibTmuxException):
+            getattr(server, method)("foo;", exact=exact)
+    assert seen == ["=foo", r"=foo\;", "foo", r"foo\;"]
 
 
 @pytest.mark.parametrize("method", ["switch_client", "attach_session"])
@@ -2508,6 +2510,36 @@ def test_client_session_prefix_match_warns(server: Server, method: str) -> None:
         pytest.raises(exc.LibTmuxException),
     ):
         getattr(server, method)("foo")
+
+
+def test_replace_session_checks_the_creation_socket(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session on an inherited socket cannot authorize or receive removal."""
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    resolve_socket_path("default").parent.mkdir(mode=0o700)
+    with (
+        Server(
+            socket_path=resolve_socket_path("default"),
+            config_file=os.devnull,
+            kill_on_exit=True,
+        ) as default,
+        Server(
+            socket_path=tmp_path / "work", config_file=os.devnull, kill_on_exit=True
+        ) as work,
+    ):
+        held = work.new_session("worker;")
+        default.new_session("seed")
+        monkeypatch.setenv("TMUX", f"{work.socket_path},1,0")
+        server = Server(config_file=os.devnull)
+
+        created = server.new_session("worker;", kill_session=True)
+
+        assert default.has_session("worker;")
+        assert created.pid != held.pid
+        assert created.cmd("display-message", "-p", "#{pid}").stdout == [created.pid]
+        assert work.has_session("worker;")
 
 
 def test_new_session_kill_session_matches_name_exactly(

@@ -7,10 +7,12 @@ libtmux.server
 
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import typing as t
@@ -19,6 +21,7 @@ import warnings
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.env import (
+    DEFAULT_SOCKET_NAME,
     TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
@@ -1181,7 +1184,7 @@ class Server(
         if exact:
             target_session = f"={target_session}"
 
-        proc = self.cmd("has-session", target=target_session)
+        proc = self.cmd("has-session", target=escape_trailing_separator(target_session))
 
         return bool(not proc.returncode)
 
@@ -1229,14 +1232,13 @@ class Server(
         ``exact=None`` behaves like ``False`` and warns only when the bare name
         has no exact match but tmux would still resolve it.
         """
-        if isinstance(target_session, int) or target_session.startswith(("$", "=")):
+        if isinstance(target_session, int):
             return target_session
-        if exact:
-            return f"={target_session}"
-        if exact is False:
-            return target_session
-        if self.has_session(target_session, exact=True):
-            return f"={target_session}"
+        target = escape_trailing_separator(target_session)
+        if target_session.startswith(("$", "=")) or exact is False:
+            return target
+        if exact or self.has_session(target_session, exact=True):
+            return f"={target}"
         if self.has_session(target_session, exact=False):
             warnings.warn(
                 f"session target {target_session!r} matches by prefix or "
@@ -1245,8 +1247,41 @@ class Server(
                 FutureWarning,
                 stacklevel=3,
             )
-            return target_session
-        return f"={target_session}"
+            return target
+        return f"={target}"
+
+    @staticmethod
+    def _duplicate_session_name(name: str, proc: tmux_cmd) -> str | None:
+        """Accept only a duplicate diagnostic for a known spelling of ``name``."""
+        if not proc.returncode or proc.stdout or len(proc.stderr) != 1:
+            return None
+        # Some daemons double backslashes or escape dollars before variable
+        # names. Only new-session knows which spelling it would store.
+        doubled = name.replace("\\", "\\\\")
+        legacy = re.sub(r"\$(?=[a-zA-Z_{])", r"\\$", doubled)
+        for stored in (name, doubled, legacy):
+            if proc.stderr[0] == f"duplicate session: {stored}":
+                return stored
+        return None
+
+    def _session_replacement_target(self, stored: str) -> tuple[str, str]:
+        """Resolve a stored name to an ID and guard it against later changes."""
+        match = "#{==:#{session_name}," + _literal(stored) + "}"
+        proc = self.cmd(
+            "list-sessions", "-F", "#{pid}:#{start_time}:#{session_id}", "-f", match
+        )
+        raise_if_stderr(proc, "list-sessions")
+        if (
+            proc.returncode
+            or len(proc.stdout) != 1
+            or not re.fullmatch(r"[0-9]+:[0-9]+:\$[0-9]+", proc.stdout[0])
+        ):
+            msg = "tmux did not identify a unique session"
+            raise exc.LibTmuxException(msg, subcommand="list-sessions")
+        identity = proc.stdout[0]
+        target = identity.rsplit(":", 1)[1]
+        same = "#{==:#{pid}:#{start_time}:#{session_id}," + identity + "}"
+        return target, "#{&&:" + same + "," + match + "}"
 
     def kill_session(
         self,
@@ -3149,10 +3184,11 @@ class Server(
         Other Parameters
         ----------------
         kill_session : bool, optional
-            Kill current session if ``$ tmux has-session``.
-            Useful for testing workspaces. Needs a plain ``str``
-            *session_name*; with a :class:`~libtmux.Format` it raises
-            :exc:`ValueError`.
+            Replace the session with this exact name, keeping the daemon
+            alive even for its last session. A name such as ``$0`` is literal
+            even when another session has that ID. If creation fails after
+            removal, the old session is lost. Requires a plain ``str`` name.
+            Passing a :class:`~libtmux.Format` raises :exc:`ValueError`.
         start_directory : str, PathLike or Format, optional
             specifies the working directory in which the
             new session is created.
@@ -3219,34 +3255,34 @@ class Server(
             )
             raise ValueError(msg)
 
+        # Creation ignores an inherited TMUX. Use that same socket for the
+        # duplicate check and the returned handle without changing the caller.
+        creator = self
+        if not self.socket_path and not self.socket_name and os.environ.get(TMUX):
+            creator = copy.copy(self)
+            creator.socket_name = DEFAULT_SOCKET_NAME
+
         # A Format's name is known only after tmux expands it; tmux validates
         # it then and refuses a duplicate itself.
+        replace_existing: str | None = None
+        literal_name: str | None = None
         if isinstance(session_name, str):
             session_check_name(session_name)
-
-            if self.has_session(session_name):
-                if kill_session:
-                    proc = self.cmd("kill-session", target=f"={session_name}")
-                    raise_if_stderr(proc, "kill-session")
-                    logger.info(
-                        "existing session killed",
-                        extra=object_extra(
-                            "kill-session",
-                            socket=self.socket_path or self.socket_name,
-                            session=session_name,
-                        ),
-                    )
-                else:
+            # Even an exact target can select an ID ($0) or an attached
+            # client (/dev/pts/0). Let tmux check these names at creation.
+            if any(char in session_name for char in "$/\\"):
+                literal_name = session_name
+            elif creator.has_session(session_name):
+                if not kill_session:
                     msg = f"Session named {session_name} exists"
-                    raise exc.TmuxSessionExists(
-                        msg,
-                    )
+                    raise exc.TmuxSessionExists(msg)
+                replace_existing = session_name
 
         logger.debug(
             "creating session",
             extra=object_extra(
                 "new-session",
-                socket=self.socket_path or self.socket_name,
+                socket=creator.socket_path or creator.socket_name,
                 session=None if session_name is None else str(session_name),
             ),
         )
@@ -3304,18 +3340,76 @@ class Server(
             if window_command:
                 tmux_args += (escape_trailing_separator(window_command),)
 
-            if not attach:
-                if self._timeout is not None:
-                    _ensure_server_cmd_supports_timeout(self)
-                proc = self.cmd("new-session", *tmux_args)
-            elif _should_omit_unbounded_timeout(self):
-                proc = self.cmd("new-session", *tmux_args)
+            def run(command: str, *args: str | int) -> tmux_cmd:
+                if not attach:
+                    if self._timeout is not None:
+                        _ensure_server_cmd_supports_timeout(creator)
+                    return creator.cmd(command, *args)
+                if _should_omit_unbounded_timeout(creator):
+                    return creator.cmd(command, *args)
+                return creator.cmd(command, *args, timeout=None)
+
+            removed = "libtmux-session-removed"
+            changed = "libtmux-session-changed"
+            if replace_existing is not None:
+                # A second client can reach an exiting daemon after its last
+                # session closes. The marker identifies which command failed.
+                proc = run(
+                    "kill-session",
+                    "-t",
+                    escape_trailing_separator(f"={replace_existing}"),
+                    ";",
+                    "display-message",
+                    "-p",
+                    removed,
+                    ";",
+                    "new-session",
+                    *tmux_args,
+                )
             else:
-                proc = self.cmd("new-session", *tmux_args, timeout=None)
+                proc = run("new-session", *tmux_args)
+            if literal_name is not None and (
+                stored := creator._duplicate_session_name(literal_name, proc)
+            ):
+                if not kill_session:
+                    msg = f"Session named {literal_name} exists"
+                    raise exc.TmuxSessionExists(msg)
+                replace_existing = literal_name
+                target, guard = creator._session_replacement_target(stored)
+                proc = run(
+                    "if-shell",
+                    "-F",
+                    "-t",
+                    target,
+                    guard,
+                    f"kill-session -t '{target}' ; display-message -p {removed}",
+                    f"display-message -p {changed}",
+                    ";",
+                    "new-session",
+                    *tmux_args,
+                )
 
+            output = proc.stdout
+            if replace_existing is not None:
+                if not output or output[0] not in (removed, changed):
+                    raise_if_stderr(proc, "kill-session")
+                    msg = "tmux did not confirm session removal"
+                    raise exc.LibTmuxException(msg, subcommand="kill-session")
+                if output[0] == removed:
+                    logger.info(
+                        "existing session killed",
+                        extra=object_extra(
+                            "kill-session",
+                            socket=creator.socket_path or creator.socket_name,
+                            session=replace_existing,
+                        ),
+                    )
+                output = output[1:]
             raise_if_stderr(proc, "new-session")
-
-            session_stdout = proc.stdout[0]
+            if replace_existing is not None and (proc.returncode != 0 or not output):
+                msg = "tmux did not confirm creation of the replacement session"
+                raise exc.LibTmuxException(msg, subcommand="new-session")
+            session_stdout = output[0]
 
         finally:
             if env:
@@ -3323,13 +3417,13 @@ class Server(
 
         session_data = parse_output(session_stdout, "list-sessions", tmux_version)
 
-        session = Session(server=self, **session_data)
+        session = Session(server=creator, **session_data)
 
         logger.info(
             "session created",
             extra=object_extra(
                 "new-session",
-                socket=self.socket_path or self.socket_name,
+                socket=creator.socket_path or creator.socket_name,
                 session=session.session_name,
                 target=session.session_id,
             ),
