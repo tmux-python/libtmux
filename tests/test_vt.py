@@ -589,8 +589,8 @@ def test_vt_interactive_picker_lifecycle(
     vt_snapshot: SnapshotAssertion,
 ) -> None:
     """Interactive TUI lifecycle: attach, navigate, paste, resize, and exit."""
-    from libvt.input import KeyEvent, PasteEvent
-    from libvt.modes import Mode
+    from libvt.input import Key, Paste
+    from libvt.modes import DecMode
     from libvt.testing import serialize_vt_snapshot, vt_screen
 
     scrubs = [
@@ -612,43 +612,46 @@ def test_vt_interactive_picker_lifecycle(
     async def _exercise() -> None:
         async with vt_observer(history_lines=0) as observer:
             handle = await observer.watch_pane(pane)
-            pre_launch = handle.snapshot()
-            assert pre_launch.active_is_alt is False
+            pre_launch = handle.frame
+            assert pre_launch.buffer_kind == "primary"
 
             await handle.send_input("g")
-            start_snap = await handle.wait_until(
-                lambda snap: snap.active_is_alt and "scheduler" in snap.text
+            start_frame = await handle.wait_until(
+                lambda frame: (
+                    frame.buffer_kind == "alternate" and "scheduler" in frame.text
+                )
             )
-            assert start_snap.active_is_alt is True
-            assert start_snap.cursor.visible is False
-            assert start_snap[2, 2].style.reverse is True
-            assert start_snap[3, 2].style.reverse is False
-            assert vt_screen(start_snap, scrubbers=scrubs) == vt_snapshot(
+            assert start_frame.buffer_kind == "alternate"
+            assert start_frame.cursor is not None
+            assert start_frame.cursor.visible is False
+            assert start_frame[2, 2].style.reverse is True
+            assert start_frame[3, 2].style.reverse is False
+            assert vt_screen(start_frame, scrubbers=scrubs) == vt_snapshot(
                 name="picker_initial"
             )
 
-            await handle.send_input(KeyEvent("down"))
-            nav_snap = await handle.wait_until(lambda snap: snap[3, 2].style.reverse)
-            assert nav_snap[2, 2].style.reverse is False
-            assert nav_snap[3, 2].style.reverse is True
-            assert vt_screen(nav_snap, scrubbers=scrubs) == vt_snapshot(
+            await handle.send_input(Key("down"))
+            nav_frame = await handle.wait_until(lambda frame: frame[3, 2].style.reverse)
+            assert nav_frame[2, 2].style.reverse is False
+            assert nav_frame[3, 2].style.reverse is True
+            assert vt_screen(nav_frame, scrubbers=scrubs) == vt_snapshot(
                 name="picker_navigated"
             )
 
-            await handle.send_input(PasteEvent("work"))
-            filtered_snap = await handle.wait_until(
-                lambda snap: (
-                    "Filter: work" in snap.text and "scheduler" not in snap.text
+            await handle.send_input(Paste("work"))
+            filtered_frame = await handle.wait_until(
+                lambda frame: (
+                    "Filter: work" in frame.text and "scheduler" not in frame.text
                 )
             )
-            assert filtered_snap[2, 2].style.reverse is True
-            assert Mode.BRACKETED_PASTE in filtered_snap.modes
+            assert filtered_frame[2, 2].style.reverse is True
+            assert DecMode.BRACKETED_PASTE in filtered_frame.modes
             observed_serialized = serialize_vt_snapshot(
-                filtered_snap,
+                filtered_frame,
                 scrubbers=filtered_scrubs,
             )
             captured_serialized = serialize_vt_snapshot(
-                pane,
+                pane.capture_vt(history_lines=0).frame,
                 scrubbers=filtered_scrubs,
             )
             if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
@@ -666,35 +669,39 @@ def test_vt_interactive_picker_lifecycle(
                 )
 
             win.resize(height=6, width=34)
-            resized_snap = await handle.wait_until(
-                lambda snap: snap.cols == 34 and snap[0, 33].text == "┐"
+            resized_frame = await handle.wait_until(
+                lambda frame: frame.cols == 34 and frame[0, 33].text == "┐"
             )
-            assert resized_snap.cols == 34
-            assert resized_snap.active_is_alt is True
+            assert resized_frame.cols == 34
+            assert resized_frame.buffer_kind == "alternate"
+            assert resized_frame.cursor is not None
             assert (
-                resized_snap.cursor.row,
-                resized_snap.cursor.col,
-                resized_snap.cursor.visible,
+                resized_frame.cursor.row,
+                resized_frame.cursor.col,
+                resized_frame.cursor.visible,
             ) == (5, 33, False)
-            assert resized_snap[2, 2].style.reverse is True
+            assert resized_frame[2, 2].style.reverse is True
             if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
-                assert Mode.BRACKETED_PASTE in resized_snap.modes
+                assert DecMode.BRACKETED_PASTE in resized_frame.modes
             else:
                 # Native resize recapture on tmux < 3.7 omits #{bracket_paste_flag}.
-                assert Mode.BRACKETED_PASTE not in resized_snap.modes
+                assert DecMode.BRACKETED_PASTE not in resized_frame.modes
             assert vt_screen(
-                resized_snap,
+                resized_frame,
                 region=(0, 6, 0, 34),
                 scrubbers=scrubs,
             ) == vt_snapshot(name="picker_filtered_resized")
 
-            await handle.send_input(KeyEvent("enter"))
-            finish_snap = await handle.wait_until(
-                lambda snap: not snap.active_is_alt and "selected=worker" in snap.text
+            await handle.send_input(Key("enter"))
+            finish_frame = await handle.wait_until(
+                lambda frame: (
+                    frame.buffer_kind != "alternate" and "selected=worker" in frame.text
+                )
             )
-            assert finish_snap.active_is_alt is False
-            assert finish_snap.cursor.visible is True
-            assert Mode.BRACKETED_PASTE not in finish_snap.modes
-            assert "selected=worker" in finish_snap.text
+            assert finish_frame.buffer_kind == "primary"
+            assert finish_frame.cursor is not None
+            assert finish_frame.cursor.visible is True
+            assert DecMode.BRACKETED_PASTE not in finish_frame.modes
+            assert "selected=worker" in finish_frame.text
 
     asyncio.run(_exercise())

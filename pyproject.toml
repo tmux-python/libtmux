@@ -56,7 +56,7 @@ dev = [
   "pytest-mock",
   "pytest-watcher",
   "pytest-xdist",
-  "libvt[syrupy]>=0.0.1a8,<0.1; python_version >= '3.12'",
+  "libvt[syrupy]>=0.0.1a9,<0.1; python_version >= '3.12'",
   "syrupy>=7.0.3; python_version >= '3.12'",
   # Coverage
   "codecov",
@@ -79,7 +79,7 @@ testing = [
   "pytest-rerunfailures",
   "pytest-mock",
   "pytest-watcher",
-  "libvt[syrupy]>=0.0.1a8,<0.1; python_version >= '3.12'",
+  "libvt[syrupy]>=0.0.1a9,<0.1; python_version >= '3.12'",
   "syrupy>=7.0.3; python_version >= '3.12'",
 ]
 coverage =[
