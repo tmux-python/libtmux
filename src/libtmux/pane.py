@@ -57,6 +57,16 @@ logger = logging.getLogger(__name__)
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
 
 
+def _key_arguments(name: str, values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Validate separate key or copy-mode arguments before dispatch."""
+    if not isinstance(values, (list, tuple)) or not all(
+        isinstance(value, str) for value in values
+    ):
+        msg = f"{name} must be a list or tuple of strings"
+        raise TypeError(msg)
+    return tuple(values)
+
+
 @dataclasses.dataclass()
 class Pane(
     Obj,
@@ -862,6 +872,8 @@ class Pane(
         hex_keys: bool | None = None,
         target_client: str | None = None,
         key_name: bool | None = None,
+        *,
+        keys: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         r"""Send text or a named key with ``tmux send-keys``.
 
@@ -880,7 +892,7 @@ class Pane(
                Now optional. ``None`` triggers tmux's flag-only path.
         enter : bool, optional
             Press Enter after a successful send. Defaults to true for
-            ordinary strings and false for hex bytes and client dispatch.
+            ordinary strings and false for *keys*, hex bytes and client dispatch.
             A requested Enter follows the same route. If a binding detaches
             its client, the check before Enter can raise after the first
             key has run. A flag-only call or copy-mode command never adds Enter.
@@ -935,6 +947,10 @@ class Pane(
             warned and sent the key to the pane on tmux 3.3a.
 
             .. versionadded:: 0.56
+        keys : list or tuple of str, optional
+            Send separate keys in one command. For example, ``("C-a", "C-b")``
+            sends two control keys. Use *keys* without *cmd* or *copy_mode_cmd*.
+            With *hex_keys*, supply one hex byte per element.
 
         Raises
         ------
@@ -950,7 +966,8 @@ class Pane(
         ValueError
             If the call supplies no input or operation, requests client
             key dispatch for a copy-mode command or disables dispatch
-            while targeting a client for ordinary input.
+            while targeting a client for ordinary input. An empty *keys*
+            sequence or combining it with another input also raises.
 
         Examples
         --------
@@ -973,7 +990,13 @@ class Pane(
         >>> pane.send_keys("w", repeat=2, enter=False)
         >>> pane.send_keys(reset=True)
         """
-        if cmd is None and copy_mode_cmd is None and not reset and repeat is None:
+        if keys is not None and (
+            not keys or cmd is not None or copy_mode_cmd is not None
+        ):
+            msg = "keys must be nonempty and used without cmd or copy_mode_cmd"
+            raise ValueError(msg)
+        has_keys = cmd is not None or keys is not None
+        if not has_keys and copy_mode_cmd is None and not reset and repeat is None:
             msg = (
                 "send_keys(cmd=None) requires at least one of: "
                 "reset=True, repeat=N, copy_mode_cmd=..."
@@ -1025,16 +1048,19 @@ class Pane(
 
         if copy_mode_cmd is not None:
             tmux_args += ("-X", copy_mode_cmd)
+        elif keys is not None:
+            prefix = (" ",) if suppress_history and not hex_keys else ()
+            tmux_args += ("--", *prefix, *_key_arguments("keys", keys))
         elif cmd is not None:
-            prefix = " " if suppress_history else ""
+            text = " " + cmd if suppress_history else cmd
             # tmux reads one byte per argument under -H.
-            keys = cmd.split() if hex_keys else [prefix + cmd]
-            tmux_args += ("--", *keys)
+            words = text.split() if hex_keys else [text]
+            tmux_args += ("--", *_key_arguments("cmd", words))
 
         self._send_keys(*tmux_args, daemon=daemon)
         if enter is _ENTER_DEFAULT:
-            enter = not hex_keys and not route_keys
-        if enter and copy_mode_cmd is None and cmd is not None:
+            enter = keys is None and not hex_keys and not route_keys
+        if enter and copy_mode_cmd is None and has_keys:
             self._send_keys(*client_args, "Enter", daemon=daemon)
 
     def _send_keys(self, *args: str, daemon: Daemon | None = None) -> None:

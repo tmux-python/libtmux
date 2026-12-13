@@ -562,6 +562,44 @@ def test_split_start_directory_pathlib(
     assert actual_path == expected_path
 
 
+def test_send_keys_sequence(session: Session, tmp_path: pathlib.Path) -> None:
+    """Each key has its own argument and Enter follows the whole sequence once."""
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    pane.send_keys(keys=("C-a", "C-b"))
+    pane.send_keys("C-a C-b", enter=False)
+    pane.send_keys(keys=["-first", "two words", ";", "end;", r"\;"], literal=True)
+    pane.send_keys(keys=("41", "42"), hex_keys=True)
+    pane.send_keys(keys=["x", "y"], repeat=2, enter=True)
+
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    assert received.read_bytes() == b"\x01\x02C-a C-b-firsttwo words;end;\\;ABxyxy\r"
+
+
+def test_send_keys_checked_arguments(session: Session, tmp_path: pathlib.Path) -> None:
+    """A checked send crosses the tmux command parser without changing the text."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires formatted counts")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    keys = ("~", "$HOME", "\"'", "\n  #text", "#{pid}", "", "-a b;", r"\;")
+    pane.send_keys(keys=keys, literal=True, repeat=Format("2"), enter=True)
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    assert received.read_bytes() == "".join(keys).encode() * 2 + b"\r"
+
+
+def test_send_keys_rejects_conflicting_inputs(session: Session) -> None:
+    """Catch ambiguous calls before starting a tmux command."""
+    pane = session.active_pane
+    assert pane is not None
+    with pytest.raises(ValueError, match="keys"):
+        pane.send_keys("cmd", keys=["C-b"])
+    with pytest.raises(ValueError, match="keys"):
+        pane.send_keys(copy_mode_cmd="cancel", keys=["C-b"])
+    with pytest.raises(ValueError, match="keys"):
+        pane.send_keys(keys=[])
+
+
 def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> None:
     """An unsupported or failed format must send neither input nor Enter."""
     received = tmp_path / "received"
@@ -830,16 +868,11 @@ def test_send_keys_flags(
         assert not_expected_in_capture not in contents
 
 
-def test_send_keys_flag_only_reset_emits_clean_argv(
+def test_send_keys_preserves_empty_arguments(
     monkeypatch: pytest.MonkeyPatch,
     session: Session,
 ) -> None:
-    """``send_keys(reset=True)`` (no positional) emits ``send-keys -R`` only.
-
-    tmux's flag-only path (``cmd-send-keys.c:223-225``) supports ``-R`` and
-    ``-N`` without any trailing key argument; ``cmd=None`` routes through
-    that path so the emitted argv has no spurious empty string.
-    """
+    """Distinguish a flag-only command from an explicit empty key."""
     pane = session.active_window.active_pane
     assert pane is not None
 
@@ -857,9 +890,13 @@ def test_send_keys_flag_only_reset_emits_clean_argv(
     monkeypatch.setattr(pane, "cmd", fake_cmd)
 
     pane.send_keys(reset=True)
+    pane.send_keys(keys=["", "-a;", "b c"])
 
     send_keys_calls = [c for c in captured if c[0] == "send-keys"]
-    assert send_keys_calls == [("send-keys", "-R")]
+    assert send_keys_calls == [
+        ("send-keys", "-R"),
+        ("send-keys", "--", "", r"-a\;", "b c"),
+    ]
 
 
 def test_send_keys_flag_only_repeat_emits_dash_N(

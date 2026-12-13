@@ -104,6 +104,32 @@ in a copy-mode search.
 
 The shell still interprets the text it receives when you press Enter.
 
+### Send several keys in one command
+
+A string is one argument. The first call types the seven characters
+`C-a C-b`. The second sends two control keys, bytes `01 02`.
+
+```python
+>>> pane.send_keys("C-a C-b", enter=False)
+>>> pane.send_keys(keys=("C-a", "C-b"))
+```
+
+Pass a nonempty list or tuple to `keys`. Each element stays one argument,
+including spaces, an empty string or a final semicolon. `repeat` repeats
+the whole sequence. To press Enter once at the end, ask for it.
+
+```python
+>>> pane.send_keys(keys=["a", "b"], repeat=2, enter=True)
+```
+
+For hex input, use one byte per element or a single space-separated string.
+Both calls type `AB` without Enter.
+
+```python
+>>> pane.send_keys(keys=["41", "42"], hex_keys=True)
+>>> pane.send_keys("41 42", hex_keys=True)
+```
+
 ### Send a key through a client
 
 On tmux 3.4 and later, `key_name=True` routes input through a client's
