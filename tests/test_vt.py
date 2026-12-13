@@ -740,7 +740,7 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
 ) -> None:
     """``Window.capture_vt`` composites split borders, status labels, and zoom."""
     pytest.importorskip("libvt")
-    from libvt.exc import ScreenAssertionError
+    from libvt.errors import ScreenMismatch
     from libvt.style import AnsiColor
 
     py = shlex.quote(sys.executable)
@@ -794,8 +794,8 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
     )
 
     def _all_rendered() -> bool:
-        snap = win.capture_vt().snapshot
-        txt = snap.text
+        frame = win.capture_vt().frame
+        txt = frame.text
         return (
             "0:api" in txt
             and "1:db" in txt
@@ -808,37 +808,37 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
     retry_until(_all_rendered)
 
     res = win.capture_vt(history_lines=2)
-    assert res.zoomed is False
+    assert res.layout.zoomed is False
     assert res.layout_stable is True
     assert len(res.panes) == 3
     assert p_left.pane_id is not None
     assert p_top_right.pane_id is not None
     assert p_bot_right.pane_id is not None
-    assert len(res.panes[p_left.pane_id].snapshot.history) >= 1
+    assert len(res.panes[p_left.pane_id].frame.history) >= 1
 
-    snap = res.snapshot
-    assert (snap.rows, snap.cols) == (6, 23)
-    assert snap[0, 11].text == "┬"
-    assert snap[3, 11].text == "├"
-    assert snap[3, 11].style.fg == AnsiColor.GREEN
-    assert snap[0, 0].style.fg == AnsiColor.BLUE
-    assert snap[1, 12].style.fg == AnsiColor.CYAN
-    assert snap.cursor.visible is True
-    assert (snap.cursor.row, snap.cursor.col) == (4, 15)
-    assert res.panes[p_left.pane_id].terminal.profile.identity.xtversion.startswith(
-        "tmux "
-    )
+    frame = res.frame
+    assert (frame.rows, frame.cols) == (6, 23)
+    assert frame[0, 11].text == "┬"
+    assert frame[3, 11].text == "├"
+    assert frame[3, 11].style.fg == AnsiColor.GREEN
+    assert frame[0, 0].style.fg == AnsiColor.BLUE
+    assert frame[1, 12].style.fg == AnsiColor.CYAN
+    assert frame.cursor is not None
+    assert frame.cursor.visible is True
+    assert (frame.cursor.row, frame.cursor.col) == (4, 15)
+    assert isinstance(res.panes[p_left.pane_id].metadata.get("version"), str)
 
     p_left.select()
     switched_res = win.capture_vt()
     assert switched_res.layout_stable is True
-    assert (switched_res.snapshot.cursor.row, switched_res.snapshot.cursor.col) == (
+    assert switched_res.frame.cursor is not None
+    assert (switched_res.frame.cursor.row, switched_res.frame.cursor.col) == (
         5,
         4,
     )
     p_bot_right.select()
 
-    assert_window_screen(win, "\n".join(snap.lines), cursor=(4, 15))
+    assert_window_screen(win, "\n".join(frame.lines), cursor=(4, 15))
     assert_window_screen_box(
         res,
         """
@@ -854,7 +854,7 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
         cursor=(4, 15),
     )
 
-    with pytest.raises(ScreenAssertionError, match="Screen state mismatch"):
+    with pytest.raises(ScreenMismatch, match=r"cell \(0, 3\)"):
         assert_window_screen_box(
             res,
             """
@@ -871,10 +871,10 @@ def test_window_capture_vt_splits_border_status_zoom_and_errors(
 
     win.cmd("resize-pane", "-Z")
     zoom_res = capture_window_vt(win)
-    assert zoom_res.zoomed is True
-    assert (zoom_res.snapshot.rows, zoom_res.snapshot.cols) == (6, 23)
-    assert "q=0" in zoom_res.snapshot.text
-    assert "pg:ready" not in zoom_res.snapshot.text
+    assert zoom_res.layout.zoomed is True
+    assert (zoom_res.frame.rows, zoom_res.frame.cols) == (6, 23)
+    assert "q=0" in zoom_res.frame.text
+    assert "pg:ready" not in zoom_res.frame.text
     win.cmd("resize-pane", "-Z")
 
     with pytest.raises(ValueError, match="history_lines must be >= 0"):
@@ -924,8 +924,8 @@ def test_vt_observer_snapshot_window_live_parity(
 
     retry_until(
         lambda: (
-            "row2" in win.capture_vt().snapshot.text
-            and "日本" in win.capture_vt().snapshot.text
+            "row2" in win.capture_vt().frame.text
+            and "日本" in win.capture_vt().frame.text
         )
     )
 
@@ -935,17 +935,19 @@ def test_vt_observer_snapshot_window_live_parity(
             await h1.wait_until("row2")
 
             # p2 is attached automatically when watch_missing=True.
-            live_snap = await obs.snapshot_window(win)
+            live_frame = await obs.snapshot_window(win)
             assert p2.pane_id in obs._handles
-            oneshot_snap = win.capture_vt().snapshot
+            oneshot_frame = win.capture_vt().frame
 
-            assert live_snap.display_lines == oneshot_snap.display_lines
-            assert (live_snap.cursor.row, live_snap.cursor.col) == (
-                oneshot_snap.cursor.row,
-                oneshot_snap.cursor.col,
+            assert live_frame.display_lines == oneshot_frame.display_lines
+            assert live_frame.cursor is not None
+            assert oneshot_frame.cursor is not None
+            assert (live_frame.cursor.row, live_frame.cursor.col) == (
+                oneshot_frame.cursor.row,
+                oneshot_frame.cursor.col,
             )
-            assert serialize_vt_snapshot(live_snap) == serialize_vt_snapshot(
-                oneshot_snap
+            assert serialize_vt_snapshot(live_frame) == serialize_vt_snapshot(
+                oneshot_frame
             )
 
             with pytest.raises(ValueError, match="window_id must be"):
@@ -955,7 +957,7 @@ def test_vt_observer_snapshot_window_live_parity(
 
             # Observer stays usable after a failed window query.
             again = await obs.snapshot_window(win)
-            assert again.display_lines == oneshot_snap.display_lines
+            assert again.display_lines == oneshot_frame.display_lines
 
     asyncio.run(_exercise())
     for p in (p1, p2):

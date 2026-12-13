@@ -31,7 +31,7 @@ provisional while `libvt` is pre-`0.1`. See {ref}`vt` for details.
 {meth}`~libtmux.Window.capture_vt` and
 {meth}`~libtmux.vt.VtSessionObserver.snapshot_window` composite split pane
 grids, box-drawing dividers and junctions, `pane-border-status` labels, and the
-active pane cursor into a single window `Snapshot`, paired with
+active pane cursor into a single window `Frame`, paired with
 {func}`~libtmux.vt.assert_window_screen` and
 {func}`~libtmux.vt.assert_window_screen_box`. See {ref}`vt`.
 
