@@ -940,7 +940,9 @@ class Pane(
         target_client : str, optional
             Select an attached client by name or tty (``-c``). For ordinary
             keys this also selects client key dispatch (``-K``). For a
-            copy-mode command it supplies the client context.
+            copy-mode command it supplies the client context. If two
+            clients share a tty, tmux chooses the first match. Use
+            *key_name* alone for the current client.
 
             .. versionadded:: 0.56
         key_name : bool, optional
@@ -1043,6 +1045,7 @@ class Pane(
 
         daemon = None
         client_args: tuple[str, ...] = ()
+        client_check = ""
         if use_client or isinstance(repeat, Format):
             daemon = self.server._get_daemon()
             if isinstance(repeat, Format):
@@ -1056,7 +1059,13 @@ class Pane(
                 daemon = daemon._replace(client=client)
                 if route_keys:
                     client_args += ("-K",)
-                client_args += ("-c", client[0])
+                if client[0] is not None:
+                    client_args += ("-c", client[0])
+                    if route_keys and has_keys:
+                        # A suspended client can match -c but disappear from
+                        # list-clients. Check the PID that send-keys sees.
+                        # An invalid count stops it before the first key.
+                        client_check = "#{?#{==:#{client_pid}," + client[1] + "},,x}"
 
         tmux_args = client_args
         if reset:
@@ -1067,8 +1076,9 @@ class Pane(
             tmux_args += ("-H",)
         if literal:
             tmux_args += ("-l",)
-        if repeat is not None:
-            tmux_args += ("-N", str(repeat))
+        if repeat is not None or client_check:
+            count = str(repeat) if repeat is not None else "1"
+            tmux_args += ("-N", client_check + count)
 
         if copy_mode_cmd is not None:
             if (
@@ -1094,6 +1104,8 @@ class Pane(
         if enter is _ENTER_DEFAULT:
             enter = keys is None and not hex_keys and not route_keys
         if enter and copy_mode_cmd is None and has_keys:
+            if client_check:
+                client_args += ("-N", client_check + "1")
             self._send_keys(*client_args, "Enter", daemon=daemon)
 
     def _send_keys(self, *args: str, daemon: Daemon | None = None) -> None:

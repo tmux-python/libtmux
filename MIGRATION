@@ -145,10 +145,17 @@ For ordinary keys, `target_client` now implies `-K`. Remove
 command, `target_client` selects the client context and `key_name=True`
 raises `ValueError`.
 
-With `enter=True`, tmux checks the same client's name and process ID
-before sending Enter. If the client disconnected or a different process
-reused its terminal, libtmux raises {exc}`~libtmux.exc.TmuxTransportError`
-and skips Enter. Check the effect of the shortcut before retrying.
+If two clients share a terminal, `target_client` selects the first match.
+Use `key_name=True` alone to keep the current client. With `enter=True`,
+libtmux checks the selected process ID again before Enter. If the client
+changed, libtmux raises {exc}`~libtmux.exc.TmuxTransportError` and skips
+Enter. Check the effect of the shortcut before retrying.
+
+On tmux 3.7 and later, a suspended client can still match `-c` while
+hidden from `list-clients`. If tmux selects that client over a visible
+one, libtmux stops ordinary input by invalidating the repeat count.
+For a {exc}`~libtmux.exc.LibTmuxException` with `repeat count invalid`
+on a shared terminal, resume the client or use a distinct terminal.
 
 A server restart or a command alias that prevents tmux from confirming
 dispatch can also raise this error. Check which server owns the socket

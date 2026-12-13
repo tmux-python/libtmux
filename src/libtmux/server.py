@@ -1206,13 +1206,16 @@ class Server(
         identity = f"{daemon.pid}-{daemon.version}"
         condition = "#{==:#{pid}-#{version}," + identity + "}"
         if daemon.client is not None:
-            # A different process can attach to the same tty before the
-            # first key or Enter. L: lists the PIDs with this name. Require
-            # exactly one match, even if two clients share a terminal.
             name, pid = daemon.client
-            match = "#{==:#{client_name}," + str(Format.escape(name)) + "}"
-            pids = "#{L:#{?" + match + ",#{client_pid}.,}}"
-            condition = "#{&&:" + condition + ",#{==:" + pids + "," + pid + ".}}"
+            if name is None:
+                selected = "#{==:#{client_pid}," + pid + "}"
+            else:
+                # Like -c, the L: loop follows tmux's client list. The
+                # first matching client must still have the original PID.
+                match = "#{==:#{client_name}," + str(Format.escape(name)) + "}"
+                pids = "#{L:#{?" + match + ",#{client_pid}.,}}"
+                selected = "#{m:" + pid + ".*," + pids + "}"
+            condition = "#{&&:" + condition + "," + selected + "}"
         # An alias can replace if-shell with a no-op. Keep both the command
         # and its confirmation in the true branch, never after if-shell.
         words = " ".join(_quote_command_arg(arg) for arg in args)
@@ -1244,7 +1247,7 @@ class Server(
         if f"{tag}-{identity}" not in proc.stdout:
             msg = "tmux daemon changed before dispatch or did not confirm the command"
             if daemon.client is not None:
-                msg = f"tmux did not confirm dispatch to client {daemon.client[0]!r}"
+                msg = f"tmux did not confirm dispatch to client PID {daemon.client[1]}"
             raise exc.TmuxTransportError(msg, subcommand=cmd)
 
     @property
@@ -1897,8 +1900,8 @@ class Server(
 
     def _require_client(
         self, target: str | None, *, pid: str | None = None
-    ) -> tuple[str, str]:
-        """Resolve a client as tmux does and return its full name and PID."""
+    ) -> tuple[str | None, str]:
+        """Keep the current client implicit unless the caller requested a name."""
         # An after-list-clients hook may print arbitrary text.
         tag = secrets.token_hex(8)
         clients = self.cmd(
@@ -1919,7 +1922,7 @@ class Server(
             if wanted is None or (
                 wanted and wanted in (name, tty, tty.removeprefix("/dev/"))
             ):
-                return name, client_pid
+                return (name if wanted is not None else None), client_pid
         msg = (
             "no attached tmux client"
             if target is None

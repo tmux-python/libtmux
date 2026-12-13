@@ -8,6 +8,7 @@ import logging
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -880,6 +881,64 @@ def test_send_keys_client_destination(
     pane.send_keys("x", enter=False)
     retry_until(lambda: received.read_bytes().endswith(b"x"))
     assert received.read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["current", "named"])
+def test_send_keys_clients_sharing_terminal(
+    server: Server, session: Session, named: bool
+) -> None:
+    """A current client and the first client named by a tty can differ."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires client dispatch")
+    pane = session.active_pane
+    assert pane is not None
+    assert pane.pane_id is not None
+    other = server.new_session("other")
+    server.bind_key("F12", 'set-option -gF @key "#{client_pid}"', key_table="root")
+    server.bind_key("Enter", 'set-option -gF @end "#{client_pid}"', key_table="root")
+
+    def option(name: str) -> list[str]:
+        return server.cmd("show-options", "-gqv", name).stdout
+
+    with (
+        attached_terminal(server, session, drain_output=True) as terminal,
+        attached_terminal(server, other, reuse=terminal),
+    ):
+        name = terminal[0]
+        target = ("-c", name) if named else ()
+        server.cmd("send-keys", "-K", *target, "-t", pane.pane_id, "F12")
+        retry_until(lambda: bool(option("@key")))
+        expected = option("@key")
+        server.cmd("set-option", "-gu", "@key")
+        pane.send_keys(
+            "F12", key_name=True, target_client=name if named else None, enter=True
+        )
+        retry_until(lambda: bool(option("@end")))
+        assert option("@key") == option("@end") == expected
+
+
+def test_send_keys_suspended_client_sharing_terminal(
+    server: Server, session: Session
+) -> None:
+    """A suspended client can match -c even when list-clients hides it."""
+    if not has_gte_version("3.7"):
+        pytest.skip("list-clients hides suspended clients from tmux 3.7")
+    pane = session.active_pane
+    assert pane is not None
+    other = server.new_session("other")
+    server.bind_key("Enter", "set-option -g @entered yes", key_table="root")
+    with attached_terminal(server, session, drain_output=True) as terminal:
+        (first,) = server.cmd("list-clients", "-F", "#{client_pid}").stdout
+        with attached_terminal(server, other, reuse=terminal):
+            name = terminal[0]
+            try:
+                assert server.cmd("suspend-client", "-t", name).returncode == 0
+                retry_until(lambda: len(server.cmd("list-clients").stdout) == 1)
+                with pytest.raises(exc.LibTmuxException, match="repeat count"):
+                    pane.send_keys("F12", target_client=name, enter=True)
+                assert server.cmd("show-options", "-gqv", "@entered").stdout == []
+            finally:
+                os.kill(int(first), signal.SIGCONT)
 
 
 @pytest.mark.parametrize("named", [False, True], ids=["current", "named"])

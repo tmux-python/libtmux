@@ -145,11 +145,18 @@ several are connected.
 ```
 
 For ordinary input, `target_client` selects client dispatch on its own.
-Client dispatch omits Enter by default. With `enter=True`, tmux checks
-the same client name and process ID again before sending Enter. If the
-client has gone or another process took its place, libtmux raises
-{exc}`~libtmux.exc.TmuxTransportError` and skips Enter. A binding can
-finish asynchronously, so check its effect before retrying.
+If two clients share a terminal, tmux chooses the first matching client
+for `target_client`. Omit the name and use `key_name=True` to use the
+current client instead.
+
+Client dispatch omits Enter by default. With `enter=True`, libtmux checks
+the selected process ID again before sending Enter. If the client changed,
+libtmux raises {exc}`~libtmux.exc.TmuxTransportError` and skips Enter.
+A suspended client can still match a terminal name on tmux 3.7 and later
+even when `list-clients` hides it. In that case libtmux stops the send
+with {exc}`~libtmux.exc.LibTmuxException` (`repeat count invalid`).
+Resume the client or choose a distinct terminal. A binding can finish
+asynchronously, so check its effect before retrying.
 
 On tmux 3.3a, older versions of libtmux warned and sent the key directly
 to the pane. Now {exc}`~libtmux.exc.VersionTooLow` stops the call before

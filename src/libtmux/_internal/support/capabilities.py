@@ -106,7 +106,8 @@ class Daemon(t.NamedTuple):
     pid: str
     version: str
     current_client_pid: str
-    client: tuple[str, str] | None = None
+    # A missing name keeps -K on the current client. Its PID still matters.
+    client: tuple[str | None, str] | None = None
 
     def supports(self, capability: str) -> bool:
         """Compare the daemon with the first release of this capability."""
