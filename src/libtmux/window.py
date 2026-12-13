@@ -20,7 +20,6 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     escape_trailing_separator,
-    has_gte_version,
     raise_if_stderr,
     tmux_cmd,
 )
@@ -254,20 +253,10 @@ class Window(
         :class:`Window`
             The window instance
         """
-        if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Window currently kills it on "
-                "exit; a future release will leave looked-up and reused "
-                "handles running unless kill_on_exit=True. Pass "
-                "kill_on_exit=True to keep teardown, or kill_on_exit=False "
-                "to preserve the window now.",
-                FutureWarning,
-                stacklevel=2,
-            )
         if (
             self._context_origin is None
             and self.window_id
-            and self.kill_on_exit is not False
+            and (self._created if self.kill_on_exit is None else self.kill_on_exit)
         ):
             self.refresh()
         return self
@@ -278,7 +267,7 @@ class Window(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the window unless ``kill_on_exit=False``.
+        """Exit the context, killing the window when owned or ``kill_on_exit=True``.
 
         Parameters
         ----------
@@ -289,7 +278,8 @@ class Window(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if self.kill_on_exit is not False:
+        should_kill = self._created if self.kill_on_exit is None else self.kill_on_exit
+        if should_kill:
             self.server._close_context(
                 "window", self.window_id, self._context_origin, exc_value
             )
@@ -516,6 +506,15 @@ class Window(
             )
         except exc.TmuxCommandTimeout:
             raise
+        except exc.VersionTooLow as error:
+            warnings.warn(
+                f"Window.linked_sessions connected to an unsupported tmux "
+                f"server ({error}) and currently returns an empty result. "
+                "libtmux 0.73 will raise VersionTooLow.",
+                FutureWarning,
+                stacklevel=2,
+            )
+            return QueryList([])
         except exc.LibTmuxException:
             return QueryList([])
 
@@ -891,8 +890,8 @@ class Window(
 
         Examples
         --------
-        >>> from libtmux.common import has_gte_version
-        >>> if has_gte_version("3.7"):
+        >>> from libtmux._internal.support import is_at_least, server_version
+        >>> if is_at_least(server_version(server), "3.7"):
         ...     floating = window.new_pane(width=40, height=10, shell="sleep 5")
         ...     is_floating = floating.pane_floating_flag
         ... else:
@@ -1534,7 +1533,7 @@ class Window(
             tmux_args += ("-v",)
 
         if no_expand:
-            if has_gte_version("3.4", tmux_bin=self.server.tmux_bin):
+            if self.server._has_gte_version("3.4"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(

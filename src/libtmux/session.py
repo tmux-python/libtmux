@@ -18,7 +18,6 @@ from libtmux._internal.query_list import QueryList
 from libtmux._internal.types import StrPath
 from libtmux.common import (
     escape_trailing_separator,
-    has_gte_version,
     raise_if_stderr,
     tmux_cmd,
 )
@@ -154,8 +153,7 @@ class Session(
         and refresh runs over.
     kill_on_exit : bool, optional
         Whether leaving a ``with`` block kills this session. ``None`` (the
-        default) warns on unowned handles ahead of following
-        :attr:`Session.created`.
+        default) follows :attr:`Session.created`.
 
     Attributes
     ----------
@@ -245,16 +243,9 @@ class Session(
         :class:`Session`
             The session instance
         """
-        if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Session currently kills it on "
-                "exit; a future release will leave looked-up handles running "
-                "unless kill_on_exit=True. Pass kill_on_exit=True to keep "
-                "teardown, or kill_on_exit=False to preserve the session now.",
-                FutureWarning,
-                stacklevel=2,
-            )
-        if self._context_origin is None and self.kill_on_exit is not False:
+        if self._context_origin is None and (
+            self._created if self.kill_on_exit is None else self.kill_on_exit
+        ):
             if self.session_name is not None:
                 match = self.server.sessions.get(
                     session_name=self.session_name, default=None
@@ -272,7 +263,7 @@ class Session(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the session unless ``kill_on_exit=False``.
+        """Exit the context, killing the session when owned or ``kill_on_exit=True``.
 
         Parameters
         ----------
@@ -283,7 +274,8 @@ class Session(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if self.kill_on_exit is not False:
+        should_kill = self._created if self.kill_on_exit is None else self.kill_on_exit
+        if should_kill:
             self.server._close_context(
                 "session", self.session_id, self._context_origin, exc_value
             )
@@ -916,7 +908,7 @@ class Session(
             flags += ("-C",)
 
         if group:  # Kill all sessions in this session's group (tmux 3.7+)
-            if has_gte_version("3.7", tmux_bin=self.server.tmux_bin):
+            if self.server._has_gte_version("3.7"):
                 flags += ("-g",)
             else:
                 warnings.warn(
@@ -1243,14 +1235,13 @@ class Session(
             while tmux names the window ``new-window``, so that name is not
             found either.
 
-            Entering ``with`` on a reused :class:`~libtmux.Window` without
-            ``kill_on_exit`` emits :exc:`FutureWarning` and still kills it on
-            exit; pass ``kill_on_exit=False`` to preserve it now.
+            Entering ``with`` on a reused :class:`~libtmux.Window` leaves it
+            running on exit unless ``kill_on_exit=True``.
 
             .. versionadded:: 0.56
         kill_on_exit : bool, optional
             Override whether leaving a ``with`` block kills the returned
-            window. The default still closes reused windows after warning.
+            window. The default follows :attr:`Window.created`.
 
         .. versionchanged:: 0.28.0
 

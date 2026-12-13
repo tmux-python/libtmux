@@ -12,11 +12,11 @@ import typing as t
 import pytest
 
 from libtmux import exc
-from libtmux.common import has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
 from libtmux.pane import Pane
 from libtmux.test.retry import retry_until
 from tests.terminal import attached_terminal
+from tests.tmux_client import client_gte
 
 if t.TYPE_CHECKING:
     from libtmux._internal.types import StrPath
@@ -40,6 +40,7 @@ def test_send_keys(session: Session) -> None:
     assert "c-a" not in pane_contents, "should not print to pane"
 
 
+@pytest.mark.usefixtures("supported_test_client")
 def test_send_keys_raises_before_enter_on_quiet_failure(tmp_path: pathlib.Path) -> None:
     """Report the literal send's exit status before sending Enter."""
     from libtmux import Pane
@@ -299,6 +300,7 @@ def test_capture_pane_checked_distinguishes_sessionless_and_stopped_server(
         (1, "no current target", "no current target"),
     ],
 )
+@pytest.mark.usefixtures("supported_test_client")
 def test_capture_pane_checked_rejects_partial_output(
     tmp_path: pathlib.Path,
     status: int,
@@ -795,7 +797,7 @@ def test_send_keys_flags(
     session: Session,
 ) -> None:
     """Test send_keys() with various flag combinations."""
-    if min_tmux_version and not has_gte_version(min_tmux_version):
+    if min_tmux_version and not client_gte(min_tmux_version):
         pytest.skip(f"Requires tmux {min_tmux_version}+")
 
     env = shutil.which("env")
@@ -1148,7 +1150,7 @@ def test_display_message_flags(
     session: Session,
 ) -> None:
     """Test display_message() with various flag combinations."""
-    if min_tmux_version and not has_gte_version(min_tmux_version):
+    if min_tmux_version and not client_gte(min_tmux_version):
         pytest.skip(f"Requires tmux {min_tmux_version}+")
 
     pane = session.active_window.active_pane
@@ -1173,11 +1175,11 @@ def test_display_message_warns_on_tmux_error(session: Session) -> None:
 
 def test_split_percentage(session: Session) -> None:
     """Test Pane.split() with percentage parameter."""
-    from libtmux.common import has_gte_version
+    from tests.tmux_client import client_gte
 
     # tmux 3.4 has a regression in split-window -p; fixed in 3.5.
     # Per CHANGES FROM 3.4 TO 3.5: "Fix split-window -p."
-    if not has_gte_version("3.5"):
+    if not client_gte("3.5"):
         pytest.skip("split-window -p was broken in tmux 3.4 (fixed in 3.5)")
 
     window = session.new_window(window_name="test_split_pct")
@@ -1234,7 +1236,7 @@ def test_copy_mode_source_pane(session: Session) -> None:
 
 def test_copy_mode_page_down(session: Session) -> None:
     """Test Pane.copy_mode(page_down=True) on tmux 3.5+."""
-    if not has_gte_version("3.5"):
+    if not client_gte("3.5"):
         pytest.skip("page_down requires tmux 3.5+")
 
     pane = session.active_window.active_pane
@@ -1413,7 +1415,7 @@ def test_display_popup_flags(
     verifying the marker file proves the popup invoked the command and
     the wrapper's flag-building branch was exercised.
     """
-    if min_tmux_version and not has_gte_version(min_tmux_version):
+    if min_tmux_version and not client_gte(min_tmux_version):
         pytest.skip(f"Requires tmux {min_tmux_version}+")
 
     marker = tmp_path / f"popup_{test_id}.marker"
@@ -1723,7 +1725,13 @@ def test_break_pane_no_name_uses_natural_name(session: Session) -> None:
     pane = window.active_pane
     assert pane is not None
 
-    new_pane = pane.split(shell="sleep 123")
+    new_pane = pane.split(shell="exec sleep 123")
+
+    def command_started() -> bool:
+        new_pane.refresh()
+        return new_pane.pane_current_command == "sleep"
+
+    retry_until(command_started)
     broken = new_pane.break_pane()
     assert broken.window_name == "sleep"
 
@@ -2025,7 +2033,7 @@ def test_capture_pane_3_7_flags(
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         assert isinstance(pane.capture_pane(**kwargs), list)
     else:
         with pytest.warns(UserWarning, match=match):
@@ -2039,7 +2047,7 @@ def test_split_empty(session: Session) -> None:
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         new_pane = pane.split(empty=True)
         assert new_pane in window.panes
         assert len(window.panes) == 2
@@ -2084,7 +2092,7 @@ def test_split_3_7_flags(
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         new_pane = pane.split(**kwargs)
         assert new_pane in window.panes
     else:
@@ -2132,7 +2140,7 @@ def test_split_preserves_empty_option_values(
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         new_pane = pane.split(**option_kwargs)
         assert new_pane in window.panes
     else:
@@ -2154,7 +2162,7 @@ def test_paste_buffer_no_vis(session: Session) -> None:
     retry_until(lambda: "$" in "\n".join(pane.capture_pane()), 2, raises=True)
 
     session.server.set_buffer("raw_content", buffer_name="novis_test")
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         pane.paste_buffer(buffer_name="novis_test", no_vis=True)
         retry_until(
             lambda: "raw_content" in "\n".join(pane.capture_pane()),
@@ -2202,11 +2210,11 @@ def test_new_pane_floating(
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         with caplog.at_level(logging.INFO, logger="libtmux.pane"):
             floating = pane.new_pane(width=80, height=15, x=5, y=3, shell="sleep 30")
         assert floating.pane_floating_flag == "1"
-        border = 1 if has_gte_version("3.8") else 0
+        border = 1 if client_gte("3.8") else 0
         assert floating.pane_width == str(80 - 2 * border)
         assert floating.pane_height == str(15 - 2 * border)
         assert floating.pane_x == str(5 + border)
@@ -2221,7 +2229,7 @@ def test_new_pane_floating(
         record = t.cast(t.Any, records[0])
         assert record.levelno == logging.INFO
         assert record.tmux_subcommand == "new-pane"
-        assert record.tmux_socket == session.server.socket_name
+        assert record.tmux_socket == str(session.server.socket_path)
         assert record.tmux_session == session.session_name
         assert record.tmux_window == window.window_name
         assert record.tmux_pane == floating.pane_id
@@ -2237,7 +2245,7 @@ def test_new_pane_keep(session: Session) -> None:
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         floating = pane.new_pane(width=80, height=15, keep=True, shell="sleep 30")
         assert floating.pane_floating_flag == "1"
         remain = floating.cmd("show-options", "-p", "-v", "remain-on-exit").stdout
@@ -2262,7 +2270,7 @@ def test_new_pane_preserves_empty_option_values(
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         floating = pane.new_pane(
             width=40,
             height=10,
@@ -2281,7 +2289,7 @@ def test_new_pane_error_tags_subcommand(session: Session) -> None:
     pane = window.active_pane
     assert pane is not None
 
-    if has_gte_version("3.7"):
+    if client_gte("3.7"):
         with pytest.raises(exc.LibTmuxException) as excinfo:
             pane.new_pane(target="%99999")
         assert excinfo.value.subcommand == "new-pane"
@@ -2376,53 +2384,38 @@ def test_command_error_other_than_a_missing_target_stays_generic(
     assert type(excinfo.value) is exc.LibTmuxException
 
 
-def test_pane_context_manager_warns_on_unowned_and_respects_kill_on_exit(
+def test_pane_context_manager_preserves_unowned_and_respects_kill_on_exit(
     session: Session,
     recwarn: pytest.WarningsRecorder,
 ) -> None:
-    """Unowned ``Pane`` warns on ``with``; ``kill_on_exit`` overrides cleanly."""
+    """Unowned ``Pane`` survives ``with`` exit; ``kill_on_exit`` overrides."""
     win = session.new_window(window_name="pane-ctx")
     created_pane = win.split()
     assert created_pane.created is True
     assert created_pane.pane_id is not None
 
-    preserved = Pane.from_pane_id(
-        server=session.server,
-        pane_id=created_pane.pane_id,
-        kill_on_exit=False,
-    )
-    assert preserved.created is False
-    recwarn.clear()
-    with preserved:
-        assert preserved in win.panes
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-    assert created_pane in win.panes
-
     looked_up = win.panes.get(pane_id=created_pane.pane_id)
     assert looked_up is not None
     assert looked_up.created is False
-    with pytest.warns(FutureWarning, match="kill_on_exit"), looked_up:
+    recwarn.clear()
+    with looked_up:
         assert looked_up in win.panes
+    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
+    assert created_pane in win.panes
+
+    explicit_kill = Pane.from_pane_id(
+        server=session.server,
+        pane_id=created_pane.pane_id,
+        kill_on_exit=True,
+    )
+    with explicit_kill:
+        assert explicit_kill in win.panes
     assert created_pane not in win.panes
 
     keep_owned = win.split(kill_on_exit=False)
-    recwarn.clear()
     with keep_owned:
         assert keep_owned in win.panes
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
     assert keep_owned in win.panes
-
-    assert keep_owned.pane_id is not None
-    explicit_kill = Pane.from_pane_id(
-        server=session.server,
-        pane_id=keep_owned.pane_id,
-        kill_on_exit=True,
-    )
-    recwarn.clear()
-    with explicit_kill:
-        assert explicit_kill in win.panes
-    assert [w for w in recwarn if issubclass(w.category, FutureWarning)] == []
-    assert keep_owned not in win.panes
 
     # Exiting a nested Pane context after its enclosing window closed succeeds.
     disposable_win = session.new_window(window_name="ancestor-closed")

@@ -104,15 +104,19 @@ sections below for detailed migration examples and code samples.
 
 ### Upcoming Default Behavior Changes
 
-| Operation | 0.71.0 with `FutureWarning` | 0.72.0 | Explicit choice |
-| --- | --- | --- | --- |
-| Bare `Server()` inside a non-default pane | Follows `TMUX` for commands and lists | Targets `-L default` | `Server.from_env()` or `Server(socket_name="default")` |
-| `with` on a looked-up or reused session, window or pane | Closes on exit | Preserves on exit | `kill_on_exit=True` or `kill_on_exit=False` |
+| Unsupported daemon | 0.72.0 with `FutureWarning` | 0.73.0 |
+| --- | --- | --- |
+| `Server.sessions`, `attached_sessions`, `windows`, `panes` and `clients` | Empty `QueryList` | Raise `VersionTooLow` |
+| `Server.search_sessions()`, `search_windows()` and `search_panes()` | Empty `QueryList` | Raise `VersionTooLow` |
+| `Window.linked_sessions` | Empty `QueryList` | Raise `VersionTooLow` |
+| `Server.is_alive()` | `False` | Raise `VersionTooLow` |
 
 ### Default Behavior Changes
 
 | Method | Old Default | New Default | Since |
 |--------|-------------|-------------|-------|
+| Bare `Server()` in a non-default pane | Follow `TMUX` for commands and lists | Use `-L default` | 0.72.0 |
+| `with` on a borrowed session, window or pane | Close on exit | Preserve on exit | 0.72.0 |
 | `Server.__exit__()` (`with Server()`) | Kills the server | Leaves the server running (`kill_on_exit=False`) | 0.69.0 (2026-11-27) |
 | `Session.new_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
 | `Window.split_window()` | `attach=True` | `attach=False` | 0.28.0 (2024-02-14) |
@@ -124,6 +128,209 @@ sections below for detailed migration examples and code samples.
 <!-- KEEP THIS PLACEHOLDER - DO NOT REMOVE OR MODIFY THIS LINE -->
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
+
+## libtmux 0.72.0
+
+### Select the same socket for every client (#962, #954)
+
+A bare {class}`~libtmux.Server` now passes `-L default`, even inside a pane
+on a different server. In 0.71, the same call warned and still followed
+`TMUX` for commands and lists. If a job disappears from a listing after
+the upgrade, check both sockets before creating a replacement.
+
+| Intent | Python | Native client in the same environment |
+| --- | --- | --- |
+| Use the enclosing pane | `Server.from_env()` | `tmux` with the original `TMUX` |
+| Use the default server | `Server()` or `Server(socket_name="default")` | `tmux -L default` |
+| Keep one endpoint across directory changes | `Server(socket_path=path)` | `tmux -S "$path"` |
+
+A launcher can run inside a pane or as a standalone process. Make that
+choice once. Keep a missing pane environment visible if the caller requires
+a pane. {meth}`~libtmux.Server.from_env` raises {exc}`~libtmux.exc.NotInsideTmux`
+when it cannot find the enclosing socket.
+
+```python
+>>> import os
+>>> from libtmux.server import Server as TmuxServer
+>>> def choose_server():
+...     if os.environ.get("TMUX"):
+...         return TmuxServer.from_env()
+...     return TmuxServer(socket_name="default")
+>>> with monkeypatch.context() as env:
+...     env.setenv("TMUX", f"{session.socket_path},1,0")
+...     selected = choose_server()
+...     selected.has_session_strict(session.session_name)
+True
+```
+
+`new_session()` keeps the resolved socket through lookup, replacement and
+creation. The returned session, its windows and its panes still reach that
+socket after `TMUX_TMPDIR` changes. The original named server follows the
+current directory setting. Use `session.server` for follow-up calls on the
+creation socket. A child client omits a nonempty `TMUX` during creation.
+Other threads keep their environment.
+
+A separate `tmux` subprocess still follows its own environment. Supply
+`-L` or `-S` for each buffer operation, paste and cleanup. The `env=`
+argument to {class}`~libtmux.common.tmux_cmd` supplies the entire child
+environment. Start with `os.environ.copy()` if the child needs `PATH`,
+locale or terminal settings from its parent.
+
+### Choose who removes a reused object (#964)
+
+A context closes a session, window or pane by default only when that
+handle created it. Code that used a lookup as a teardown step can leave
+jobs running after the upgrade. Keep the original creation handle, or pass
+`kill_on_exit=True` when you intend to close the session.
+
+```python
+>>> from libtmux import Session
+>>> job = server.new_session("shared")
+>>> with server.sessions.get(session_name="shared") as borrowed:
+...     print(borrowed.created)
+False
+>>> server.has_session_strict("shared")
+True
+>>> with Session.from_session_id(server, job.session_id, kill_on_exit=True):
+...     pass
+>>> server.has_session_strict("shared")
+False
+```
+
+A call to `new_window(select_existing=True)` can return either kind of
+handle. Set `kill_on_exit=False` to keep the window in both cases.
+
+```python
+>>> first = session.new_window(window_name="logs")
+>>> with session.new_window(window_name="logs", select_existing=True) as logs:
+...     print(logs.created, logs.window_id == first.window_id)
+False True
+>>> first in session.windows
+True
+```
+
+### Check the daemon before treating a listing as empty (#965)
+
+Commands now require a tmux daemon at least as new as **3.3a**. A 3.3
+daemon is too old. Updating the executable can leave an older daemon on a
+long-lived socket. When the socket is empty, libtmux checks the selected
+executable before startup.
+
+In 0.72 the list and search methods in the reference table warn and return
+empty results for an unsupported release. `is_alive()` warns and returns
+`False`. In 0.73 these reads raise {exc}`~libtmux.exc.VersionTooLow`.
+A status monitor should distinguish an incompatible daemon from an empty
+queue. For a job registry, keep the existing records until the intended
+server can answer.
+
+Check a running server explicitly on both releases. Handle
+`VersionTooLow` before the broader `LibTmuxException`.
+
+```python
+>>> import subprocess
+>>> from libtmux import exc
+>>> def check_server(endpoint):
+...     try:
+...         endpoint.raise_if_dead()
+...     except exc.VersionTooLow:
+...         return "version-check-failed"
+...     except (exc.LibTmuxException, subprocess.CalledProcessError, OSError):
+...         return "unavailable"
+...     return "ready"
+>>> check_server(server)
+'ready'
+```
+
+To find affected calls in 0.72, record the warnings where the read
+happens. This also covers nested `QueryList` lookups, which can treat a
+warning promoted to an exception as a missing attribute.
+
+```python
+>>> import warnings
+>>> with warnings.catch_warnings(record=True) as reports:
+...     warnings.filterwarnings(
+...         "always", r"(Server|Window)\..*connected to an unsupported tmux",
+...         FutureWarning,
+...     )
+...     current = server.sessions
+>>> affected = [
+...     report for report in reports
+...     if "connected to an unsupported tmux" in str(report.message)
+... ]
+>>> bool(affected)
+False
+```
+
+Compare the installed client with the daemon on the affected socket. Run
+the second command with the same selector as the application.
+
+```console
+$ tmux -V
+```
+
+```console
+$ tmux -L default display-message -p '#{version}'
+```
+
+Preserve active work before restarting an older daemon. If it must keep
+running, start new jobs on a distinct socket with a supported executable.
+A command that detects a different daemon release before dispatch can also
+raise `VersionTooLow`. Recheck the endpoint before deciding whether to try
+again. A batch can fail after its first command succeeds. libtmux never
+automatically repeats the requested command.
+
+### Inspect a client without a server (#965)
+
+The old executable helpers in `libtmux.common` emit `DeprecationWarning`.
+For startup diagnostics, {func}`~libtmux.common.get_client_version` runs
+`tmux -V` on every call, keeps patch letters and works without a server.
+Pass the same executable as the server if it is outside `PATH`.
+
+```python
+>>> import warnings
+>>> from libtmux.common import get_client_version
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("error", DeprecationWarning)
+...     report = get_client_version(server.tmux_bin)
+>>> bool(report)
+True
+```
+
+| Previous use | Migration |
+| --- | --- |
+| `get_version_str()` or `get_version()` for diagnostics | Use `get_client_version()`. It returns a string, including the patch letter. |
+| `get_version.cache_clear()` or `get_version_str.cache_clear()` after changing `PATH` | Remove the cache reset when using the new function. The old helpers retain it. |
+| `has_version()`, `has_gt_version()`, `has_gte_version()`, `has_lt_version()` and `has_lte_version()` to choose library flags | Call the typed operation. libtmux checks support on the selected daemon. |
+| `has_minimum_version()`, `TMUX_MIN_VERSION` or `TMUX_MAX_VERSION` to decide whether to use a server | Call `server.raise_if_dead()` and handle `VersionTooLow`. |
+
+A test suite that treats deprecations as errors can fail at
+`has_gte_version()` before it reaches the operation under test. For a
+matrix of known stable clients, compare the numeric components when
+selecting expected output. This example groups patch releases with their
+minor version. It deliberately leaves release candidates and development
+builds unclassified.
+
+```python
+>>> import re
+>>> def stable_series(report):
+...     match = re.fullmatch(r"([0-9]+)\.([0-9]+)[a-z]?", report)
+...     if match is None:
+...         return None
+...     return int(match[1]), int(match[2])
+>>> stable_series("3.10") > stable_series("3.9")
+True
+>>> stable_series("3.3a")
+(3, 3)
+>>> stable_series("next-3.9") is None
+True
+```
+
+Use this comparison only for tests that launch the daemon with that
+executable and need the major and minor numbers. It cannot distinguish
+3.3 from 3.3a for the compatibility check. Call `server.raise_if_dead()`
+to check a live daemon. A raw `tmux -c` invocation falls outside checked
+command dispatch. Use {meth}`~libtmux.Server.run_shell` to run a shell
+command on the selected daemon.
 
 ## libtmux 0.71.0
 

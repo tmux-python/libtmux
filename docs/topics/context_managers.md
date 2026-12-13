@@ -2,21 +2,14 @@
 
 # Context managers
 
-When you create tmux objects through libtmux, they normally live until you
-explicitly kill them. A context manager hands that cleanup back to Python: you
-scope an object to a block, and libtmux kills the underlying tmux object the
-moment you leave it — whether you exit cleanly or an exception unwinds the
-stack. {class}`~libtmux.Session`, {class}`~libtmux.Window`, and
-{class}`~libtmux.Pane` work this way.
+A `with` block cleans up a {class}`~libtmux.Session`,
+{class}`~libtmux.Window` or {class}`~libtmux.Pane` created by that handle.
+The original creation handle closes its object on exit, including when the
+block raises. Looking up the same object or reusing a window returns a
+borrowed handle. The default leaves a borrowed object running.
 
-{class}`~libtmux.Server` is the exception, and deliberately so: it does not
-kill itself on the way out unless you ask it to. A server is shared, and a
-handle on one says nothing about who started it.
-
-Most readers never reach for this. If you're building a long-running
-application, you typically let objects persist and tear them down yourself. The
-context-manager form earns its keep in test fixtures and short-lived scripts,
-where you want a tmux object to exist for exactly one block and then vanish.
+A {class}`~libtmux.Server` keeps its daemon running unless you pass
+`kill_on_exit=True`. See {ref}`migration` for the change in 0.72.
 
 Open two terminals:
 
@@ -77,11 +70,10 @@ destroying the server. Constructing a handle does not establish ownership.
 
 Session, window and pane handles record whether your call created the tmux
 object ({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
-{attr}`~libtmux.Pane.created`) and accept `kill_on_exit=True` or
-`kill_on_exit=False` to override teardown explicitly. Entering `with` on a
-looked-up or `select_existing=True` reused handle without `kill_on_exit`
-emits a {class}`FutureWarning` in 0.71 and closes the object on exit. In 0.72,
-the default preserves borrowed handles. See {ref}`migration`.
+{attr}`~libtmux.Pane.created`). Leaving a `with` block kills the object only
+when `created` is `True` or `kill_on_exit=True`; looked-up and
+`select_existing=True` reused handles stay running unless you opt into
+`kill_on_exit=True`.
 
 For handles returned by tmux, cleanup checks the original server PID, start
 time and native object ID on the original socket. Refreshing the handle
@@ -119,10 +111,9 @@ True
 False
 ```
 
-{meth}`~libtmux.Window.__exit__` currently kills the window even when
-{meth}`~libtmux.Session.new_window` returned an existing window for
-`select_existing=True`, emitting a {class}`FutureWarning` on `__enter__`; pass
-`kill_on_exit=False` to preserve a reused window now.
+When {meth}`~libtmux.Session.new_window` returns an existing window for
+`select_existing=True`, `window.created` is `False`, so leaving `with` leaves
+the reused window running unless `kill_on_exit=True`.
 
 ## Pane context manager
 
