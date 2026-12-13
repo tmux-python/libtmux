@@ -965,13 +965,15 @@ class Pane(
             If the connected daemon predates tmux 3.4 and the call needs
             client dispatch, a target client or a formatted repeat count.
         :exc:`~libtmux.exc.TmuxTransportError`
-            If the checked daemon or client changes, or tmux cannot
-            confirm dispatch. Check the destination before retrying.
+            If tmux exits successfully without confirming the destination.
+            Check the pane and client before retrying.
         :exc:`~libtmux.exc.LibTmuxException`
-            If no attached client matches a client request or a tmux
-            command fails. A failed send skips Enter.
+            If no attached client matches the request or a tmux command
+            fails, for example because the server exited. A failed send
+            skips Enter.
         ValueError
-            If the call supplies no input or operation, requests client
+            If an argument contains a NUL byte, or the call supplies no
+            input or operation. Also raised if the call requests client
             key dispatch for a copy-mode command or disables dispatch
             while targeting a client for ordinary input. An empty *keys*
             sequence or combining it with another input also raises.

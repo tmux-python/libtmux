@@ -9,6 +9,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import typing as t
 
 import pytest
@@ -578,16 +579,34 @@ def test_send_keys_sequence(session: Session, tmp_path: pathlib.Path) -> None:
     assert received.read_bytes() == b"\x01\x02C-a C-b-firsttwo words;end;\\;ABxyxy\r"
 
 
-def test_send_keys_checked_arguments(session: Session, tmp_path: pathlib.Path) -> None:
+def test_send_keys_checked_arguments(
+    session: Session, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A checked send crosses the tmux command parser without changing the text."""
     if not has_gte_version("3.4"):
         pytest.skip("requires formatted counts")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
-    keys = ("~", "$HOME", "\"'", "\n  #text", "#{pid}", "", "-a b;", r"\;")
+    spool = tmp_path / r"glob-\*?[x]"
+    spool.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spool))
+    keys = (
+        '"\\' * 4096,
+        "~",
+        "$HOME",
+        "\"'",
+        "\n  #text",
+        "#{pid}",
+        "",
+        "-a b;",
+        r"\;",
+    )
+    with pytest.raises(ValueError, match="null"):
+        pane.send_keys("x\0y", repeat=Format("2"))
     pane.send_keys(keys=keys, literal=True, repeat=Format("2"), enter=True)
     retry_until(lambda: received.read_bytes().endswith(b"\r"))
     assert received.read_bytes() == "".join(keys).encode() * 2 + b"\r"
+    assert not list(spool.iterdir())
 
 
 def test_send_keys_preserves_filename_bytes(
@@ -621,6 +640,15 @@ def test_send_keys_search_filename_bytes(
     assert pane.display_message("#{pane_search_string}", get_text=True) == [
         "-" + direct[0]
     ]
+
+
+def test_send_keys_long_search(session: Session, tmp_path: pathlib.Path) -> None:
+    """Escaping an 8 KiB operand must not exceed tmux's command size limit."""
+    pane = raw_pane(session, tmp_path / "received")
+    pane.copy_mode()
+    term = "-needle " + '"\\' * 4096 + ";"
+    pane.send_keys(copy_mode_cmd="search-forward-text", copy_mode_args=[term])
+    assert pane.display_message("#{pane_search_string}", get_text=True) == [term]
 
 
 def test_send_keys_copy_mode_search(session: Session, tmp_path: pathlib.Path) -> None:
@@ -732,6 +760,32 @@ def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> No
     pane.send_keys("w", repeat=2, enter=False)
     retry_until(lambda: received.read_bytes().endswith(b"ww"))
     assert received.read_bytes() == expected + b"ww"
+
+
+def test_send_keys_repeat_format_context(
+    session: Session, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quoting a long key must not change the repeat expression's context."""
+    if not has_gte_version("3.4"):
+        pytest.skip("requires formatted counts")
+    received = tmp_path / "received"
+    pane = raw_pane(session, received)
+    payload = '"\\' * 4096
+    repeat = Format("#{?#{current_file},3,2}")
+    pane.send_keys("x", repeat=repeat, enter=False)
+    pane.send_keys(payload, literal=True, repeat=repeat, enter=True)
+    retry_until(lambda: received.read_bytes().endswith(b"\r"))
+    expected = b"xx" + payload.encode() * 2 + b"\r"
+    assert received.read_bytes() == expected
+
+    # A stale count must fail before the first key and the separate Enter.
+    stale = pane.server._get_daemon()._replace(pid="0")
+    monkeypatch.setattr(pane.server, "_get_daemon", lambda: stale)
+    with pytest.raises(exc.LibTmuxException, match="repeat count"):
+        pane.send_keys(payload, literal=True, repeat=repeat, enter=True)
+    pane.send_keys("z", enter=False)
+    retry_until(lambda: received.read_bytes().endswith(b"z"))
+    assert received.read_bytes() == expected + b"z"
 
 
 def test_send_keys_client_destination(

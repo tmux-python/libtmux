@@ -152,7 +152,9 @@ and skips Enter. Check the effect of the shortcut before retrying.
 
 A server restart or a command alias that prevents tmux from confirming
 dispatch can also raise this error. Check which server owns the socket
-and whether an alias overrides `if-shell`, `run-shell` or `list-commands`.
+and whether an alias overrides `if-shell`, `run-shell`, `source-file` or
+`list-commands`. If tmux exits with an error, including when the server
+has stopped, libtmux raises {exc}`~libtmux.exc.LibTmuxException`.
 
 To send Enter to the pane after a client shortcut, call `pane.enter()`
 explicitly. A successful dispatch does not guarantee that the binding
@@ -178,6 +180,19 @@ chooses a fixed count on 3.3a.
 A client that exits unsuccessfully with empty stderr now raises
 {exc}`~libtmux.exc.LibTmuxException`. A failed send skips Enter.
 Inspect the pane before retrying because it may have received some input.
+
+### Large checked sends (#997, #998)
+
+Quoting a key sequence or search term can exceed tmux's 16 KiB message
+limit. For a large send with a computed count, libtmux keeps the count
+and destination check in `-N`. If the destination changes, tmux rejects
+the count before sending input. If the arguments and check together are
+too long, shorten the input or use a fixed count.
+
+For other oversized checked commands, libtmux opens a private temporary
+file and removes it when the call returns or raises. If you use a shared
+socket, choose a `TMPDIR` whose path the daemon can see. The command
+client reads the file. The daemon only needs to resolve the path.
 
 ### Pass separate keys and copy-mode arguments (#998)
 

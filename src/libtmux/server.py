@@ -11,9 +11,11 @@ import inspect
 import logging
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import typing as t
 import warnings
 
@@ -90,6 +92,22 @@ def _quote_command_arg(value: str) -> str:
         msg = "embedded null byte"
         raise ValueError(msg)
     return '"' + value.translate(_COMMAND_ESCAPES) + '"'
+
+
+def _guard_repeat(args: tuple[str, ...], condition: str) -> tuple[str, ...] | None:
+    """Keep computed counts out of a command file, which sets current_file."""
+    for i, arg in enumerate(args):
+        if arg in ("--", "-X"):
+            break
+        if arg == "-N":
+            count = args[i + 1]
+            if "#" not in count:
+                break
+            # tmux checks the count before sending keys. A failed check
+            # prefixes a nonnumeric character, invalidating the count.
+            guarded = "#{?" + condition + ",,x}" + count
+            return (*args[: i + 1], guarded, *args[i + 2 :])
+    return None
 
 
 def _is_daemon_not_up_error(stderr_text: str) -> bool:
@@ -1204,7 +1222,24 @@ class Server(
         # With signed char, tmux reads a raw 0xff as EOF. The parser
         # decodes the octal escape after reading the input.
         encoded = os.fsencode(branch).replace(b"\xff", rb"\377")
-        proc = self.cmd("-N", "if-shell", "-F", condition, os.fsdecode(encoded))
+        # Leave room for the header and argv separators in a 16 KiB message.
+        # Direct dispatch preserves the caller's tty and current_file format.
+        if len(os.fsencode(condition)) + len(encoded) <= 16_000:
+            proc = self.cmd("-N", "if-shell", "-F", condition, os.fsdecode(encoded))
+        elif cmd == "send-keys" and (guarded := _guard_repeat(args, condition)):
+            argv = (escape_trailing_separator(arg) for arg in guarded)
+            _raise_if_command_failed(self.cmd("-N", cmd, *argv), cmd)
+            return
+        else:
+            # Escaping can double the size of a valid message. Read the
+            # complete command without taking stdin away from tmux.
+            with tempfile.NamedTemporaryFile() as source:
+                header = f"if-shell -F {_quote_command_arg(condition)} {{ "
+                source.write(os.fsencode(header) + encoded + b" }\n")
+                source.flush()
+                # tmux globs the path from the daemon's working directory.
+                path = re.sub(r"([\\*?\[\]])", r"\\\1", os.path.realpath(source.name))
+                proc = self.cmd("-N", "source-file", path)
         _raise_if_command_failed(proc, cmd)
         if f"{tag}-{identity}" not in proc.stdout:
             msg = "tmux daemon changed before dispatch or did not confirm the command"
