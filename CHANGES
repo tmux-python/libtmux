@@ -13,6 +13,15 @@ _Notes on the upcoming release will go here._
 
 Local watch mode, the editor and CI use ty 1.4.0. CI checks the minimum supported Python version and its matrix target. ([#936](https://github.com/tmux-python/libtmux/pull/936))
 
+### Fixes
+
+#### Replace only the session you name (#993)
+
+With `kill_session=True`, {meth}`~libtmux.Server.new_session` replaces
+`worker;` without touching `worker`. A literal `$0` no longer selects an
+unrelated session by ID. Replacing the last session keeps tmux running.
+If creation fails after removal, the original session is lost.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
