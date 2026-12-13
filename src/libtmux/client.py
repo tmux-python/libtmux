@@ -117,9 +117,9 @@ class Client(Obj):
         ------
         ValueError
             If the client has no name to target.
-        :exc:`~libtmux.exc.VersionTooLow`
+        libtmux.exc.VersionTooLow
             If the daemon reports an older or unrecognized release.
-        :exc:`~libtmux.exc.LibTmuxException`
+        libtmux.exc.LibTmuxException
             If tmux cannot find the client by name or execute the request.
         """
         if not self.client_name:
