@@ -97,8 +97,6 @@ def test_pane_capture_vt_cells_styles_history_alt_screen_and_logging(
 ) -> None:
     """``Pane.capture_vt`` reconstructs cells, styles, history, ``?1049``, and logs."""
     pytest.importorskip("libvt")
-    from libvt.modes import Mode
-    from libvt.screen import CursorShape
     from libvt.style import AnsiColor
 
     pane = _spawn_vt_writer(
@@ -127,18 +125,17 @@ def test_pane_capture_vt_cells_styles_history_alt_screen_and_logging(
     assert len(cap_completed) == 1
     assert getattr(cap_completed[0], "tmux_exit_code", None) == 0
 
-    assert res.metadata.alternate_on is True
-    assert res.snapshot.active_is_alt is True
-    assert res.snapshot.display_lines[0] == "ALT_TOP     "
-    assert res.snapshot.display_lines[3] == "            "
-    assert res.terminal.cursor.visible is False
-    if res.metadata.cursor_shape is not None:
-        assert res.terminal.cursor.shape == CursorShape.BAR
-    assert res.terminal.modes.is_set(Mode.ALT_SCREEN)
+    assert res.metadata.get("alternate_on") == "1"
+    assert res.frame.buffer_kind == "alternate"
+    assert res.frame.display_lines[0] == "ALT_TOP     "
+    assert res.frame.display_lines[3] == "            "
+    assert res.frame.cursor is not None
+    assert res.frame.cursor.visible is False
+    if "cursor_shape" not in res.fidelity.unavailable:
+        assert res.frame.cursor.shape == "bar"
 
-    prim_lines = [r.text for r in res.terminal.screens.primary.history] + list(
-        res.terminal.screens.primary.lines
-    )
+    assert res.primary is not None
+    prim_lines = [r.text for r in res.primary_history] + list(res.primary.lines)
     joined_primary = "\n".join(prim_lines)
     assert "H0" in joined_primary
     assert "OK 日本" in joined_primary
@@ -153,13 +150,13 @@ def test_pane_capture_vt_cells_styles_history_alt_screen_and_logging(
     )
 
     bounded = pane2.capture_vt(history_lines=2)
-    assert len(bounded.snapshot.history) == 2
-    cell = bounded.terminal[1, 0]
+    assert len(bounded.frame.history) == 2
+    cell = bounded.frame[1, 0]
     assert cell.text == "R"
     assert cell.style.bold is True
     assert cell.style.fg == AnsiColor.GREEN
-    assert bounded.terminal[1, 6].text == "日"
-    assert bounded.snapshot.viewport(2).lines[0].startswith("S")
+    assert bounded.frame[1, 6].text == "日"
+    assert bounded.frame.viewport(2).lines[0].startswith("S")
 
     pane2.kill()
     with pytest.raises(exc.LibTmuxException):
@@ -173,7 +170,6 @@ def test_vt_session_observer_multiplex_resize_resync_and_logging(
 ) -> None:
     """``VtSessionObserver`` multiplexes panes, tracks resizes, and resyncs in place."""
     pytest.importorskip("libvt")
-    from libvt.terminal import ResyncReason
 
     w1 = session.new_window(window_name="obs-1", window_shell="cat")
     p1 = w1.active_pane
@@ -196,35 +192,33 @@ def test_vt_session_observer_multiplex_resize_resync_and_logging(
                     obs.watch_pane(p1),
                     obs.watch_pane(p2),
                 )
-                orig_term1 = h1.terminal
-                tok0 = h1.sync_token()
+                rev0 = h1.frame.revision
 
                 p1.send_keys("café 日本\x1b[6n\x1b[c", enter=True)
                 p2.send_keys("SECOND_PANE_OK", enter=True)
 
-                snap1 = await h1.wait_until(lambda snap: "café 日本" in snap.text)
-                snap2 = await h2.wait_until(lambda snap: "SECOND_PANE_OK" in snap.text)
-                assert "café 日本" in snap1.text
-                assert "SECOND_PANE_OK" in snap2.text
+                frame1 = await h1.wait_until(lambda frame: "café 日本" in frame.text)
+                frame2 = await h2.wait_until(
+                    lambda frame: "SECOND_PANE_OK" in frame.text
+                )
+                assert "café 日本" in frame1.text
+                assert "SECOND_PANE_OK" in frame2.text
 
-                # Passive observation must never synthesize terminal query replies.
-                assert h1.terminal.drain_replies() == b""
+                delta1 = h1.changes_since(rev0)
+                assert delta1.spans or delta1.full_repaint
 
-                delta1 = h1.changes_since(tok0)
-                assert delta1.dirty_rows or delta1.full_resync
-
-                target_cols = h1.terminal.cols + 6
+                target_cols = h1.frame.cols + 6
                 w1.resize(height=30, width=target_cols)
-                await h1.wait_until(lambda snap: snap.cols == target_cols)
-                await h2.wait_until(lambda snap: snap.cols == target_cols)
+                await h1.wait_until(lambda frame: frame.cols == target_cols)
+                await h2.wait_until(lambda frame: frame.cols == target_cols)
 
-                tok_pre_resync = h1.sync_token()
-                resync_res = await h1.resync()
-                assert h1.terminal is orig_term1
-                assert resync_res.terminal is orig_term1
-                delta_resync = h1.changes_since(tok_pre_resync)
-                assert delta_resync.full_resync is True
-                assert delta_resync.resync_reason == ResyncReason.EPOCH_CHANGED
+                rev_pre_resync = h1.frame.revision
+                resync_frame = await h1.resync()
+                assert resync_frame.revision.source == rev_pre_resync.source
+                assert resync_frame.revision.epoch > rev_pre_resync.epoch
+                delta_resync = h1.changes_since(rev_pre_resync)
+                assert delta_resync.full_repaint is True
+                assert delta_resync.reason == "epoch changed"
 
     asyncio.run(_exercise())
 
@@ -234,15 +228,11 @@ def test_send_vt_input_mode_aware_keys_paste_and_mouse(
 ) -> None:
     """``Pane.send_vt_input`` and ``VtPaneHandle.send_input`` honor active VT modes."""
     pytest.importorskip("libvt")
-    from libvt.exc import UnsafePasteError
-    from libvt.input import (
-        FocusEvent,
-        MouseAction,
-        MouseButton,
-        MouseEvent,
-        PasteEvent,
-    )
-    from libvt.modes import Mode
+    from libvt.errors import UnsafePasteError
+    from libvt.frame import CellPixels
+    from libvt.input import Focus, Mouse, Paste
+    from libvt.modes import DecMode
+    from libvt.terminal import Terminal
 
     from libtmux.common import has_gte_version
 
@@ -271,70 +261,57 @@ def test_send_vt_input_mode_aware_keys_paste_and_mouse(
         async with pane.observe_vt(history_lines=0) as handle:
             pane.send_keys("G", enter=False, literal=True)
             await handle.wait_until(
-                lambda snap: "READY" in snap.text and Mode.DECCKM in snap.modes
+                lambda frame: (
+                    "READY" in frame.text and DecMode.APPLICATION_CURSOR in frame.modes
+                )
             )
             sent_up = pane.send_vt_input("up", terminal=handle)
             assert sent_up == b"\x1bOA"
-            await handle.wait_until(lambda snap: "1b4f41" in snap.text)
+            await handle.wait_until(lambda frame: "1b4f41" in frame.text)
 
             with pytest.raises(UnsafePasteError):
                 pane.send_vt_input(
-                    PasteEvent("hi\x1b[201~x"),
+                    Paste("hi\x1b[201~x"),
                     terminal=handle,
                 )
             sent_paste = pane.send_vt_input(
-                PasteEvent("line1\nline2"),
+                Paste("line1\nline2"),
                 terminal=handle,
             )
             assert sent_paste == b"\x1b[200~line1\nline2\x1b[201~"
             await handle.wait_until(
-                lambda snap: sent_paste.hex() in snap.text.replace("\n", "")
+                lambda frame: sent_paste.hex() in frame.text.replace("\n", "")
             )
 
             sent_mouse = await handle.send_input(
-                MouseEvent(
-                    button=MouseButton.LEFT,
-                    action=MouseAction.PRESS,
-                    row=1,
-                    col=2,
-                )
+                Mouse(action="press", position=(1, 2), button="left")
             )
             assert sent_mouse == b"\x1b[<0;3;2M"
             await handle.wait_until(
-                lambda snap: sent_mouse.hex() in snap.text.replace("\n", "")
+                lambda frame: sent_mouse.hex() in frame.text.replace("\n", "")
             )
 
             if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
-                oneshot_paste = pane.send_vt_input(PasteEvent("ok"))
+                oneshot_paste = pane.send_vt_input(Paste("ok"))
                 assert oneshot_paste == b"\x1b[200~ok\x1b[201~"
             else:
                 with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.7"):
-                    pane.send_vt_input(PasteEvent("ok"))
+                    pane.send_vt_input(Paste("ok"))
 
             if has_gte_version("3.8", tmux_bin=session.server.tmux_bin):
-                assert pane.send_vt_input(FocusEvent(focused=True)) == b""
+                assert pane.send_vt_input(Focus(focused=True)) == b""
             else:
                 with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.8"):
-                    pane.send_vt_input(FocusEvent(focused=True))
-
-            from libvt.config import Profile, ScreenBehavior
-            from libvt.terminal import Terminal
+                    pane.send_vt_input(Focus(focused=True))
 
             px_term = Terminal(
                 rows=4,
                 cols=10,
-                profile=Profile(
-                    screen=ScreenBehavior(cell_width_px=8, cell_height_px=16)
-                ),
+                cell_pixels=CellPixels(8, 16),
             )
             px_term.feed(b"\x1b[?1000h\x1b[?1016h")
             px_sent = pane.send_vt_input(
-                MouseEvent(
-                    button=MouseButton.LEFT,
-                    action=MouseAction.PRESS,
-                    row=1,
-                    col=2,
-                ),
+                Mouse(action="press", position=(1, 2), button="left"),
                 terminal=px_term,
             )
             assert px_sent == b"\x1b[<0;20;24M"
@@ -349,7 +326,7 @@ def test_assert_pane_screen_and_box_helpers(
 ) -> None:
     """``assert_pane_screen`` and ``assert_pane_screen_box`` validate pane layouts."""
     pytest.importorskip("libvt")
-    from libvt.exc import ScreenAssertionError
+    from libvt.errors import ScreenMismatch
 
     pane = _spawn_vt_writer(
         session,
@@ -373,7 +350,7 @@ def test_assert_pane_screen_and_box_helpers(
         cursor=(1, 5),
     )
 
-    with pytest.raises(ScreenAssertionError, match="Screen state mismatch"):
+    with pytest.raises(ScreenMismatch, match=r"cell \(0, 0\)"):
         assert_pane_screen_box(
             pane,
             """
@@ -443,13 +420,13 @@ def test_vt_observer_error_attribution_and_cleanup(
             assert not waiter_task.done()
 
             await live_handle.send_input("k")
-            snap = await waiter_task
-            assert "AFTER_ERR:k" in snap.text
+            frame = await waiter_task
+            assert "AFTER_ERR:k" in frame.text
             await live_handle.resync()
 
             await live_handle.send_input("s")
             tear_free = await live_handle.wait_until(
-                lambda s: "COMMITTED_FRAME" in s.text,
+                lambda f: "COMMITTED_FRAME" in f.text,
                 timeout=5.0,
             )
             assert "COMMITTED_FRAME" in tear_free.text

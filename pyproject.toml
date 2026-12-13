@@ -132,6 +132,9 @@ libvt = false
 # Adopt ty releases immediately, bypassing the global cooldown.
 ty = false
 
+[tool.uv.sources]
+libvt = { git = "https://github.com/libvt/libvt-python.git", rev = "58711ea0c8a9cc15ab557c633b1007d617922e30" }
+
 [tool.ty.environment]
 python-version = "3.11"
 
