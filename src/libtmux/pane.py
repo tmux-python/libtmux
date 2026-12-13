@@ -22,6 +22,7 @@ from libtmux.common import (
     _format_arg,
     _format_path_arg,
     _format_text,
+    _raise_if_command_failed,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -35,9 +36,8 @@ from libtmux.constants import (
     PaneDirection,
     ResizeAdjustmentDirection,
 )
-from libtmux.formats import FORMAT_SEPARATOR
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
+from libtmux.neo import Obj, _created_row, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
@@ -232,6 +232,9 @@ class Pane(
         :class:`Pane`
             The pane instance
         """
+        if self._context_origin is None and self.pane_id:
+            self.refresh()
+        self._context_target = self.pane_id
         return self
 
     def __exit__(
@@ -251,11 +254,10 @@ class Pane(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
-        if (
-            self.pane_id is not None
-            and len(self.window.panes.filter(pane_id=self.pane_id)) > 0
+        if self.server._close_context(
+            "pane", self._context_target, self._context_origin, exc_value
         ):
-            self.kill()
+            self._log_kill(self._context_target)
 
     def refresh(self) -> None:
         """Refresh pane attributes from tmux.
@@ -1242,14 +1244,16 @@ class Pane(
         )
 
         raise_if_stderr(proc, "kill-pane")
+        self._log_kill(self.pane_id, all_except=all_except)
 
+    def _log_kill(self, target: str | None, *, all_except: bool | None = None) -> None:
         logger.info(
             "other panes killed" if all_except else "pane killed",
             extra=object_extra(
                 "kill-pane",
                 socket=self.server.socket_path or self.server.socket_name,
-                pane=self.pane_id,
-                target=self.pane_id,
+                pane=target,
+                target=target,
             ),
         )
 
@@ -1501,8 +1505,6 @@ class Pane(
         (True, True,
         False, True)
         """
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if direction:
@@ -1526,7 +1528,7 @@ class Pane(
         if zoom:
             tmux_args += ("-Z",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", "-F#{pane_id}:#{pid}:#{start_time}")
 
         if start_directory:
             tmux_args += (
@@ -1571,6 +1573,7 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        address = self.server._resolved_socket_address()
         pane_cmd = self.cmd("split-window", *tmux_args, target=target)
 
         if pane_cmd.stderr:
@@ -1583,21 +1586,16 @@ class Pane(
                 self.window.panes,
             )
 
-        pane_output = pane_cmd.stdout[0]
-
-        pane_formatters = dict(
-            zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        server = self.server._at_socket(address)
+        pane = type(self)(server=server, **_created_row(server, pane_cmd, "pane"))
 
         logger.info(
             "pane created",
             extra=object_extra(
                 "split-window",
                 socket=self.server.socket_path or self.server.socket_name,
-                session=self.session.session_name,
-                window=self.window.window_name,
+                session=pane.session_name,
+                window=pane.window_name,
                 pane=pane.pane_id,
                 target=target,
             ),
@@ -1701,8 +1699,6 @@ class Pane(
             msg = "new_pane (floating panes) requires tmux 3.7+"
             raise exc.LibTmuxException(msg)
 
-        tmux_formats = ["#{pane_id}" + FORMAT_SEPARATOR]
-
         tmux_args: tuple[str, ...] = ()
 
         if width is not None:
@@ -1726,7 +1722,7 @@ class Pane(
         if keep:
             tmux_args += ("-k",)
 
-        tmux_args += ("-P", "-F{}".format("".join(tmux_formats)))  # output
+        tmux_args += ("-P", "-F#{pane_id}:#{pid}:#{start_time}")
 
         if start_directory:
             tmux_args += (
@@ -1746,25 +1742,21 @@ class Pane(
         if shell:
             tmux_args += (escape_trailing_separator(shell),)
 
+        address = self.server._resolved_socket_address()
         pane_cmd = self.cmd("new-pane", *tmux_args, target=target)
 
         raise_if_stderr(pane_cmd, "new-pane")
 
-        pane_output = pane_cmd.stdout[0]
-
-        pane_formatters = dict(
-            zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
-        )
-
-        pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        server = self.server._at_socket(address)
+        pane = type(self)(server=server, **_created_row(server, pane_cmd, "pane"))
 
         logger.info(
             "floating pane created",
             extra=object_extra(
                 "new-pane",
                 socket=self.server.socket_path or self.server.socket_name,
-                session=self.session.session_name,
-                window=self.window.window_name,
+                session=pane.session_name,
+                window=pane.window_name,
                 pane=pane.pane_id,
                 target=target,
             ),
@@ -2645,26 +2637,33 @@ class Pane(
 
         tmux_args += ("-s", str(self.pane_id))
 
-        # Use server.cmd to avoid auto-adding -t from self.cmd
+        # A window ID can be reused if the daemon changes before lookup.
+        if not self.pid or not self.start_time:
+            self.refresh()
+        daemon = (self.pid, self.start_time)
+        address = self.server._resolved_socket_address()
         proc = self.server.cmd("break-pane", *tmux_args)
+        _raise_if_command_failed(proc, "break-pane")
 
-        raise_if_stderr(proc, "break-pane")
-        if proc.returncode != 0:
-            msg = f"tmux exited with status {proc.returncode}"
-            raise exc.LibTmuxException(msg, subcommand="break-pane")
-
+        server = self.server._at_socket(address)
         window_id = proc.stdout[0].strip() if proc.stdout else None
         if not window_id:
             # tmux through 3.5 relinks a sole pane before printing its window ID.
-            self.refresh()
-            window_id = self.window_id
+            if server is self.server:
+                self.refresh()
+                window_id = self.window_id
+            elif self.pane_id:
+                window_id = self.from_pane_id(server, self.pane_id).window_id
             if not window_id:
                 msg = "tmux moved the pane but its destination window is unknown"
                 raise exc.LibTmuxException(msg, subcommand="break-pane")
 
         from libtmux.window import Window
 
-        window = Window.from_window_id(server=self.server, window_id=window_id)
+        window = Window.from_window_id(server=server, window_id=window_id)
+        if (window.pid, window.start_time) != daemon:
+            msg = "tmux daemon changed during break-pane"
+            raise exc.LibTmuxException(msg, subcommand="break-pane")
 
         if window_name is not None and breaks_without_name:
             window.rename_window(window_name)

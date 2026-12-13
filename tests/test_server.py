@@ -726,6 +726,200 @@ def test_socket_name_precedence(server: Server) -> None:
             myserver2.kill()
 
 
+def _context_object(server: Server, kind: str) -> Session | Window | Pane:
+    if kind == "session":
+        return server.new_session("temporary")
+    seed = server.sessions.get(session_name="seed")
+    assert seed is not None
+    if kind == "window":
+        return seed.new_window(window_name="temporary")
+    if kind == "break":
+        return seed.active_window.split().break_pane()
+    return seed.active_window.split()
+
+
+@pytest.mark.parametrize(
+    ("kind", "command"),
+    [
+        ("session", "new-session"),
+        ("window", "new-window"),
+        ("pane", "split-window"),
+        ("break", "break-pane"),
+    ],
+)
+@pytest.mark.parametrize("change", ["inside", "after_command", "replacement"])
+def test_context_exit_keeps_original_daemon(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+    command: str,
+    change: str,
+) -> None:
+    """Both daemons assign the same native ID to different objects."""
+    roots = [tmp_path / "a", tmp_path / "b"]
+    paths: list[pathlib.Path] = []
+    for root in roots:
+        root.mkdir()
+        path = resolve_socket_path("shared", {"TMUX_TMPDIR": str(root)})
+        path.parent.mkdir(mode=0o700)
+        paths.append(path)
+    with (
+        Server(
+            socket_path=paths[0], config_file=os.devnull, kill_on_exit=True
+        ) as owner,
+        Server(socket_path=paths[1], config_file=os.devnull, kill_on_exit=True) as peer,
+    ):
+        original = owner.new_session("seed")
+        peer.new_session("seed")
+        victim = _context_object(peer, kind)
+        monkeypatch.setenv("TMUX_TMPDIR", str(roots[0]))
+        route = tmp_path / "route"
+        route.symlink_to(paths[0])
+        if change == "replacement":
+            selector = Server(socket_path=route)
+        else:
+            selector = Server(socket_name="shared")
+        if change == "after_command":
+            native = Server.cmd
+
+            def move(
+                server: Server,
+                cmd: str,
+                *args: CmdArg,
+                target: str | int | None = None,
+                timeout: float | _UnsetType | None = _UNSET,
+            ) -> tmux_cmd:
+                result = native(server, cmd, *args, target=target, timeout=timeout)
+                if cmd == command:
+                    monkeypatch.setenv("TMUX_TMPDIR", str(roots[1]))
+                return result
+
+            monkeypatch.setattr(Server, "cmd", move)
+
+        caplog.set_level(logging.INFO, logger="libtmux")
+        with _context_object(selector, kind) as created:
+            assert created.pid == original.pid != victim.pid
+            assert (created.session_id, created.window_id, created.pane_id) == (
+                victim.session_id,
+                victim.window_id,
+                victim.pane_id,
+            )
+            if change == "inside":
+                monkeypatch.setenv("TMUX_TMPDIR", str(roots[1]))
+            elif change == "replacement":
+                route.unlink()
+                route.symlink_to(paths[1])
+                created.refresh()
+                assert created.pid == victim.pid
+
+        victim.refresh()
+        if change == "replacement":
+            assert not any(
+                record.getMessage().endswith(" killed") for record in caplog.records
+            )
+        else:
+            assert len(owner.sessions) == len(owner.windows) == len(owner.panes) == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "command"),
+    [("window", "new-window"), ("pane", "split-window"), ("break", "break-pane")],
+)
+def test_context_creation_rejects_a_reused_id(
+    server: Server,
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    command: str,
+) -> None:
+    """A socket can point to a different daemon before the first lookup."""
+    peer = TestServer(config_file=os.devnull)
+    server.new_session("seed")
+    peer.new_session("seed")
+    victim = _context_object(peer, kind)
+    assert server.socket_name and peer.socket_name
+    route = tmp_path / "route"
+    route.symlink_to(resolve_socket_path(server.socket_name))
+    replacement = resolve_socket_path(peer.socket_name)
+    selector = Server(socket_path=route)
+    native = selector.cmd
+
+    def redirect(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        result = native(cmd, *args, target=target, timeout=timeout)
+        if cmd == command:
+            route.unlink()
+            route.symlink_to(replacement)
+        return result
+
+    monkeypatch.setattr(selector, "cmd", redirect)
+    with pytest.raises(exc.LibTmuxException, match="daemon changed"):
+        _context_object(selector, kind)
+    victim.refresh()
+
+
+@pytest.mark.parametrize("kind", ["window", "pane"])
+def test_context_exit_ignores_unrelated_fields(server: Server, kind: str) -> None:
+    """A separator in a window name must not prevent cleanup by ID."""
+    from libtmux.formats import FORMAT_SEPARATOR
+
+    server.new_session("seed")
+    with _context_object(server, kind) as obj:
+        name = f"two{FORMAT_SEPARATOR}parts"
+        if kind == "window":
+            proc = server.cmd("new-session", "-d", "-s", "other", "-n", name)
+        else:
+            proc = server.cmd("rename-window", "-t", str(obj.window_id), name)
+        assert proc.returncode == 0
+    panes = server.cmd("list-panes", "-a", "-F", "#{window_id}:#{pane_id}")
+    assert panes.returncode == 0
+    if kind == "window":
+        assert all(not row.startswith(f"{obj.window_id}:") for row in panes.stdout)
+    else:
+        assert all(not row.endswith(f":{obj.pane_id}") for row in panes.stdout)
+
+
+@pytest.mark.parametrize("kind", ["window", "pane"])
+def test_context_exit_after_server_exit(server: Server, kind: str) -> None:
+    """Losing the server cannot replace an application exception."""
+    server.new_session("seed")
+    failure = ValueError("body failed")
+    with (
+        pytest.raises(ValueError, match="body failed") as caught,
+        _context_object(server, kind),
+    ):
+        server.kill()
+        raise failure
+    assert caught.value is failure
+
+
+def test_context_exit_preserves_body_error(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cleanup error propagates only when there was no application error."""
+    owned = server.new_session("temporary")
+    failure = ValueError("body failed")
+
+    def unavailable(*args: str, **kwargs: str) -> t.NoReturn:
+        msg = "connection refused"
+        raise exc.LibTmuxException(msg)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Server, "cmd", unavailable)
+        with pytest.raises(ValueError, match="body failed") as caught, owned:
+            raise failure
+        assert caught.value is failure
+        assert "connection refused" in failure.__notes__[0]
+        with pytest.raises(exc.LibTmuxException, match="connection refused"), owned:
+            pass
+
+
 def test_server_context_manager(TestServer: ServerFactory) -> None:
     """Leaving the block does not kill the server, even one it started."""
     with TestServer() as server:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import re
 import typing as t
 from collections.abc import Iterable
 
@@ -861,6 +862,19 @@ class Obj:
     window_zoomed_flag: str | None = None
     wrap_flag: str | None = None
 
+    def __post_init__(self) -> None:
+        """Keep the original daemon identity if a refresh sees a reused ID."""
+        self._context_origin: tuple[str, str, str] | None = None
+        self._remember_context_origin()
+
+    def _remember_context_origin(self) -> None:
+        if self._context_origin is None and self.pid and self.start_time:
+            self._context_origin = (
+                self.server._resolved_socket_address(),
+                self.pid,
+                self.start_time,
+            )
+
     def _refresh(
         self,
         obj_key: str,
@@ -908,6 +922,7 @@ class Obj:
         for k in fields:
             if k not in obj:
                 setattr(self, k, None)
+        self._remember_context_origin()
 
 
 @functools.cache
@@ -1321,6 +1336,33 @@ def _best_winlink(rows: OutputsRaw) -> OutputRaw:
             return row
 
     return min(rows, key=lambda row: int(row["window_index"]))
+
+
+def _created_row(
+    server: Server, result: tmux_cmd, kind: t.Literal["window", "pane"]
+) -> OutputRaw:
+    """Read the new object's row only from the daemon that created it."""
+    pattern = (
+        r"(@[0-9]+):([0-9]+):([0-9]+)"
+        if kind == "window"
+        else r"(%[0-9]+):([0-9]+):([0-9]+)"
+    )
+    stamp = re.fullmatch(pattern, result.stdout[0]) if result.stdout else None
+    if result.returncode != 0 or stamp is None:
+        msg = f"tmux did not confirm creation of the {kind}"
+        raise exc.LibTmuxException(msg)
+    target, pid, start = stamp.groups()
+    row = fetch_obj(
+        server=server,
+        obj_key=f"{kind}_id",
+        obj_id=target,
+        list_cmd="list-windows" if kind == "window" else "list-panes",
+        list_extra_args=("-t", target),
+    )
+    if row.get("pid") != pid or row.get("start_time") != start:
+        msg = f"tmux daemon changed after creating {kind} {target}"
+        raise exc.LibTmuxException(msg)
+    return row
 
 
 def fetch_obj(
