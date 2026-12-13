@@ -65,7 +65,7 @@ CELL_LABEL: dict[CellState, str] = {
     "supported": "Works",
     "workaround": "Works with a workaround",
     "repaired": "Repaired after the command",
-    "fallback": "Uses older syntax",
+    "fallback": "Falls back",
     "refused": "Refused with an error",
 }
 
@@ -512,7 +512,13 @@ def _build_matrix_table(
             state = state_fn(entry, column.key)
             seen_states.add(state)
             detail = CELL_LABEL[state]
-            if state == "refused" and isinstance(error_name, str):
+            if state == "fallback":
+                detail = (
+                    "Uses older syntax"
+                    if entry["id"] == "send-keys-copy-mode-options"
+                    else "Warns and falls back"
+                )
+            elif state == "refused" and isinstance(error_name, str):
                 detail = f"{detail} ({short_py_name(error_name)})"
             tooltip = f"{entry['name']}, {column.title}: {detail}"
             td = nodes.entry(classes=["tmux-cap-cell"])

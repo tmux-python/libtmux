@@ -51,9 +51,9 @@ class Capability:
     since : str
         First tmux release at which it works, spelled as tmux prints it.
     handling : str
-        What libtmux does on an older tmux. ``"fallback"`` uses the older
-        syntax. Dropping an optional flag emits a warning. ``"refuse"``
-        raises before sending the command.
+        What libtmux does on an older tmux. ``"fallback"`` uses older syntax
+        or drops an optional flag with a warning. ``"refuse"`` raises before
+        sending the command.
     apis : tuple[str, ...]
         Public names that need the capability.
     commands : tuple[Command, ...]
