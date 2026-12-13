@@ -44,8 +44,8 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
-    from libvt.config import Limits, Policy, Profile
-    from libvt.contrib.tmux.window import TmuxWindowCaptureResult
+    from libvt.config import Limits
+    from libvt.contrib.tmux import WindowCapture
 
     from libtmux.formats import Format
     from libtmux.options import OptionValue
@@ -1881,13 +1881,10 @@ class Window(
         *,
         history_lines: int | None = 0,
         include_saved_primary: bool = False,
-        scrollback: int | None = None,
-        profile: Profile | None = None,
-        policy: Policy | None = None,
         limits: Limits | None = None,
         timeout: float | _UnsetType | None = _UNSET,
-    ) -> TmuxWindowCaptureResult:
-        r"""Capture and composite all visible panes in this window into a ``Snapshot``.
+    ) -> WindowCapture:
+        r"""Capture and composite all visible panes in this window into a ``Frame``.
 
         Requires Python 3.12+ and ``libtmux[vt]`` (``pip install "libtmux[vt]"``).
 
@@ -1897,14 +1894,8 @@ class Window(
             Maximum scrollback lines captured per pane (``0`` for viewport-only
             ``-S 0``, ``None`` for full history, or ``N > 0`` for ``-S -N``).
         include_saved_primary : bool, default False
-            Include ``capture-pane -a -q`` sections on each pane so saved
-            primary scrollback is available in ``result.panes[pane_id]``.
-        scrollback : int or None, optional
-            Explicit per-pane scrollback line capacity override.
-        profile : Profile or None, optional
-            Optional ``libvt`` terminal profile override.
-        policy : Policy or None, optional
-            Optional ``libvt`` security/reply policy override.
+            Accepted for signature parity; ``capture_window()`` retains saved
+            primary state when available.
         limits : Limits or None, optional
             Optional ``libvt`` parser/buffer limits override.
         timeout : float or None, optional
@@ -1913,9 +1904,9 @@ class Window(
 
         Returns
         -------
-        TmuxWindowCaptureResult
-            Composited window ``snapshot``, per-pane ``panes`` mapping, parsed
-            ``layout``, ``zoomed`` state, and ``layout_stable`` check.
+        WindowCapture
+            Composited window ``frame``, per-pane ``panes`` mapping, parsed
+            ``layout``, and ``layout_stable`` check.
 
         Examples
         --------
@@ -1951,12 +1942,12 @@ class Window(
         ...     size=7,
         ... )
         >>> def _ready() -> bool:
-        ...     txt = w.capture_vt().snapshot.text
+        ...     txt = w.capture_vt().frame.text
         ...     return "ok" in txt and "idle" in txt
         >>> retry_until(_ready)
         True
-        >>> print(serialize_vt_snapshot(w.capture_vt().snapshot))
-        size=15x3 cursor=(1,12,vis=True) alt=False modes=[]
+        >>> print(serialize_vt_snapshot(w.capture_vt().frame))
+        size=15x3 cursor=(1,12,vis=True) alt=False modes=unknown
         ┌───────────────┐
         │api    │worker │
         │ok     │idle   │
@@ -1975,9 +1966,6 @@ class Window(
             self,
             history_lines=history_lines,
             include_saved_primary=include_saved_primary,
-            scrollback=scrollback,
-            profile=profile,
-            policy=policy,
             limits=limits,
             timeout=timeout,
         )
