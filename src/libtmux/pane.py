@@ -108,10 +108,10 @@ class Pane(
 
     - Parents: :attr:`~libtmux.Pane.window`, :attr:`~libtmux.Pane.session`
 
-    **Sending input.** :meth:`~libtmux.Pane.send_keys` presses Enter after the
-    keys unless ``enter=False``, and sends them literally with ``literal=True``.
-    Called without keys it needs ``reset``, ``repeat`` or ``copy_mode_cmd``, and
-    raises :exc:`ValueError` otherwise.
+    **Sending input.** :meth:`~libtmux.Pane.send_keys` presses Enter after a
+    single string by default. Pass ``enter=False`` to omit it. Key sequences,
+    hex bytes and client dispatch omit Enter unless you request it. A call
+    without input requires ``reset``, ``repeat`` or ``copy_mode_cmd``.
 
     - Send keys: :meth:`~libtmux.Pane.send_keys`
     - Press Enter: :meth:`~libtmux.Pane.enter`
@@ -762,12 +762,14 @@ class Pane(
 
         Examples
         --------
-        >>> pane = window.split(shell='sh')
-        >>> pane.capture_pane()
-        ['$']
+        Wait for the shell to print the result and its next prompt. A
+        successful send alone tells you only that tmux accepted the input.
 
-        >>> pane.send_keys('echo "Hello world"', enter=True)
-
+        >>> from libtmux.test.retry import retry_until
+        >>> pane = window.split(shell="sh")
+        >>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
+        >>> pane.send_keys('echo "Hello world"')
+        >>> _ = retry_until(lambda: pane.capture_pane()[-2:] == ["Hello world", "$"])
         >>> pane.capture_pane()
         ['$ echo "Hello world"', 'Hello world', '$']
 
@@ -932,7 +934,7 @@ class Pane(
             .. versionadded:: 0.56
         hex_keys : bool, optional
             Send keys as hex values (``-H`` flag). Separate bytes with
-            whitespace, e.g. ``"41 42"``; each byte is sent as its own argument.
+            whitespace, e.g. ``"41 42"``. Each byte is a separate argument.
 
             .. versionadded:: 0.56
         target_client : str, optional
@@ -975,18 +977,21 @@ class Pane(
             sequence or combining it with another input also raises.
             *copy_mode_args* requires *copy_mode_cmd*. ``cancel`` takes
             no arguments.
+        TypeError
+            If *repeat* is neither an integer nor a Format, or *keys*
+            or *copy_mode_args* is not a list or tuple of strings.
 
         Examples
         --------
-        >>> pane = window.split(shell='sh')
-        >>> pane.capture_pane()
-        ['$']
+        Stage a command, then run it. Wait for the output before reading it.
 
-        >>> pane.send_keys('echo "Hello world"', enter=True)
-
-        >>> pane.capture_pane()
-        ['$ echo "Hello world"', 'Hello world', '$']
-
+        >>> from libtmux.test.retry import retry_until
+        >>> pane = window.split(shell="sh")
+        >>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
+        >>> pane.send_keys('echo "Hello world"', enter=False)
+        >>> _ = retry_until(lambda: pane.capture_pane() == ['$ echo "Hello world"'])
+        >>> _ = pane.enter()
+        >>> _ = retry_until(lambda: pane.capture_pane()[-2:] == ["Hello world", "$"])
         >>> print('\n'.join(pane.capture_pane()))  # doctest: +NORMALIZE_WHITESPACE
         $ echo "Hello world"
         Hello world

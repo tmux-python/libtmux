@@ -160,8 +160,9 @@ finished.
 
 ### Repeat counts and failed sends (#997, #948)
 
-Use an integer for a fixed count. If you passed a string such as `"3"`,
-pass `3` instead. For a count computed by tmux, use
+Use an integer for a fixed count. Strings and booleans now raise
+`TypeError`. If you passed `"3"`, pass `3` instead. For a count computed
+by tmux, use
 {class}`~libtmux.Format` on tmux 3.4 or later. Here the application
 chooses a fixed count on 3.3a.
 

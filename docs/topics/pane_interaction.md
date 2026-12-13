@@ -12,19 +12,9 @@ Most of that work is two methods — {meth}`~libtmux.Pane.send_keys` to type and
 you, you can stop after the first two sections; everything below is for the
 rarer cases — waiting on output, querying a pane's state, resizing, and cleanup.
 
-To follow along live, open two terminals.
-
-In the first, start tmux:
-
-```console
-$ tmux
-```
-
-In the second, start `python` (or `ptpython`, if you have it):
-
-```console
-$ python
-```
+The examples use the `server`, `session`, `window` and `pane` objects from
+the {ref}`quickstart`. Use a private tmux server. Each example starts
+with a fresh pane, and the binding examples change the server's key table.
 
 ## Sending commands
 
@@ -33,51 +23,47 @@ default. Pass `enter=False` to type without submitting the line. If tmux
 reports a failure, libtmux raises {exc}`~libtmux.exc.LibTmuxException`
 and skips Enter.
 
-### Basic command execution
+(basic-command-execution)=
+
+### Run a command and read its output
+
+A successful send means tmux accepted the input. The shell may still be
+working. Here `retry_until` polls for a whole output line so the command
+echo cannot satisfy the check. For long-running commands, see
+{ref}`automation-patterns` for completion signals and timeouts.
 
 ```python
->>> pane = window.split(shell='sh')
-
+>>> from libtmux.test.retry import retry_until
+>>> pane = window.split(shell="sh")
+>>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
 >>> pane.send_keys('echo "Hello from libtmux"')
-
->>> import time; time.sleep(0.1)  # Allow command to execute
-
->>> output = pane.capture_pane()
->>> 'Hello from libtmux' in '\\n'.join(output)
+>>> retry_until(lambda: "Hello from libtmux" in pane.capture_pane())
 True
 ```
 
 ### Send without pressing Enter
 
-Sometimes you want the text sitting at the prompt without running it — to stage
-a command, or to feed a keystroke a running program is waiting on. Pass
-`enter=False` to type without pressing Enter:
+Use `enter=False` to stage a command at the prompt. This shell has echoed
+the input and is still waiting for Enter.
 
 ```python
+>>> from libtmux.test.retry import retry_until
+>>> pane = window.split(shell="sh")
+>>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
 >>> pane.send_keys('echo "waiting"', enter=False)
-
->>> # Text is typed but not executed
->>> output = pane.capture_pane()
->>> 'waiting' in '\\n'.join(output)
+>>> retry_until(lambda: pane.capture_pane() == ['$ echo "waiting"'])
 True
 ```
 
-When you're ready to run it, press Enter on its own with
-{meth}`~libtmux.Pane.enter`:
+Call {meth}`~libtmux.Pane.enter` to submit a staged line.
 
 ```python
->>> import time
-
->>> # First type something without pressing Enter
+>>> from libtmux.test.retry import retry_until
+>>> pane = window.split(shell="sh")
+>>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
 >>> pane.send_keys('echo "execute me"', enter=False)
-
->>> pane.enter()  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
-
->>> time.sleep(0.2)
-
->>> output = pane.capture_pane()
->>> 'execute me' in '\\n'.join(output)
+>>> _ = pane.enter()
+>>> retry_until(lambda: "execute me" in pane.capture_pane())
 True
 ```
 
@@ -129,6 +115,22 @@ Both calls type `AB` without Enter.
 >>> pane.send_keys(keys=["41", "42"], hex_keys=True)
 >>> pane.send_keys("41 42", hex_keys=True)
 ```
+
+### Send from an asyncio application
+
+`send_keys` waits for the tmux command to return. To keep the event
+loop responsive, run the call in a worker thread. Await each send in
+order when the next key depends on the previous one.
+
+```python
+>>> import asyncio
+>>> async def type_word(pane):
+...     await asyncio.to_thread(pane.send_keys, "hello", literal=True, enter=False)
+>>> asyncio.run(type_word(pane))
+```
+
+Cancelling the await can leave a running worker to finish the send.
+Check the pane before retrying.
 
 ### Send a key through a client
 
@@ -184,16 +186,16 @@ a real event. It does not generate mouse bytes for a chosen pane.
 
 ### Suppress shell history
 
-Pass `suppress_history=True` to prepend a space before the command. In a shell
-configured to ignore space-prefixed lines, that keeps the command out of your
-history — useful when the command carries a secret:
+Pass `suppress_history=True` to prepend a space before the command.
+Whether the shell records it depends on the shell's history settings.
 
 ```python
->>> import time
-
->>> pane.send_keys('echo "secret command"', suppress_history=True)
-
->>> time.sleep(0.1)
+>>> from libtmux.test.retry import retry_until
+>>> pane = window.split(shell="sh")
+>>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
+>>> pane.send_keys("pwd", suppress_history=True, enter=False)
+>>> retry_until(lambda: pane.capture_pane() == ["$  pwd"])
+True
 ```
 
 (flag-only-invocation)=
@@ -225,9 +227,15 @@ In copy mode a count alone applies to the next motion. Here the cursor
 moves two columns to the right.
 
 ```python
+>>> from libtmux.test.retry import retry_until
+>>> pane = window.split(shell="printf 'abcd'; exec cat")
+>>> _ = retry_until(lambda: "abcd" in pane.capture_pane())
 >>> pane.copy_mode()
+>>> pane.send_keys(copy_mode_cmd="start-of-line")
 >>> pane.send_keys(repeat=2)
 >>> pane.send_keys(copy_mode_cmd="cursor-right")
+>>> pane.display_message("#{copy_cursor_x}", get_text=True)
+['2']
 >>> pane.send_keys(copy_mode_cmd="cancel")
 ```
 

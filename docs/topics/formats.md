@@ -99,9 +99,9 @@ it literal:
 
 ```python
 >>> user_text = "50% #1"
->>> window.rename_window(Format("#{session_name}: ") + user_text)
+>>> window.rename_window(Format("#{session_name} - ") + user_text)
 Window(...)
->>> window.window_name == f"{session.session_name}: 50% #1"
+>>> window.window_name == f"{session.session_name} - 50% #1"
 True
 ```
 
@@ -197,12 +197,18 @@ Pass the expression as a single copy-mode argument. A positional `cmd`
 is ignored when you supply `copy_mode_cmd`.
 
 ```python
+>>> from libtmux.test.retry import retry_until
+>>> pane = window.split(shell="printf 'red blue red'; exec cat")
+>>> _ = retry_until(lambda: "red blue red" in pane.capture_pane())
 >>> pane.copy_mode()
+>>> pane.send_keys(copy_mode_cmd="start-of-line")
 >>> pane.send_keys(
 ...     copy_mode_cmd="search-forward",
 ...     copy_mode_args=["#{copy_cursor_word}"],
 ...     expand_formats=True,
 ... )
+>>> pane.display_message("#{pane_search_string}", get_text=True)
+['red']
 >>> pane.send_keys(copy_mode_cmd="cancel")
 ```
 
