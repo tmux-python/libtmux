@@ -223,6 +223,46 @@ def test_new_session_session_name(server: Server, value: str) -> None:
     assert new.session_name == shown_name(f"s{value}")
 
 
+@pytest.mark.parametrize("name", ["worker", "worker;"])
+def test_replace_only_session(server: Server, name: str) -> None:
+    """Removing the last session separately lets the daemon exit during creation."""
+    original = server.new_session(name)
+    replacement = server.new_session(name, kill_session=True)
+    assert replacement.pid == original.pid
+    assert replacement.session_id != original.session_id
+    assert replacement.session_name == name
+    assert server.has_session(name)
+
+
+@pytest.mark.parametrize("name", ["worker;", "worker;;", ";"])
+def test_replace_session_preserves_similar_names(server: Server, name: str) -> None:
+    """Replacement must leave the session whose name lacks the last separator."""
+    neighbor = server.new_session(name[:-1] or "keeper")
+    original = server.new_session(name)
+    replacement = server.new_session(name, kill_session=True)
+    assert replacement.session_name == name
+    assert replacement.session_id != original.session_id
+    assert {s.session_id for s in server.sessions} == {
+        neighbor.session_id,
+        replacement.session_id,
+    }
+
+
+@pytest.mark.parametrize("exact", [True, False, None])
+def test_session_target_preserves_trailing_separator(
+    server: Server, exact: bool | None
+) -> None:
+    """Existence checks, duplicate detection and removal agree on the name."""
+    neighbor = server.new_session("worker")
+    assert not server.has_session("worker;")
+    server.new_session("worker;")
+    assert server.has_session("worker;", exact=False)
+    with pytest.raises(exc.TmuxSessionExists):
+        server.new_session("worker;")
+    server.kill_session("worker;", exact=exact)
+    assert [s.session_id for s in server.sessions] == [neighbor.session_id]
+
+
 def test_new_session_window_command(server: Server) -> None:
     """``new_session(window_command=...)`` runs a command ending in ``;``."""
     new = server.new_session(session_name="cmd_case", window_command="sleep 30;")

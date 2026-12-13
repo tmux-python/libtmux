@@ -426,6 +426,29 @@ def test_server_kill_info_logging(caplog: pytest.LogCaptureFixture) -> None:
     assert record.tmux_socket == server.socket_name
 
 
+def test_replacement_reports_removal_before_creation_failure(
+    server: Server, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failed new-session leaves the old session removed."""
+    from libtmux import exc
+
+    server.new_session("keep")
+    server.new_session("worker;")
+    caplog.clear()
+    with (
+        caplog.at_level(logging.INFO, logger="libtmux.server"),
+        pytest.raises(exc.LibTmuxException) as caught,
+    ):
+        server.new_session("worker;", kill_session=True, x=-1)
+    assert caught.value.subcommand == "new-session"
+    assert [s.session_name for s in server.sessions] == ["keep"]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "libtmux.server" and record.levelno == logging.INFO
+    ] == ["existing session killed"]
+
+
 def test_server_new_session_propagates_without_logging(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
