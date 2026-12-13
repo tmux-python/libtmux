@@ -3,7 +3,7 @@
 # VT Integration (`libtmux.vt`)
 
 {mod}`libtmux.vt` pairs `libtmux` with [libvt](https://libvt.git-pull.com) on
-Python 3.12+ to reconstruct pane screens, immutable `Snapshot` grids, and `SGR`
+Python 3.12+ to reconstruct pane screens, immutable `Frame` grids, and `SGR`
 styles via {meth}`~libtmux.Pane.capture_vt`, stream live `tmux -C` updates via
 {meth}`~libtmux.Session.observe_vt`, {meth}`~libtmux.Pane.observe_vt`, and
 {fixture}`vt_observer`, encode mode-aware input via
@@ -24,12 +24,12 @@ $ uv add "libtmux[vt]"
 while `libvt` is pre-`0.1` and may change across minor releases.
 ```
 
-## Capture a pane and inspect its `Snapshot` grid
+## Capture a pane and inspect its `Frame` grid
 
 For synchronous inspection without opening a `tmux -C` client, call
 {meth}`~libtmux.Pane.capture_vt`, {meth}`~libtmux.Pane.send_vt_input`, and
 {func}`~libtmux.vt.assert_pane_screen` directly on a {class}`~libtmux.Pane`.
-`captured.snapshot` is an immutable 2D `libvt.Snapshot` whose cells, soft-wrap
+`captured.frame` is an immutable 2D `libvt.Frame` whose cells, soft-wrap
 markers (`│W`), cursor coordinates, and `SGR` spans render directly as boxed
 diagrams. Stop here if you only need one-shot captures:
 
@@ -56,17 +56,17 @@ diagrams. Stop here if you only need one-shot captures:
 ... )
 >>> quick_pane = quick_session.active_pane
 >>> assert quick_pane is not None
->>> retry_until(lambda: "rerun" in quick_pane.capture_vt(history_lines=0).snapshot.text)
+>>> retry_until(lambda: "rerun" in quick_pane.capture_vt(history_lines=0).frame.text)
 True
 >>> captured = quick_pane.capture_vt(history_lines=0)
->>> snap = captured.snapshot
->>> print(format_screen_box(snap))
+>>> frame = captured.frame
+>>> print(format_screen_box(frame))
 ┌────────────────┐
 │PASS suite=core_│W
 │vt              │
 │> rerun         │
 └────────────────┘
->>> print(serialize_vt_snapshot(snap))
+>>> print(serialize_vt_snapshot(frame))
 size=16x3 cursor=(2,7,vis=True) alt=False modes=[]
 ┌────────────────┐
 │PASS suite=core_│W
@@ -76,9 +76,9 @@ size=16x3 cursor=(2,7,vis=True) alt=False modes=[]
 styles:
   r0[0..4]: bold fg=green
   r2[0..7]: reverse
->>> snap[0, 0].text, snap[0, 0].style.bold, snap[2, 0].style.reverse
+>>> frame[0, 0].text, frame[0, 0].style.bold, frame[2, 0].style.reverse
 ('P', True, True)
->>> print(serialize_vt_snapshot(snap[0:2, 0:4]))
+>>> print(serialize_vt_snapshot(frame[0:2, 0:4]))
 size=4x2 region=True
 ┌────┐
 │PASS│
@@ -90,10 +90,10 @@ styles:
 >>> _ = quick_pane.send_vt_input("enter")
 ```
 
-## Page through captured scrollback (`snap.viewport()`)
+## Page through captured scrollback (`frame.viewport()`)
 
 When `history_lines` retains primary scrollback (`None` for full history or a
-positive row count), `snap.viewport(offset=...)` returns a rectangular view
+positive row count), `frame.viewport(offset=...)` returns a rectangular view
 shifted upward into scrollback without mutating the pane or terminal:
 
 ```python
@@ -115,16 +115,16 @@ shifted upward into scrollback without mutating the pane or terminal:
 ... )
 >>> hist_pane = hist_session.active_pane
 >>> assert hist_pane is not None
->>> retry_until(lambda: "step 4" in hist_pane.capture_vt().snapshot.text)
+>>> retry_until(lambda: "step 4" in hist_pane.capture_vt().frame.text)
 True
->>> hist_snap = hist_pane.capture_vt().snapshot
->>> print(serialize_vt_snapshot(hist_snap.viewport(offset=0)))
+>>> hist_frame = hist_pane.capture_vt().frame
+>>> print(serialize_vt_snapshot(hist_frame.viewport(offset=0)))
 size=12x2 region=True
 ┌────────────┐
 │step 3      │
 │step 4      │
 └────────────┘
->>> print(serialize_vt_snapshot(hist_snap.viewport(offset=2)))
+>>> print(serialize_vt_snapshot(hist_frame.viewport(offset=2)))
 size=12x2 region=True
 ┌────────────┐
 │step 1      │
@@ -137,7 +137,7 @@ size=12x2 region=True
 
 For interactive TUIs that switch into the alternate screen (`?1049`), repaint on
 key presses, or emit synchronized frames (`?2026`), attach a
-{class}`~libtmux.vt.VtSessionObserver`, await tear-free `Snapshot` checkpoints
+{class}`~libtmux.vt.VtSessionObserver`, await tear-free `Frame` checkpoints
 from {meth}`~libtmux.vt.VtPaneHandle.wait_until`, send structured input with
 {meth}`~libtmux.vt.VtPaneHandle.send_input`, diff consecutive frames with
 `vt_screen(..., diff=...)`, inspect timeout diagnostics, and verify
@@ -148,7 +148,7 @@ primary-screen restoration before closing the observer:
 >>> import asyncio
 >>> import shlex
 >>> import sys
->>> from libvt.input import KeyEvent
+>>> from libvt.input import Key
 >>> from libvt.testing import format_screen_box, serialize_vt_snapshot, vt_screen
 >>> from libtmux.vt import assert_pane_screen_box
 >>> menu_app = (
@@ -192,12 +192,12 @@ primary-screen restoration before closing the observer:
 ...     async with tui_session.observe_vt(history_lines=0) as observer:
 ...         handle = await observer.watch_pane(tui_pane)
 ...         initial = await handle.wait_until(
-...             lambda snap: snap.active_is_alt and "worker" in snap.text
+...             lambda frame: frame.buffer_kind == "alternate" and "worker" in frame.text
 ...         )
 ...         print(serialize_vt_snapshot(initial))
 ...
-...         await handle.send_input(KeyEvent("down"))
-...         moved = await handle.wait_until(lambda snap: snap[2, 0].style.reverse)
+...         await handle.send_input(Key("down"))
+...         moved = await handle.wait_until(lambda frame: frame[2, 0].style.reverse)
 ...         assert_pane_screen_box(
 ...             moved,
 ...             """
@@ -217,11 +217,11 @@ primary-screen restoration before closing the observer:
 ...             assert "> worker" in str(err)
 ...             assert "recent_bytes" in str(err)
 ...
-...         await handle.send_input(KeyEvent("enter"))
+...         await handle.send_input(Key("enter"))
 ...         done = await handle.wait_until(
-...             lambda snap: not snap.active_is_alt and "selected=worker" in snap.text
+...             lambda frame: frame.buffer_kind != "alternate" and "selected=worker" in frame.text
 ...         )
-...         assert done.cursor.visible is True
+...         assert done.cursor is not None and done.cursor.visible is True
 ...         print(format_screen_box(done))
 >>> asyncio.run(exercise_menu())
 size=20x4 cursor=(2,8,vis=False) alt=True modes=[]
@@ -236,7 +236,6 @@ styles:
 row 1 cols 0..1: '>' -> ' '
 row 2 cols 0..1: ' ' -> '>'
 styles: r1[0..5]: reverse -> r2[0..8]: reverse
-  size=20x4 cursor=(2,8,vis=False) alt=True modes=[]
   ┌────────────────────┐
   │Select service:     │
 - │> api               │

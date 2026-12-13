@@ -46,10 +46,11 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
-    from libvt.config import Limits, Policy, Profile
-    from libvt.contrib.tmux.capture import TmuxCaptureResult
+    from libvt.config import Limits
+    from libvt.contrib.tmux import PaneCapture
+    from libvt.frame import Frame
     from libvt.input import InputEvent
-    from libvt.terminal import Snapshot, Terminal
+    from libvt.terminal import Terminal
 
     from libtmux._internal.support.capabilities import Daemon
     from libtmux.vt import VtPaneHandle
@@ -3045,12 +3046,9 @@ class Pane(
         *,
         history_lines: int | None = None,
         include_saved_primary: bool = True,
-        scrollback: int | None = None,
-        profile: Profile | None = None,
-        policy: Policy | None = None,
         limits: Limits | None = None,
         timeout: float | _UnsetType | None = _UNSET,
-    ) -> TmuxCaptureResult:
+    ) -> PaneCapture:
         r"""Capture pane cells, styles, cursor, and metadata into a ``libvt`` result.
 
         Requires Python 3.12+ and ``libtmux[vt]`` (``pip install "libtmux[vt]"``).
@@ -3064,12 +3062,6 @@ class Pane(
         include_saved_primary : bool, default True
             Include ``capture-pane -a -q`` sections to preserve primary
             scrollback while ``?1049`` alternate screen is active.
-        scrollback : int or None, optional
-            Explicit scrollback line capacity for the reconstructed terminal.
-        profile : Profile or None, optional
-            Optional ``libvt`` terminal profile override.
-        policy : Policy or None, optional
-            Optional ``libvt`` security/reply policy override.
         limits : Limits or None, optional
             Optional ``libvt`` parser/buffer limits override.
         timeout : float or None, optional
@@ -3078,9 +3070,9 @@ class Pane(
 
         Returns
         -------
-        TmuxCaptureResult
-            Reconstructed ``libvt`` terminal, snapshot, metadata, line flags,
-            and capture completeness report.
+        PaneCapture
+            Reconstructed immutable ``Frame``, optional saved primary ``Frame``
+            and history, metadata, line flags, and capture fidelity report.
 
         Examples
         --------
@@ -3103,9 +3095,9 @@ class Pane(
         ... )
         >>> p = s.active_pane
         >>> assert p is not None
-        >>> retry_until(lambda: "done" in p.capture_vt(history_lines=0).snapshot.text)
+        >>> retry_until(lambda: "done" in p.capture_vt(history_lines=0).frame.text)
         True
-        >>> print(serialize_vt_snapshot(p.capture_vt(history_lines=0).snapshot))
+        >>> print(serialize_vt_snapshot(p.capture_vt(history_lines=0).frame))
         size=12x2 cursor=(1,4,vis=True) alt=False modes=[]
         ┌────────────┐
         │VT_OK       │
@@ -3121,9 +3113,6 @@ class Pane(
             self,
             history_lines=history_lines,
             include_saved_primary=include_saved_primary,
-            scrollback=scrollback,
-            profile=profile,
-            policy=policy,
             limits=limits,
             timeout=timeout,
         )
@@ -3132,12 +3121,8 @@ class Pane(
         self,
         *,
         history_lines: int | None = None,
-        scrollback: int = 2_000,
         ignore_size: bool = True,
         attach_timeout: float = 5.0,
-        profile: Profile | None = None,
-        policy: Policy | None = None,
-        limits: Limits | None = None,
     ) -> contextlib.AbstractAsyncContextManager[VtPaneHandle]:
         r"""Open a live ``tmux -C`` VT observer context for this pane.
 
@@ -3146,21 +3131,13 @@ class Pane(
         Parameters
         ----------
         history_lines : int or None, optional
-            Maximum scrollback lines requested on attach and resync.
-        scrollback : int, default 2000
-            Scrollback line capacity on the live ``Terminal``.
+            Accepted for call-site parity with :meth:`capture_vt`.
         ignore_size : bool, default True
-            Pass ``-f ignore-size`` on ``attach-session`` so passive observation
-            does not alter window geometry.
+            Pass ``-f ignore-size`` semantics so passive observation does not
+            alter window geometry.
         attach_timeout : float, default 5.0
             Maximum seconds for the initial two-phase pause + capture + continue
             handshake.
-        profile : Profile or None, optional
-            Optional ``libvt`` terminal profile override.
-        policy : Policy or None, optional
-            Optional ``libvt`` security/reply policy override.
-        limits : Limits or None, optional
-            Optional ``libvt`` parser/buffer limits override.
 
         Returns
         -------
@@ -3187,9 +3164,9 @@ class Pane(
         >>> assert p is not None
         >>> async def check_live() -> str:
         ...     async with p.observe_vt(history_lines=0) as handle:
-        ...         snap = await handle.wait_until("live_ready")
+        ...         frame = await handle.wait_until("live_ready")
         ...         await handle.send_input("enter")
-        ...         return format_screen_box(snap)
+        ...         return format_screen_box(frame)
         >>> print(asyncio.run(check_live()))
         ┌────────────┐
         │live_ready  │
@@ -3201,21 +3178,15 @@ class Pane(
         return observe_pane_vt(
             self,
             history_lines=history_lines,
-            scrollback=scrollback,
             ignore_size=ignore_size,
             attach_timeout=attach_timeout,
-            profile=profile,
-            policy=policy,
-            limits=limits,
         )
 
     def send_vt_input(
         self,
         event: InputEvent | str,
         *,
-        terminal: (
-            Terminal | Snapshot | TmuxCaptureResult | VtPaneHandle | None
-        ) = None,
+        terminal: (Terminal | Frame | PaneCapture | VtPaneHandle | None) = None,
         timeout: float | _UnsetType | None = _UNSET,
     ) -> bytes:
         r"""Encode *event* for active pane VT modes and dispatch via ``send-keys -H``.
@@ -3225,16 +3196,15 @@ class Pane(
         Parameters
         ----------
         event : InputEvent or str
-            ``libvt`` ``KeyEvent``, ``MouseEvent``, ``FocusEvent``, or
-            ``PasteEvent``, or a key chord string parsed via
-            ``KeyEvent.parse()`` (such as ``"up"``, ``"ctrl+c"``).
-        terminal : Terminal, Snapshot, TmuxCaptureResult, VtPaneHandle, or None
-            Pre-captured or live terminal state: ``Terminal``,
-            ``TmuxCaptureResult``, and ``VtPaneHandle`` supply active DEC modes,
+            ``libvt`` ``Key``, ``Mouse``, ``Focus``, ``Text``, or ``Paste``, or
+            a key chord string parsed via ``Key.parse()`` (such as ``"up"``,
+            ``"ctrl+c"``).
+        terminal : Terminal, Frame, PaneCapture, VtPaneHandle, or None
+            Pre-captured or live terminal state: ``Terminal``, ``PaneCapture``,
+            ``VtPaneHandle``, and ``Frame`` supply active DEC modes (and
             ``modifyOtherKeys``, Kitty keyboard flags, and ``?1016`` cell pixel
-            dimensions, while ``Snapshot`` supplies active DEC modes and
-            alternate-screen state; when ``None``, captures viewport metadata
-            first.
+            dimensions when available); when ``None``, captures viewport
+            metadata first.
         timeout : float or None, optional
             Subprocess timeout in seconds; inherits :attr:`Server.timeout` when
             omitted.
@@ -3248,8 +3218,8 @@ class Pane(
         Raises
         ------
         :exc:`~libtmux.exc.VersionTooLow`
-            When *terminal* is ``None`` and *event* is a ``PasteEvent`` on
-            ``tmux < 3.7`` or a ``FocusEvent`` on ``tmux < 3.8``.
+            When *terminal* is ``None`` and *event* is a ``Paste`` on
+            ``tmux < 3.7`` or a ``Focus`` on ``tmux < 3.8``.
 
         Examples
         --------
@@ -3269,7 +3239,7 @@ class Pane(
         ... )
         >>> p = s.active_pane
         >>> assert p is not None
-        >>> retry_until(lambda: "ready" in p.capture_vt(history_lines=0).snapshot.text)
+        >>> retry_until(lambda: "ready" in p.capture_vt(history_lines=0).frame.text)
         True
         >>> p.send_vt_input("up")
         b'\x1bOA'

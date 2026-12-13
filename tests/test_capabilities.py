@@ -124,16 +124,16 @@ def _paste_without_vis(session: Session) -> None:
 
 def _send_vt_paste_oneshot(session: Session) -> None:
     pytest.importorskip("libvt")
-    from libvt.input import PasteEvent
+    from libvt.input import Paste
 
-    _pane(session).send_vt_input(PasteEvent("gate"))
+    _pane(session).send_vt_input(Paste("gate"))
 
 
 def _send_vt_focus_oneshot(session: Session) -> None:
     pytest.importorskip("libvt")
-    from libvt.input import FocusEvent
+    from libvt.input import Focus
 
-    _pane(session).send_vt_input(FocusEvent(focused=True))
+    _pane(session).send_vt_input(Focus(focused=True))
 
 
 GATE_CASES: list[GateCase] = [
