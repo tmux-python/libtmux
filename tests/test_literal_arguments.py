@@ -248,6 +248,76 @@ def test_replace_session_preserves_similar_names(server: Server, name: str) -> N
     }
 
 
+def test_replace_session_named_like_an_id(server: Server) -> None:
+    """A literal session name can be another session's native ID."""
+    anchor = server.new_session("anchor")
+    server.new_session("keep")
+    assert anchor.session_id is not None
+    name = anchor.session_id
+    original = server.new_session(name, kill_session=True)
+    assert server.has_session("anchor")
+    assert original.session_name == name
+    with pytest.raises(exc.TmuxSessionExists):
+        server.new_session(name)
+    replacement = server.new_session(name, kill_session=True)
+    assert replacement.session_name == name
+    assert replacement.session_id != original.session_id
+    anchor.refresh()
+    assert anchor.session_name == "anchor"
+
+
+def test_replace_session_after_rename(
+    server: Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A session renamed after lookup no longer belongs to the requested name."""
+    original = server.new_session("$0")
+    real_cmd = server.cmd
+
+    def rename_before_removal(
+        command: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        if command == "if-shell":
+            original.rename_session("keep")
+        return real_cmd(command, *args, target=target, timeout=timeout)
+
+    monkeypatch.setattr(server, "cmd", rename_before_removal)
+    with caplog.at_level("INFO", logger="libtmux.server"):
+        replacement = server.new_session("$0", kill_session=True)
+    assert replacement.session_name == "$0"
+    original.refresh()
+    assert original.session_name == "keep"
+    assert "existing session killed" not in caplog.messages
+
+
+@pytest.mark.parametrize("name", ["$HOME#{pid},};", "a/$var;", "$0;", r"\$HOME;"])
+def test_replace_session_preserves_literal_dollars(server: Server, name: str) -> None:
+    """The name comparison treats tmux format characters as plain text."""
+    original = server.new_session(name)
+    with pytest.raises(exc.TmuxSessionExists):
+        server.new_session(name)
+    replacement = server.new_session(name, kill_session=True)
+    assert replacement.pid == original.pid
+    assert replacement.session_name == original.session_name
+    assert replacement.session_id != original.session_id
+
+
+def test_replace_session_preserves_literal_backslashes(server: Server) -> None:
+    """The stored name of one session can be the creation input for another."""
+    one = server.new_session(r"worker\;")
+    two = server.new_session(r"worker\\;", kill_session=True)
+    assert one.session_name != two.session_name
+    for source, original in [(r"worker\;", one), (r"worker\\;", two)]:
+        with pytest.raises(exc.TmuxSessionExists):
+            server.new_session(source)
+        replacement = server.new_session(source, kill_session=True)
+        assert replacement.session_name == original.session_name
+        assert replacement.session_id != original.session_id
+        assert len(server.sessions) == 2
+
+
 @pytest.mark.parametrize("exact", [True, False, None])
 def test_session_target_preserves_trailing_separator(
     server: Server, exact: bool | None
