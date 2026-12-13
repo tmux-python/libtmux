@@ -602,8 +602,10 @@ def test_send_keys_checked_arguments(
         "-a b;",
         r"\;",
     )
-    with pytest.raises(ValueError, match="null"):
-        pane.send_keys("x\0y", repeat=Format("2"))
+    # Python rejects NUL in argv. A command file needs the same check.
+    for invalid in ("x\0y", keys[0] + "\0y"):
+        with pytest.raises(ValueError, match="null"):
+            pane.send_keys(invalid, repeat=Format("2"))
     pane.send_keys(keys=keys, literal=True, repeat=Format("2"), enter=True)
     retry_until(lambda: received.read_bytes().endswith(b"\r"))
     assert received.read_bytes() == "".join(keys).encode() * 2 + b"\r"
