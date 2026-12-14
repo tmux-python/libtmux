@@ -4,7 +4,7 @@ Posture: `experimental` (pre-1.0 typed Python API over `tmux`; align observable 
 
 [Posture](https://github.com/tmux-python/.github/blob/HEAD/CONTRIBUTING.md#posture) defines `experimental`, `stable` and `private`.
 
-Review the complete change against `<base>`, including untracked files. Report all findings in one pass without editing files. [Writing conventions](.github/WRITING.md) · [Contributing gates](.github/CONTRIBUTING.md) · [AI policy](https://github.com/tmux-python/.github/blob/HEAD/AI_POLICY.md).
+Review the complete change against `<base>`, including untracked files. Report all findings in one pass without editing files. [Writing conventions](.github/WRITING.md) · [Contributing gates](.github/CONTRIBUTING.md) · [Breaking changes](.github/CONTRIBUTING/BREAKING_CHANGES.md) · [AI policy](https://github.com/tmux-python/.github/blob/HEAD/AI_POLICY.md).
 
 ## 1. Layer ownership
 
