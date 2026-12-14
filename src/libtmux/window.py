@@ -44,6 +44,9 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
+    from libvt.config import Limits
+    from libvt.contrib.tmux import WindowCapture
+
     from libtmux.formats import Format
     from libtmux.options import OptionValue
 
@@ -1869,6 +1872,103 @@ class Window(
         True
         """
         return self.window_width
+
+    #
+    # VT integration (optional libtmux[vt] extra on Python 3.12+)
+    #
+    def capture_vt(
+        self,
+        *,
+        history_lines: int | None = 0,
+        include_saved_primary: bool = False,
+        limits: Limits | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> WindowCapture:
+        r"""Capture and composite all visible panes in this window into a ``Frame``.
+
+        Requires Python 3.12+ and ``libtmux[vt]`` (``pip install "libtmux[vt]"``).
+
+        Parameters
+        ----------
+        history_lines : int or None, default 0
+            Maximum scrollback lines captured per pane (``0`` for viewport-only
+            ``-S 0``, ``None`` for full history, or ``N > 0`` for ``-S -N``).
+        include_saved_primary : bool, default False
+            Accepted for signature parity; ``capture_window()`` retains saved
+            primary state when available.
+        limits : Limits or None, optional
+            Optional ``libvt`` parser/buffer limits override.
+        timeout : float or None, optional
+            Subprocess timeout in seconds; inherits :attr:`Server.timeout` when
+            omitted.
+
+        Returns
+        -------
+        WindowCapture
+            Composited window ``frame``, per-pane ``panes`` mapping, parsed
+            ``layout``, and ``layout_stable`` check.
+
+        Examples
+        --------
+        >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+        >>> import shlex, sys
+        >>> from libvt.testing import serialize_vt_snapshot
+        >>> from libtmux.constants import PaneDirection
+        >>> from libtmux.test.retry import retry_until
+        >>> py = shlex.quote(sys.executable)
+        >>> left_cmd = (
+        ...     "import sys; "
+        ...     "sys.stdout.write('\\x1b[1;36mapi\\x1b[0m\\r\\nok'); "
+        ...     "sys.stdout.flush(); sys.stdin.read(1)"
+        ... )
+        >>> right_cmd = (
+        ...     "import sys; "
+        ...     "sys.stdout.write('\\x1b[32mworker\\x1b[0m\\r\\nidle'); "
+        ...     "sys.stdout.flush(); sys.stdin.read(1)"
+        ... )
+        >>> s = server.new_session(
+        ...     session_name="win-cap-vt",
+        ...     x=15,
+        ...     y=3,
+        ...     window_command=f"{py} -u -c {shlex.quote(left_cmd)}",
+        ... )
+        >>> w = s.active_window
+        >>> _ = w.set_option("pane-border-style", "default")
+        >>> _ = w.set_option("pane-active-border-style", "fg=green")
+        >>> _ = w.split(
+        ...     direction=PaneDirection.Right,
+        ...     attach=True,
+        ...     shell=f"{py} -u -c {shlex.quote(right_cmd)}",
+        ...     size=7,
+        ... )
+        >>> def _ready() -> bool:
+        ...     txt = w.capture_vt().frame.text
+        ...     return "ok" in txt and "idle" in txt
+        >>> retry_until(_ready)
+        True
+        >>> print(serialize_vt_snapshot(w.capture_vt().frame))
+        size=15x3 cursor=(1,12,vis=True) alt=False modes=unknown
+        ┌───────────────┐
+        │api    │worker │
+        │ok     │idle   │
+        │       │       │
+        └───────────────┘
+        styles:
+          r0[0..3]: bold fg=cyan
+          r0[8..14]: fg=green
+          r2[7..8]: fg=green
+        >>> for p in w.panes:
+        ...     _ = p.send_vt_input("enter")
+        """
+        from libtmux.vt import capture_window_vt
+
+        return capture_window_vt(
+            self,
+            history_lines=history_lines,
+            include_saved_primary=include_saved_primary,
+            limits=limits,
+            timeout=timeout,
+        )
 
     #
     # Legacy: Redundant stuff we want to remove
