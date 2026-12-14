@@ -165,6 +165,81 @@ Include doctests in the watch loop:
 $ uv run ptw . --now --doctest-modules
 ```
 
+### FIRE conformance tests
+
+FIRE runs public libtmux operations against private foreground tmux
+servers. Native format and capture queries check server state, and
+controlled Python workers supply exact input and output bytes. Choose
+a tmux on `PATH` or set `LIBTMUX_TEST_TMUX` to its executable. The
+fixture checks the daemon's PID and version before creating jobs. Both
+clients use `tmux -N` so a command cannot start a replacement server.
+Automatic reruns are disabled for FIRE cases.
+
+```console
+$ uv run pytest --collect-only -q tests/fire tests/test_fire.py
+```
+
+```console
+$ uv run pytest -v -rx tests/fire tests/test_fire.py
+```
+
+| Family | Evidence |
+| --- | --- |
+| [Targets](../tests/fire/test_targets.py) | Native IDs, exact and relative selection, duplicate names and indexes, and effects on two independent sockets |
+| [Input](../tests/fire/test_input.py) | Literal text, exact hex bytes, Enter, paste delimiters and mode, and buffer lifetime |
+| [Output](../tests/fire/test_output.py) | Visible and styled captures, inclusive scrollback bounds, pipe windows, and final bytes through EOF |
+| [Lifecycle](../tests/fire/test_lifecycle.py) | Retained exit codes and signals, respawn, stale handles, selective cleanup, and wait channels |
+| [Two-job reference](../tests/test_fire.py) | Targeted input and output with matching final screens and different native exits |
+
+Strict expected failures pin reproduced baseline behaviors (`strict=True` so a
+different failure or an unexpected pass fails the gate until the companion fix
+lands):
+
+- A text client that stops silently before Enter ([Issue #946](https://github.com/tmux-python/libtmux/issues/946), addressed in [#948](https://github.com/tmux-python/libtmux/pull/948))
+- A directory name with a newline in `Server.new_session()` ([Issue #942](https://github.com/tmux-python/libtmux/issues/942), addressed in [#951](https://github.com/tmux-python/libtmux/pull/951))
+- Ordinary `send_keys(expand_formats=True)` delivering the format string
+  literally while native `send-keys -F` expands copy-mode arguments
+
+The fixtures are original to this repository and use Python's standard
+library and native tmux. Pane captures are text or styled projections.
+The tab case checks the same cursor column across versions. Text capture
+preserves the tab byte as of tmux 3.6.
+The bulk writer flushes 64 KiB to its PTY. Its sink records an unread
+byte count while held. A peer then writes and exits, and the test
+checks all peer bytes through EOF before releasing the held sink and
+the bulk writer. The bulk output must match through its final byte
+and EOF.
+Reconnect replay and frame latency are outside these observations;
+checked pane capture is tracked in [#952](https://github.com/tmux-python/libtmux/pull/952) ([Issue #944](https://github.com/tmux-python/libtmux/issues/944)).
+
+#### Two-job reference case
+
+The case checks each pane's native geometry against 24 columns and
+5 rows. Each job records its input through a delimiter that native
+tmux queues after both sends. The distinct `progress A` and
+`progress B` rows establish public capture routing. After the erase,
+the public calls check only the first-row value `done`. Native
+captures establish equality of the full final screens. Each phase
+uses a title change to mark the boundary in the byte sink and tmux
+grid.
+The test checks for sink EOF before releasing either job. It holds
+the pane's PTY slave open read-only while tmux reports the child
+status, then closes the descriptor and checks the retained dead pane.
+A missing or malformed status leaves that exit check unresolved.
+
+The case uses public libtmux calls on a foreground tmux server owned
+by the test. The test reaps the server before writing its verdict and
+records whether cleanup required SIGKILL. Find the input receipts,
+raw pane bytes, exit samples and `evidence.json` in pytest's
+temporary directory. The report names the expected value and its
+observation source even when that observation is unavailable.
+
+The controls change B's reported status to 0 and withhold it in a
+separate evaluation. The expected outcomes are a failed exit check
+and an indeterminate run, with the screen check passing in both.
+This case's stream window ends at the title marker.
+[FIRE issue](https://github.com/tmux-python/libtmux/issues/956)
+
 ### Native tmux in CI and local version testing
 
 The test workflow installs each matrix `tmux` version with

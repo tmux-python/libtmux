@@ -73,6 +73,12 @@ or size and expand a search term in copy mode.
 
 ### Development
 
+#### FIRE conformance suite (#957)
+
+The `tests/fire/` conformance corpus exercises target resolution, input
+delivery, pane byte streams, and daemon/session lifecycles against an isolated
+native tmux server, comparing public API results with direct client probes.
+
 #### Prebuilt tmux setup in CI (#941)
 
 CI installs each matrix tmux release and `master` through
