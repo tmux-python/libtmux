@@ -90,6 +90,10 @@ def retry_until(
 
     >>> window = session.new_window(window_name='retry_until_args')
     >>> panes = [window.active_pane, window.split()]
+    >>> for i, pane in enumerate(panes):
+    ...     pane.send_keys(f'tmux wait-for -S retry-shell-{i}')
+    >>> for i in range(len(panes)):
+    ...     server.wait_for(f'retry-shell-{i}')
     >>> for pane in panes:
     ...     pane.send_keys('echo ready')
 
