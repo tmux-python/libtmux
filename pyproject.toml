@@ -123,8 +123,9 @@ sphinx-gp-sitemap = false
 sphinx-gp-theme = false
 sphinx-ux-autodoc-layout = false
 sphinx-ux-badges = false
-# Adopt ty releases immediately, bypassing the global cooldown.
+# Adopt ty and ruff releases immediately, bypassing the global cooldown.
 ty = false
+ruff = false
 
 [tool.ty.environment]
 python-version = "3.11"
