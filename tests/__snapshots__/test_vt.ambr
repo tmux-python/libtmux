@@ -1,6 +1,6 @@
 # serializer version: 1
 # name: test_vt_interactive_picker_lifecycle[picker_filtered_resized]
-  size=34x6 region=True
+  libvt-frame 2 6x34
   ┌──────────────────────────────────┐
   │┌────────────────────────────────┐│
   ││ Filter: work         PID=<PID> ││
@@ -9,12 +9,18 @@
   ││                                ││
   │└────────────────────────────────┘│
   └──────────────────────────────────┘
-  styles:
-    r1[2..9]: bold fg=cyan
-    r2[2..32]: bold reverse
+  row 0 used=34 written=34
+  row 1 used=34 written=34
+  style 1,2:9 fg=ansi:cyan bg=default bold
+  row 2 used=34 written=34
+  style 2,2:32 bold reverse
+  row 3 used=34 written=34
+  row 4 used=34 written=34
+  row 5 used=34 written=34
+  cursor 5,33 hidden
 # ---
 # name: test_vt_interactive_picker_lifecycle[picker_initial]
-  size=28x6 cursor=(5,27,vis=False) alt=True modes=[BRACKETED_PASTE]
+  libvt-frame 2 6x28
   ┌────────────────────────────┐
   │┌──────────────────────────┐│
   ││ Filter:        PID=<PID> ││
@@ -23,12 +29,18 @@
   ││   scheduler              ││
   │└──────────────────────────┘│
   └────────────────────────────┘
-  styles:
-    r1[2..9]: bold fg=cyan
-    r2[2..26]: bold reverse
+  row 0 used=28 written=28
+  row 1 used=28 written=28
+  style 1,2:9 fg=ansi:cyan bg=default bold
+  row 2 used=28 written=28
+  style 2,2:26 bold reverse
+  row 3 used=28 written=28
+  row 4 used=28 written=28
+  row 5 used=28 written=28
+  cursor 5,27 hidden
 # ---
 # name: test_vt_interactive_picker_lifecycle[picker_navigated]
-  size=28x6 cursor=(5,27,vis=False) alt=True modes=[BRACKETED_PASTE]
+  libvt-frame 2 6x28
   ┌────────────────────────────┐
   │┌──────────────────────────┐│
   ││ Filter:        PID=<PID> ││
@@ -37,7 +49,13 @@
   ││   scheduler              ││
   │└──────────────────────────┘│
   └────────────────────────────┘
-  styles:
-    r1[2..9]: bold fg=cyan
-    r3[2..26]: bold reverse
+  row 0 used=28 written=28
+  row 1 used=28 written=28
+  style 1,2:9 fg=ansi:cyan bg=default bold
+  row 2 used=28 written=28
+  row 3 used=28 written=28
+  style 3,2:26 bold reverse
+  row 4 used=28 written=28
+  row 5 used=28 written=28
+  cursor 5,27 hidden
 # ---

@@ -626,17 +626,17 @@ def test_vt_interactive_picker_lifecycle(
             assert start_frame.cursor.visible is False
             assert start_frame[2, 2].style.reverse is True
             assert start_frame[3, 2].style.reverse is False
-            assert vt_screen(start_frame, scrubbers=scrubs) == vt_snapshot(
-                name="picker_initial"
-            )
+            assert vt_screen(
+                start_frame, scrubbers=scrubs, include_cursor_shape=False
+            ) == vt_snapshot(name="picker_initial")
 
             await handle.send_input(Key("down"))
             nav_frame = await handle.wait_until(lambda frame: frame[3, 2].style.reverse)
             assert nav_frame[2, 2].style.reverse is False
             assert nav_frame[3, 2].style.reverse is True
-            assert vt_screen(nav_frame, scrubbers=scrubs) == vt_snapshot(
-                name="picker_navigated"
-            )
+            assert vt_screen(
+                nav_frame, scrubbers=scrubs, include_cursor_shape=False
+            ) == vt_snapshot(name="picker_navigated")
 
             await handle.send_input(Paste("work"))
             filtered_frame = await handle.wait_until(
@@ -649,24 +649,16 @@ def test_vt_interactive_picker_lifecycle(
             observed_serialized = serialize_vt_snapshot(
                 filtered_frame,
                 scrubbers=filtered_scrubs,
+                include_cursor_shape=False,
             )
             captured_serialized = serialize_vt_snapshot(
                 pane.capture_vt(history_lines=0).frame,
                 scrubbers=filtered_scrubs,
+                include_cursor_shape=False,
             )
-            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
-                assert observed_serialized == captured_serialized
-            else:
-                # tmux < 3.7 lacks #{bracket_paste_flag}; live observation retains
-                # ?2004h while capture_vt matches geometry, cursor, cells, and styles.
-                assert (
-                    observed_serialized.replace(
-                        "modes=[BRACKETED_PASTE]",
-                        "modes=[]",
-                        1,
-                    )
-                    == captured_serialized
-                )
+            # The libvt-frame 2 serialization omits modes, so tmux < 3.7 (no
+            # #{bracket_paste_flag}) still matches on geometry, cursor, cells, styles.
+            assert observed_serialized == captured_serialized
 
             win.resize(height=6, width=34)
             resized_frame = await handle.wait_until(
@@ -690,6 +682,7 @@ def test_vt_interactive_picker_lifecycle(
                 resized_frame,
                 region=(0, 6, 0, 34),
                 scrubbers=scrubs,
+                include_cursor_shape=False,
             ) == vt_snapshot(name="picker_filtered_resized")
 
             await handle.send_input(Key("enter"))
