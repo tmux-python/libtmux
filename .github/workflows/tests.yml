@@ -150,13 +150,13 @@ jobs:
 
 
           probe = r"""
-          import json, sys, libvt
+          import dataclasses, json, sys, libvt
           from libvt.contrib import accelerator
           assert "libvt._vtengine" not in sys.modules
           t = libvt.Terminal(rows=24, cols=80)
           t.feed(b"\x1b[32mok\x1b[0m")
           st = accelerator.status()
-          c = accelerator.counters()
+          c = dataclasses.asdict(accelerator.counters())
           print(json.dumps({
               "version": libvt.__version__,
               "libvt_file": libvt.__file__,
@@ -255,7 +255,7 @@ jobs:
                   raise RuntimeError(f"pytest --collect-only warmup failed (rc={warm.returncode})")
 
               suite_code = (
-                  "import json, sys, time, libvt, pytest\n"
+                  "import dataclasses, json, sys, time, libvt, pytest\n"
                   "from libvt.contrib import accelerator\n"
                   "libvt.Terminal(rows=1, cols=1)\n"
                   "t0 = time.perf_counter()\n"
@@ -264,7 +264,7 @@ jobs:
                   "dt = time.perf_counter() - t0\n"
                   "cpu_dt = time.process_time() - c0\n"
                   "st = accelerator.status()\n"
-                  "c = accelerator.counters()\n"
+                  "c = dataclasses.asdict(accelerator.counters())\n"
                   "print('SUITE_JSON:' + json.dumps({\n"
                   "    'returncode': rc,\n"
                   "    'wall_s': round(dt, 3),\n"
