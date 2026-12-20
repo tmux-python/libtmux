@@ -62,30 +62,35 @@ True
 >>> frame = captured.frame
 >>> print(format_screen_box(frame))
 ┌────────────────┐
-│PASS suite=core_│W
+│PASS suite=core_│↪
 │vt              │
 │> rerun         │
 └────────────────┘
->>> print(serialize_vt_snapshot(frame))
-size=16x3 cursor=(2,7,vis=True) alt=False modes=[]
+>>> print(serialize_vt_snapshot(frame, include_cursor_shape=False))
+libvt-frame 2 3x16
 ┌────────────────┐
-│PASS suite=core_│W
+│PASS suite=core_│↪
 │vt              │
 │> rerun         │
 └────────────────┘
-styles:
-  r0[0..4]: bold fg=green
-  r2[0..7]: reverse
+row 0 used=16 written=16
+style 0,0:4 fg=ansi:green bg=default bold
+row 1 used=2 written=2
+row 2 used=7 written=7
+style 2,0:7 reverse
+cursor 2,7 visible
 >>> frame[0, 0].text, frame[0, 0].style.bold, frame[2, 0].style.reverse
 ('P', True, True)
->>> print(serialize_vt_snapshot(frame[0:2, 0:4]))
-size=4x2 region=True
+>>> print(serialize_vt_snapshot(frame[0:2, 0:4], include_cursor_shape=False))
+libvt-frame 2 2x4
 ┌────┐
 │PASS│
 │vt  │
 └────┘
-styles:
-  r0[0..4]: bold fg=green
+row 0 used=4 written=4
+style 0,0:4 fg=ansi:green bg=default bold
+row 1 used=2 written=2
+cursor absent
 >>> assert_pane_screen(captured, "PASS suite=core_\nvt\n> rerun", cursor=(2, 7))
 >>> _ = quick_pane.send_vt_input("enter")
 ```
@@ -118,18 +123,24 @@ shifted upward into scrollback without mutating the pane or terminal:
 >>> retry_until(lambda: "step 4" in hist_pane.capture_vt().frame.text)
 True
 >>> hist_frame = hist_pane.capture_vt().frame
->>> print(serialize_vt_snapshot(hist_frame.viewport(offset=0)))
-size=12x2 region=True
+>>> print(serialize_vt_snapshot(hist_frame.viewport(offset=0), include_cursor_shape=False))
+libvt-frame 2 2x12
 ┌────────────┐
 │step 3      │
 │step 4      │
 └────────────┘
->>> print(serialize_vt_snapshot(hist_frame.viewport(offset=2)))
-size=12x2 region=True
+row 0 used=6 written=6
+row 1 used=6 written=6
+cursor 1,6 visible
+>>> print(serialize_vt_snapshot(hist_frame.viewport(offset=2), include_cursor_shape=False))
+libvt-frame 2 2x12
 ┌────────────┐
 │step 1      │
 │step 2      │
 └────────────┘
+row 0 used=6 written=6
+row 1 used=6 written=6
+cursor absent
 >>> _ = hist_pane.send_vt_input("enter")
 ```
 
@@ -194,7 +205,7 @@ primary-screen restoration before closing the observer:
 ...         initial = await handle.wait_until(
 ...             lambda frame: frame.buffer_kind == "alternate" and "worker" in frame.text
 ...         )
-...         print(serialize_vt_snapshot(initial))
+...         print(serialize_vt_snapshot(initial, include_cursor_shape=False))
 ...
 ...         await handle.send_input(Key("down"))
 ...         moved = await handle.wait_until(lambda frame: frame[2, 0].style.reverse)
@@ -209,7 +220,7 @@ primary-screen restoration before closing the observer:
 ...             └────────────────────┘
 ...             """,
 ...         )
-...         print(serialize_vt_snapshot(vt_screen(moved, diff=initial)))
+...         print(serialize_vt_snapshot(vt_screen(moved, diff=initial, include_cursor_shape=False)))
 ...
 ...         try:
 ...             await handle.wait_until("unreachable", timeout=0.05)
@@ -224,15 +235,18 @@ primary-screen restoration before closing the observer:
 ...         assert done.cursor is not None and done.cursor.visible is True
 ...         print(format_screen_box(done))
 >>> asyncio.run(exercise_menu())
-size=20x4 cursor=(2,8,vis=False) alt=True modes=[]
+libvt-frame 2 4x20
 ┌────────────────────┐
 │Select service:     │
 │> api               │
 │  worker            │
 │                    │
 └────────────────────┘
-styles:
-  r1[0..5]: reverse
+row 0 used=15 written=15
+row 1 used=5 written=5
+style 1,0:5 reverse
+row 2 used=8 written=8
+cursor 2,8 hidden
 row 1 cols 0..1: '>' -> ' '
 row 2 cols 0..1: ' ' -> '>'
 styles: r1[0..5]: reverse -> r2[0..8]: reverse
@@ -246,9 +260,12 @@ styles: r1[0..5]: reverse -> r2[0..8]: reverse
   │^                   │
   │                    │
   └────────────────────┘
-  styles:
--   r1[0..5]: reverse
-+   r2[0..8]: reverse
+  row 0 used=15 written=15
+  row 1 used=5 written=5
+- style 1,0:5 reverse
+  row 2 used=8 written=8
++ style 2,0:8 reverse
+  cursor 2,8 hidden
 ┌────────────────────┐
 │selected=worker     │
 │                    │

@@ -140,14 +140,16 @@ def capture_pane_vt(
     >>> assert p is not None
     >>> retry_until(lambda: "INFO" in capture_pane_vt(p, history_lines=0).frame.text)
     True
-    >>> print(serialize_vt_snapshot(capture_pane_vt(p, history_lines=0).frame))
-    size=12x2 cursor=(0,7,vis=True) alt=False modes=[]
+    >>> frame = capture_pane_vt(p, history_lines=0).frame
+    >>> print(serialize_vt_snapshot(frame, include_cursor_shape=False))
+    libvt-frame 2 2x12
     ┌────────────┐
     │INFO ok     │
     │            │
     └────────────┘
-    styles:
-      r0[0..4]: bold fg=cyan
+    row 0 used=7 written=7
+    style 0,0:4 fg=ansi:cyan bg=default bold
+    cursor 0,7 visible
     >>> _ = p.send_vt_input("enter")
     """
     _require_libvt()

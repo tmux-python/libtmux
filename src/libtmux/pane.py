@@ -3097,14 +3097,17 @@ class Pane(
         >>> assert p is not None
         >>> retry_until(lambda: "done" in p.capture_vt(history_lines=0).frame.text)
         True
-        >>> print(serialize_vt_snapshot(p.capture_vt(history_lines=0).frame))
-        size=12x2 cursor=(1,4,vis=True) alt=False modes=[]
+        >>> frame = p.capture_vt(history_lines=0).frame
+        >>> print(serialize_vt_snapshot(frame, include_cursor_shape=False))
+        libvt-frame 2 2x12
         ┌────────────┐
         │VT_OK       │
         │done        │
         └────────────┘
-        styles:
-          r0[0..5]: bold fg=green
+        row 0 used=5 written=5
+        style 0,0:5 fg=ansi:green bg=default bold
+        row 1 used=4 written=4
+        cursor 1,4 visible
         >>> _ = p.send_vt_input("enter")
         """
         from libtmux.vt import capture_pane_vt
