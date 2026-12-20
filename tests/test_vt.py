@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import shlex
 import subprocess
@@ -12,6 +13,7 @@ import typing as t
 import pytest
 
 from libtmux import exc
+from libtmux.common import has_gte_version
 from libtmux.test.retry import retry_until
 from libtmux.vt import (
     VtSessionObserver,
@@ -21,6 +23,8 @@ from libtmux.vt import (
 )
 
 if t.TYPE_CHECKING:
+    from syrupy.assertion import SnapshotAssertion
+
     from libtmux.pane import Pane
     from libtmux.pytest_plugin import VtObserverFactory
     from libtmux.server import Server
@@ -233,8 +237,6 @@ def test_send_vt_input_mode_aware_keys_paste_and_mouse(
     from libvt.input import Focus, Mouse, Paste
     from libvt.modes import DecMode
     from libvt.terminal import Terminal
-
-    from libtmux.common import has_gte_version
 
     reader_script = (
         "import os, sys, tty; "
@@ -449,5 +451,250 @@ def test_vt_observer_error_attribution_and_cleanup(
                 await w1
             with pytest.raises(exc.LibTmuxException):
                 await w2
+
+    asyncio.run(_exercise())
+
+
+_HAS_VT_SYRUPY = (
+    importlib.util.find_spec("libvt") is not None
+    and importlib.util.find_spec("syrupy") is not None
+)
+
+
+_PICKER_APP_SCRIPT = """
+import os, selectors, signal, sys, termios, tty
+
+fd = sys.stdin.fileno()
+old_attrs = termios.tcgetattr(fd)
+tty.setraw(fd, termios.TCSANOW)
+sys.stdout.buffer.write(b"BOOT_GATE")
+sys.stdout.buffer.flush()
+os.read(fd, 1)
+
+items = ["api", "worker", "scheduler"]
+query = ""
+sel = 0
+pid = os.getpid()
+
+r_sig, w_sig = os.pipe()
+os.set_blocking(r_sig, False)
+os.set_blocking(w_sig, False)
+signal.set_wakeup_fd(w_sig)
+signal.signal(signal.SIGWINCH, lambda *_: None)
+
+def current_items():
+    return [it for it in items if query.lower() in it.lower()]
+
+def draw():
+    cols, _ = os.get_terminal_size(fd)
+    inner = max(10, cols - 4)
+    filtered = current_items()
+    left_vis = f"Filter: {query}"
+    right_vis = f"PID={pid}"
+    gap = max(1, inner - len(left_vis) - len(right_vis))
+    lines = [
+        "┌" + "─" * (cols - 2) + "┐",
+        f"│ \\x1b[1;36mFilter:\\x1b[0m {query}{' ' * gap}{right_vis} │",
+    ]
+    for idx in range(3):
+        if idx < len(filtered):
+            marker = ">" if idx == sel else " "
+            cell = f"{marker} {filtered[idx]:<{inner - 2}}"[:inner]
+            if idx == sel:
+                lines.append(f"│ \\x1b[1;7m{cell}\\x1b[0m │")
+            else:
+                lines.append(f"│ {cell} │")
+        else:
+            lines.append(f"│ {' ' * inner} │")
+    lines.append("└" + "─" * (cols - 2) + "┘")
+    frame = "\\x1b[?2026h\\x1b[2J\\x1b[H" + "\\r\\n".join(lines) + "\\x1b[?2026l"
+    sys.stdout.buffer.write(frame.encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+sys.stdout.buffer.write(b"\\x1b[?1049h\\x1b[?2004h\\x1b[?25l")
+sys.stdout.buffer.flush()
+draw()
+
+mux = selectors.DefaultSelector()
+mux.register(fd, selectors.EVENT_READ)
+mux.register(r_sig, selectors.EVENT_READ)
+buf = bytearray()
+running = True
+while running:
+    for key, _ in mux.select():
+        if key.fd == r_sig:
+            try:
+                os.read(r_sig, 64)
+            except BlockingIOError:
+                pass
+            draw()
+            continue
+        chunk = os.read(fd, 128)
+        if not chunk:
+            running = False
+            break
+        buf.extend(chunk)
+        while buf:
+            if buf.startswith(b"\\x1b[200~"):
+                end = buf.find(b"\\x1b[201~")
+                if end == -1:
+                    break
+                pasted = bytes(buf[6:end]).decode("utf-8", errors="replace")
+                del buf[: end + 6]
+                query += pasted
+                filtered = current_items()
+                sel = min(sel, max(0, len(filtered) - 1))
+                draw()
+            elif buf.startswith((b"\\x1b[", b"\\x1bO")):
+                if len(buf) < 3:
+                    break
+                seq = bytes(buf[:3])
+                del buf[:3]
+                filtered = current_items()
+                if filtered and seq in (b"\\x1b[B", b"\\x1bOB"):
+                    sel = (sel + 1) % len(filtered)
+                    draw()
+                elif filtered and seq in (b"\\x1b[A", b"\\x1bOA"):
+                    sel = (sel - 1) % len(filtered)
+                    draw()
+            elif buf[0] in (10, 13):
+                del buf[:1]
+                filtered = current_items()
+                chosen = filtered[sel] if filtered else "none"
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+                out = f"\\x1b[?2004l\\x1b[?25h\\x1b[?1049lselected={chosen}\\r\\n"
+                sys.stdout.buffer.write(out.encode("utf-8"))
+                sys.stdout.buffer.flush()
+                os.read(fd, 1)
+                running = False
+                break
+            else:
+                ch = chr(buf[0])
+                del buf[:1]
+                if ch.isprintable():
+                    query += ch
+                    filtered = current_items()
+                    sel = min(sel, max(0, len(filtered) - 1))
+                    draw()
+"""
+
+
+@pytest.mark.skipif(
+    not _HAS_VT_SYRUPY,
+    reason="requires libvt[syrupy] on Python >= 3.12",
+)
+def test_vt_interactive_picker_lifecycle(
+    session: Session,
+    vt_observer: VtObserverFactory,
+    vt_snapshot: SnapshotAssertion,
+) -> None:
+    """Interactive TUI lifecycle: attach, navigate, paste, resize, and exit."""
+    from libvt.input import Key, Paste
+    from libvt.modes import DecMode
+    from libvt.testing import serialize_vt_snapshot, vt_screen
+
+    scrubs = [
+        (r"(?<=Filter:) +PID=\d+", "        PID=<PID>"),
+        (r"(?<=Filter: work) +PID=\d+", "         PID=<PID>"),
+    ]
+    filtered_scrubs = [(r"(?<=Filter: work) +PID=\d+", "   PID=<PID>")]
+    win = session.new_window(
+        window_name="vt-picker",
+        window_shell=(
+            f"{shlex.quote(sys.executable)} -u -c {shlex.quote(_PICKER_APP_SCRIPT)}"
+        ),
+    )
+    pane = win.active_pane
+    assert pane is not None
+    retry_until(lambda: "BOOT_GATE" in "\n".join(pane.capture_pane()))
+    win.resize(height=6, width=28)
+
+    async def _exercise() -> None:
+        async with vt_observer(history_lines=0) as observer:
+            handle = await observer.watch_pane(pane)
+            pre_launch = handle.frame
+            assert pre_launch.buffer_kind == "primary"
+
+            await handle.send_input("g")
+            start_frame = await handle.wait_until(
+                lambda frame: (
+                    frame.buffer_kind == "alternate" and "scheduler" in frame.text
+                )
+            )
+            assert start_frame.buffer_kind == "alternate"
+            assert start_frame.cursor is not None
+            assert start_frame.cursor.visible is False
+            assert start_frame[2, 2].style.reverse is True
+            assert start_frame[3, 2].style.reverse is False
+            assert vt_screen(
+                start_frame, scrubbers=scrubs, include_cursor_shape=False
+            ) == vt_snapshot(name="picker_initial")
+
+            await handle.send_input(Key("down"))
+            nav_frame = await handle.wait_until(lambda frame: frame[3, 2].style.reverse)
+            assert nav_frame[2, 2].style.reverse is False
+            assert nav_frame[3, 2].style.reverse is True
+            assert vt_screen(
+                nav_frame, scrubbers=scrubs, include_cursor_shape=False
+            ) == vt_snapshot(name="picker_navigated")
+
+            await handle.send_input(Paste("work"))
+            filtered_frame = await handle.wait_until(
+                lambda frame: (
+                    "Filter: work" in frame.text and "scheduler" not in frame.text
+                )
+            )
+            assert filtered_frame[2, 2].style.reverse is True
+            assert DecMode.BRACKETED_PASTE in filtered_frame.modes
+            observed_serialized = serialize_vt_snapshot(
+                filtered_frame,
+                scrubbers=filtered_scrubs,
+                include_cursor_shape=False,
+            )
+            captured_serialized = serialize_vt_snapshot(
+                pane.capture_vt(history_lines=0).frame,
+                scrubbers=filtered_scrubs,
+                include_cursor_shape=False,
+            )
+            # The libvt-frame 2 serialization omits modes, so tmux < 3.7 (no
+            # #{bracket_paste_flag}) still matches on geometry, cursor, cells, styles.
+            assert observed_serialized == captured_serialized
+
+            win.resize(height=6, width=34)
+            resized_frame = await handle.wait_until(
+                lambda frame: frame.cols == 34 and frame[0, 33].text == "┐"
+            )
+            assert resized_frame.cols == 34
+            assert resized_frame.buffer_kind == "alternate"
+            assert resized_frame.cursor is not None
+            assert (
+                resized_frame.cursor.row,
+                resized_frame.cursor.col,
+                resized_frame.cursor.visible,
+            ) == (5, 33, False)
+            assert resized_frame[2, 2].style.reverse is True
+            if has_gte_version("3.7", tmux_bin=session.server.tmux_bin):
+                assert DecMode.BRACKETED_PASTE in resized_frame.modes
+            else:
+                # Native resize recapture on tmux < 3.7 omits #{bracket_paste_flag}.
+                assert DecMode.BRACKETED_PASTE not in resized_frame.modes
+            assert vt_screen(
+                resized_frame,
+                region=(0, 6, 0, 34),
+                scrubbers=scrubs,
+                include_cursor_shape=False,
+            ) == vt_snapshot(name="picker_filtered_resized")
+
+            await handle.send_input(Key("enter"))
+            finish_frame = await handle.wait_until(
+                lambda frame: (
+                    frame.buffer_kind != "alternate" and "selected=worker" in frame.text
+                )
+            )
+            assert finish_frame.buffer_kind == "primary"
+            assert finish_frame.cursor is not None
+            assert finish_frame.cursor.visible is True
+            assert DecMode.BRACKETED_PASTE not in finish_frame.modes
+            assert "selected=worker" in finish_frame.text
 
     asyncio.run(_exercise())
