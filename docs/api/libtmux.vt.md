@@ -159,8 +159,8 @@ individual capture in `win_captured.panes`):
 >>> retry_until(_win_ready)
 True
 >>> win_captured = split_win.capture_vt()
->>> print(serialize_vt_snapshot(win_captured.frame))
-size=21x5 cursor=(3,14,vis=True) alt=False modes=unknown
+>>> print(serialize_vt_snapshot(win_captured.frame, include_cursor_shape=False))
+libvt-frame 2 5x21
 ┌─────────────────────┐
 │200 OK    │pg:up     │
 │ready     │          │
@@ -168,12 +168,22 @@ size=21x5 cursor=(3,14,vis=True) alt=False modes=unknown
 │          │q=0       │
 │          │          │
 └─────────────────────┘
-styles:
-  r0[0..6]: bold fg=green
-  r0[11..16]: fg=cyan
-  r2[10..21]: fg=green
-  r3[10..11]: fg=green
-  r4[10..11]: fg=green
+row 0 used=16 written=16
+unwritten 0,6:10
+style 0,0:6 fg=ansi:green bg=default bold
+style 0,11:16 fg=ansi:cyan bg=default
+row 1 used=11 written=11
+unwritten 1,5:10
+row 2 used=21 written=21
+unwritten 2,0:10
+style 2,10:21 fg=ansi:green bg=default
+row 3 used=14 written=14
+unwritten 3,0:10
+style 3,10:11 fg=ansi:green bg=default
+row 4 used=11 written=11
+unwritten 4,0:10
+style 4,10:11 fg=ansi:green bg=default
+cursor 3,14 visible
 >>> assert_window_screen_box(
 ...     win_captured,
 ...     """
