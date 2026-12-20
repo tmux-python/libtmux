@@ -120,6 +120,13 @@ Format strings and constants.
 Exception hierarchy.
 :::
 
+:::{grid-item-card} VT Integration
+:link: libtmux.vt
+:link-type: doc
+Optional [libvt](https://libvt.git-pull.com) capture, live `tmux -C` sync,
+mode-aware input, and screen assertions.
+:::
+
 ::::
 
 ## Testing
@@ -179,4 +186,5 @@ Hooks <libtmux.hooks>
 Constants <libtmux.constants>
 Formats <libtmux.formats>
 Exceptions <libtmux.exc>
+VT Integration <libtmux.vt>
 ```

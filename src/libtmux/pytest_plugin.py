@@ -21,6 +21,7 @@ from libtmux.test.random import get_test_session_name, namer
 
 if t.TYPE_CHECKING:
     from libtmux.session import Session
+    from libtmux.vt import VtSessionObserver
 
 logger = logging.getLogger(__name__)
 USING_ZSH = "zsh" in os.getenv("SHELL", "")
@@ -323,6 +324,42 @@ def control_mode(
         return ControlMode(server=server, session=session)
 
     return _make_control_mode
+
+
+class VtObserverFactory(t.Protocol):
+    """Callable factory for session-bound ``VtSessionObserver`` contexts."""
+
+    def __call__(
+        self,
+        *,
+        history_lines: int | None = None,
+        ignore_size: bool = True,
+    ) -> VtSessionObserver:
+        """Create a :class:`~libtmux.vt.VtSessionObserver` bound to ``session``."""
+        ...
+
+
+@pytest.fixture
+def vt_observer(
+    session: Session,
+) -> VtObserverFactory:
+    """Return a factory creating :class:`~libtmux.vt.VtSessionObserver` contexts.
+
+    Lazily imports :mod:`libtmux.vt` only when invoked so test collection and
+    non-VT suites do not require ``libtmux[vt]`` or Python 3.12+.
+    """
+
+    def _make_vt_observer(
+        *,
+        history_lines: int | None = None,
+        ignore_size: bool = True,
+    ) -> VtSessionObserver:
+        return session.observe_vt(
+            history_lines=history_lines,
+            ignore_size=ignore_size,
+        )
+
+    return _make_vt_observer
 
 
 class ServerFactory(t.Protocol):
