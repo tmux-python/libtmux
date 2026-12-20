@@ -947,9 +947,9 @@ def test_vt_observer_snapshot_window_live_parity(
                 oneshot_frame.cursor.row,
                 oneshot_frame.cursor.col,
             )
-            assert serialize_vt_snapshot(live_frame) == serialize_vt_snapshot(
-                oneshot_frame
-            )
+            assert serialize_vt_snapshot(
+                live_frame, include_cursor_shape=False
+            ) == serialize_vt_snapshot(oneshot_frame, include_cursor_shape=False)
 
             with pytest.raises(ValueError, match="window_id must be"):
                 await obs.snapshot_window("not-a-window-id")

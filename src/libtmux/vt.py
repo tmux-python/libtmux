@@ -268,17 +268,24 @@ def capture_window_vt(
     ...     return "ok" in txt and "idle" in txt
     >>> retry_until(_ready)
     True
-    >>> print(serialize_vt_snapshot(capture_window_vt(w).frame))
-    size=15x3 cursor=(1,12,vis=True) alt=False modes=unknown
+    >>> frame = capture_window_vt(w).frame
+    >>> print(serialize_vt_snapshot(frame, include_cursor_shape=False))
+    libvt-frame 2 3x15
     ┌───────────────┐
     │api    │worker │
     │ok     │idle   │
     │       │       │
     └───────────────┘
-    styles:
-      r0[0..3]: bold fg=cyan
-      r0[8..14]: fg=green
-      r2[7..8]: fg=green
+    row 0 used=14 written=14
+    unwritten 0,3:7
+    style 0,0:3 fg=ansi:cyan bg=default bold
+    style 0,8:14 fg=ansi:green bg=default
+    row 1 used=12 written=12
+    unwritten 1,2:7
+    row 2 used=8 written=8
+    unwritten 2,0:7
+    style 2,7:8 fg=ansi:green bg=default
+    cursor 1,12 visible
     >>> for p in w.panes:
     ...     _ = p.send_vt_input("enter")
     """
