@@ -40,7 +40,12 @@ if t.TYPE_CHECKING:
 
     from libvt.aio import AsyncObserver
     from libvt.config import Limits
-    from libvt.contrib.tmux import ControlClient, PaneCapture, PaneObserver
+    from libvt.contrib.tmux import (
+        ControlClient,
+        PaneCapture,
+        PaneObserver,
+        WindowCapture,
+    )
     from libvt.frame import Changes, Fidelity, Frame, Region, Revision
     from libvt.input import InputEvent
     from libvt.observation import View
@@ -50,6 +55,7 @@ if t.TYPE_CHECKING:
 
     from libtmux.pane import Pane
     from libtmux.session import Session
+    from libtmux.window import Window
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +180,153 @@ def capture_pane_vt(
         raise_if_stderr(proc, "capture-pane")
 
     return cap_cmd.parse(proc.stdout)
+
+
+def capture_window_vt(
+    window: Window,
+    *,
+    history_lines: int | None = 0,
+    include_saved_primary: bool = False,
+    limits: Limits | None = None,
+    timeout: float | _UnsetType | None = _UNSET,
+) -> WindowCapture:
+    r"""Capture *window* and composite all visible panes into a ``Frame``.
+
+    Queries live window geometry, border styles, and ``pane-border-format``
+    via ``libvt.contrib.tmux.list_window()``, captures every pane in one
+    command batch via ``libvt.contrib.tmux.capture_window()``, and composites
+    pane cells, box-drawing dividers and junctions, ``pane-border-status``
+    labels, and the active pane's cursor into a single window ``Frame``.
+
+    Parameters
+    ----------
+    window : :class:`~libtmux.Window`
+        Target tmux window.
+    history_lines : int or None, default 0
+        Maximum scrollback lines captured per pane (``0`` for viewport-only
+        ``-S 0``, ``None`` for full history, or ``N > 0`` for ``-S -N``).
+    include_saved_primary : bool, default False
+        Accepted for signature parity; ``capture_window()`` retains saved
+        primary state when available.
+    limits : Limits or None, optional
+        Explicit parser/buffer resource limits override.
+    timeout : float or None, optional
+        Subprocess timeout in seconds; inherits :attr:`~libtmux.Server.timeout`
+        when omitted.
+
+    Returns
+    -------
+    WindowCapture
+        Composited window ``frame``, per-pane ``panes`` mapping, parsed
+        ``layout``, and ``layout_stable`` check.
+
+    Raises
+    ------
+    ValueError
+        When ``window.window_id`` is unset or *history_lines* is negative.
+    TypeError
+        When *history_lines* is not ``int`` or ``None``.
+    :exc:`~libtmux.exc.LibTmuxException`
+        When ``tmux`` reports an error (such as a missing window).
+
+    Examples
+    --------
+    >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+    >>> import shlex, sys
+    >>> from libvt.testing import serialize_vt_snapshot
+    >>> from libtmux.constants import PaneDirection
+    >>> from libtmux.test.retry import retry_until
+    >>> from libtmux.vt import capture_window_vt
+    >>> py = shlex.quote(sys.executable)
+    >>> left_cmd = (
+    ...     "import sys; "
+    ...     "sys.stdout.write('\\x1b[1;36mapi\\x1b[0m\\r\\nok'); "
+    ...     "sys.stdout.flush(); sys.stdin.read(1)"
+    ... )
+    >>> right_cmd = (
+    ...     "import sys; "
+    ...     "sys.stdout.write('\\x1b[32mworker\\x1b[0m\\r\\nidle'); "
+    ...     "sys.stdout.flush(); sys.stdin.read(1)"
+    ... )
+    >>> s = server.new_session(
+    ...     session_name="fn-win-vt",
+    ...     x=15,
+    ...     y=3,
+    ...     window_command=f"{py} -u -c {shlex.quote(left_cmd)}",
+    ... )
+    >>> w = s.active_window
+    >>> _ = w.set_option("pane-border-style", "default")
+    >>> _ = w.set_option("pane-active-border-style", "fg=green")
+    >>> p_right = w.split(
+    ...     direction=PaneDirection.Right,
+    ...     attach=True,
+    ...     shell=f"{py} -u -c {shlex.quote(right_cmd)}",
+    ...     size=7,
+    ... )
+    >>> def _ready() -> bool:
+    ...     txt = capture_window_vt(w).frame.text
+    ...     return "ok" in txt and "idle" in txt
+    >>> retry_until(_ready)
+    True
+    >>> frame = capture_window_vt(w).frame
+    >>> print(serialize_vt_snapshot(frame, include_cursor_shape=False))
+    libvt-frame 2 3x15
+    ┌───────────────┐
+    │api    │worker │
+    │ok     │idle   │
+    │       │       │
+    └───────────────┘
+    row 0 used=14 written=14
+    unwritten 0,3:7
+    style 0,0:3 fg=ansi:cyan bg=default bold
+    style 0,8:14 fg=ansi:green bg=default
+    row 1 used=12 written=12
+    unwritten 1,2:7
+    row 2 used=8 written=8
+    unwritten 2,0:7
+    style 2,7:8 fg=ansi:green bg=default
+    cursor 1,12 visible
+    >>> for p in w.panes:
+    ...     _ = p.send_vt_input("enter")
+    """
+    _require_libvt()
+    from libvt.config import Limits as VtLimits
+    from libvt.contrib.tmux import capture_window, list_window
+
+    _ = include_saved_primary
+    if window.window_id is None:
+        msg = "Window must have a window_id to capture VT state"
+        raise ValueError(msg)
+    if history_lines is not None:
+        if isinstance(history_lines, bool) or not isinstance(history_lines, int):
+            msg = (
+                f"history_lines must be int or None, got {type(history_lines).__name__}"
+            )
+            raise TypeError(msg)
+        if history_lines < 0:
+            msg = f"history_lines must be >= 0, got {history_lines}"
+            raise ValueError(msg)
+
+    ver_str = get_version_str(window.server.tmux_bin)
+    eff_limits = VtLimits() if limits is None else limits
+    list_cmd = list_window(window.window_id, limits=eff_limits)
+    list_proc = window.server.cmd(*list_cmd.argv, timeout=timeout)
+    if list_proc.stderr:
+        raise_if_stderr(list_proc, "list-panes")
+    layout = list_cmd.parse(list_proc.stdout)
+
+    cap_cmd = capture_window(
+        layout,
+        tmux_version=ver_str,
+        history_lines=history_lines,
+        refresh_layout=True,
+        limits=eff_limits,
+    )
+    cap_proc = window.server.cmd(*cap_cmd.argv, timeout=timeout)
+    if cap_proc.stderr:
+        raise_if_stderr(cap_proc, "capture-pane")
+
+    return cap_cmd.parse(cap_proc.stdout)
 
 
 def _encode_for_terminal_target(
@@ -764,6 +917,77 @@ class VtSessionObserver:
         self._handles[pane_id] = handle
         return handle
 
+    async def snapshot_window(
+        self,
+        window: Window | str,
+        *,
+        watch_missing: bool = True,
+        timeout: float = 5.0,
+    ) -> Frame:
+        """Composite a multi-pane *window* ``Frame`` over ``tmux -C``.
+
+        Queries live window layout, border styles, and ``pane-border-format``
+        on this control client and composites frames from watched
+        :class:`VtPaneHandle` instances.
+
+        Parameters
+        ----------
+        window : :class:`~libtmux.Window` or str
+            Target :class:`~libtmux.Window` or ``"@<id>"`` window ID string.
+        watch_missing : bool, default True
+            Automatically attach any panes in *window* not yet watched on this
+            observer before compositing.
+        timeout : float, default 5.0
+            Maximum seconds for layout queries and any initial pane handshakes.
+
+        Returns
+        -------
+        Frame
+            Composited window ``Frame`` with pane cells, borders, junctions,
+            ``pane-border-status``, and active-pane cursor.
+        """
+        from libvt.contrib.tmux import compose, list_window
+        from libvt.errors import VtError
+
+        client = self._require_client()
+        window_id = window if isinstance(window, str) else window.window_id
+        if window_id is None:
+            msg = "Window must have a window_id to snapshot"
+            raise ValueError(msg)
+        if (
+            not window_id.startswith("@")
+            or not window_id[1:].isascii()
+            or not window_id[1:].isdigit()
+        ):
+            msg = f"window_id must be '@<ascii_digits>', got {window_id!r}"
+            raise ValueError(msg)
+
+        try:
+            async with asyncio.timeout(timeout):
+                layout = await client.execute(list_window(window_id))
+                if watch_missing:
+                    missing = [
+                        pane_id
+                        for pane_id, _ in layout.panes
+                        if pane_id not in self._handles
+                    ]
+                    if missing:
+                        await asyncio.gather(
+                            *(
+                                self.watch_pane(pane_id, timeout=timeout)
+                                for pane_id in missing
+                            )
+                        )
+        except VtError as error:
+            raise exc.LibTmuxException(str(error)) from error
+
+        sources = {
+            pane_id: self._handles[pane_id].frame
+            for pane_id, _ in layout.panes
+            if pane_id in self._handles
+        }
+        return compose(layout, sources, tmux_version=client.version)
+
 
 @contextlib.asynccontextmanager
 async def observe_pane_vt(
@@ -783,20 +1007,26 @@ async def observe_pane_vt(
 
 
 def _resolve_screen_target(
-    target: Pane | VtPaneHandle | PaneCapture | Terminal | Region,
+    target: (
+        Pane | Window | VtPaneHandle | PaneCapture | WindowCapture | Terminal | Region
+    ),
 ) -> Terminal | Region:
     """Extract a ``Terminal`` or ``Region``/``Frame`` from *target*."""
     _require_libvt()
-    from libvt.contrib.tmux import PaneCapture
+    from libvt.contrib.tmux import PaneCapture, WindowCapture
     from libvt.frame import Region
     from libvt.terminal import Terminal
 
+    from libtmux.window import Window
+
     if isinstance(target, (Terminal, Region)):
         return target
-    if isinstance(target, PaneCapture):
+    if isinstance(target, (PaneCapture, WindowCapture)):
         return target.frame
     if isinstance(target, VtPaneHandle):
         return target.frame
+    if isinstance(target, Window):
+        return capture_window_vt(target).frame
     return capture_pane_vt(
         target,
         history_lines=0,
@@ -891,12 +1121,132 @@ def assert_pane_screen_box(
     assert_box(resolved, expected, cursor=cursor)
 
 
+def assert_window_screen(
+    target: Window | WindowCapture | Region,
+    expected: str | collections.abc.Sequence[str],
+    *,
+    cursor: CursorExpectation = ...,
+) -> None:
+    r"""Assert that *target*'s composited window text matches *expected*.
+
+    Accepts a :class:`~libtmux.Window` directly (capturing and compositing all
+    panes via :func:`capture_window_vt`), a ``WindowCapture``, or a
+    composited ``Frame`` / ``Region``.
+
+    Examples
+    --------
+    >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+    >>> import shlex, sys
+    >>> from libtmux.constants import PaneDirection
+    >>> from libtmux.test.retry import retry_until
+    >>> from libtmux.vt import assert_window_screen
+    >>> py = shlex.quote(sys.executable)
+    >>> left_cmd = (
+    ...     "import sys; sys.stdout.write('left'); "
+    ...     "sys.stdout.flush(); sys.stdin.read(1)"
+    ... )
+    >>> right_cmd = (
+    ...     "import sys; sys.stdout.write('right'); "
+    ...     "sys.stdout.flush(); sys.stdin.read(1)"
+    ... )
+    >>> s = server.new_session(
+    ...     session_name="assert-win-vt",
+    ...     x=11,
+    ...     y=1,
+    ...     window_command=f"{py} -u -c {shlex.quote(left_cmd)}",
+    ... )
+    >>> w = s.active_window
+    >>> _ = w.split(
+    ...     direction=PaneDirection.Right,
+    ...     attach=True,
+    ...     shell=f"{py} -u -c {shlex.quote(right_cmd)}",
+    ...     size=5,
+    ... )
+    >>> def _ready() -> bool:
+    ...     txt = w.capture_vt().frame.text
+    ...     return "left" in txt and "right" in txt
+    >>> retry_until(_ready)
+    True
+    >>> assert_window_screen(w, "left │right")
+    >>> for p in w.panes:
+    ...     _ = p.send_vt_input("enter")
+    """
+    resolved = _resolve_screen_target(target)
+    from libvt.testing import assert_screen
+
+    assert_screen(resolved, expected, cursor=cursor)
+
+
+def assert_window_screen_box(
+    target: Window | WindowCapture | Region,
+    expected: str,
+    *,
+    cursor: CursorExpectation = ...,
+) -> None:
+    r"""Assert that *target* matches a column-exact composited window box diagram.
+
+    Examples
+    --------
+    >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+    >>> import shlex, sys
+    >>> from libtmux.constants import PaneDirection
+    >>> from libtmux.test.retry import retry_until
+    >>> from libtmux.vt import assert_window_screen_box
+    >>> py = shlex.quote(sys.executable)
+    >>> left_cmd = (
+    ...     "import sys; sys.stdout.write('日本\\r\\nok'); "
+    ...     "sys.stdout.flush(); sys.stdin.read(1)"
+    ... )
+    >>> right_cmd = (
+    ...     "import sys; sys.stdout.write('go\\r\\n42'); "
+    ...     "sys.stdout.flush(); sys.stdin.read(1)"
+    ... )
+    >>> s = server.new_session(
+    ...     session_name="assert-wbox-vt",
+    ...     x=11,
+    ...     y=2,
+    ...     window_command=f"{py} -u -c {shlex.quote(left_cmd)}",
+    ... )
+    >>> w = s.active_window
+    >>> _ = w.split(
+    ...     direction=PaneDirection.Right,
+    ...     attach=True,
+    ...     shell=f"{py} -u -c {shlex.quote(right_cmd)}",
+    ...     size=5,
+    ... )
+    >>> def _ready() -> bool:
+    ...     txt = w.capture_vt().frame.text
+    ...     return "ok" in txt and "42" in txt
+    >>> retry_until(_ready)
+    True
+    >>> assert_window_screen_box(
+    ...     w,
+    ...     '''
+    ...     ┌───────────┐
+    ...     │日本 │go   │
+    ...     │ok   │42   │
+    ...     └───────────┘
+    ...     ''',
+    ...     cursor=(1, 8),
+    ... )
+    >>> for p in w.panes:
+    ...     _ = p.send_vt_input("enter")
+    """
+    resolved = _resolve_screen_target(target)
+    from libvt.testing import assert_box
+
+    assert_box(resolved, expected, cursor=cursor)
+
+
 __all__ = (
     "VtPaneHandle",
     "VtSessionObserver",
     "assert_pane_screen",
     "assert_pane_screen_box",
+    "assert_window_screen",
+    "assert_window_screen_box",
     "capture_pane_vt",
+    "capture_window_vt",
     "observe_pane_vt",
     "send_pane_vt_input",
 )
