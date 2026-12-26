@@ -1,105 +1,56 @@
 name: docs
 
+# A trial of libtmux/docs' action: a push to the docs-action branch publishes to
+# the test site, dev.libtmux.org. Not for the default branch.
+
 on:
   push:
-    branches:
-      - master
+    branches: [docs-action]
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: docs-action
+  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    environment: docs
-    strategy:
-      matrix:
-        python-version: ['3.14']
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      UV_FROZEN: 'true'
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Filter changed file paths to outputs
-        uses: dorny/paths-filter@v4
-        id: changes
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          filters: |
-            root_docs:
-              - CHANGES
-              - README.*
-            docs:
-              - 'docs/**'
-              - 'examples/**'
-            python_files:
-              - 'src/libtmux/**'
-              - uv.lock
-              - pyproject.toml
-
-      - name: Should publish
-        if: steps.changes.outputs.docs == 'true' || steps.changes.outputs.root_docs == 'true' || steps.changes.outputs.python_files == 'true'
-        run: echo "PUBLISH=$(echo true)" >> $GITHUB_ENV
-
-      - name: Install uv
-        if: env.PUBLISH == 'true'
-        uses: astral-sh/setup-uv@v10.2.0
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: libtmux/setup-tmux@96c8f0d575eae62d1c3419ef919b69ecc43f3cac # v0.1.0
         with:
-          enable-cache: true
+          version: 3.7c
 
-      - name: Set up Python ${{ matrix.python-version }}
-        if: env.PUBLISH == 'true'
-        run: uv python install ${{ matrix.python-version }}
-
-      - name: Install dependencies [w/ docs]
-        if: env.PUBLISH == 'true'
-        run: uv sync --all-extras --dev
-
-      - name: Install just
-        if: env.PUBLISH == 'true'
-        uses: extractions/setup-just@v4
-
-      - name: Print python versions
-        if: env.PUBLISH == 'true'
-        run: |
-          python -V
-          uv run python -V
-
-      - name: Cache sphinx fonts
-        if: env.PUBLISH == 'true'
-        uses: actions/cache@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          path: ~/.cache/sphinx-fonts
-          key: sphinx-fonts-${{ hashFiles('docs/conf.py') }}
-          restore-keys: |
-            sphinx-fonts-
-
-      - name: Build documentation
-        if: env.PUBLISH == 'true'
-        run: |
-          cd docs && just html
-
-      - name: Configure AWS Credentials
-        if: env.PUBLISH == 'true'
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: ${{ secrets.LIBTMUX_DOCS_ROLE_ARN }}
-          aws-region: us-east-1
-
-      - name: Push documentation to S3
-        if: env.PUBLISH == 'true'
-        run: |
-          aws s3 sync docs/_build/html "s3://${{ secrets.LIBTMUX_DOCS_BUCKET }}" \
-            --delete --follow-symlinks
-
-      - name: Invalidate CloudFront
-        if: env.PUBLISH == 'true'
-        run: |
-          aws cloudfront create-invalidation \
-            --distribution-id "${{ secrets.LIBTMUX_DOCS_DISTRIBUTION }}" \
-            --paths "/index.html" "/objects.inv" "/searchindex.js"
-
-      - name: Purge cache on Cloudflare
-        if: env.PUBLISH == 'true'
-        uses: jakejarvis/cloudflare-purge-action@v0.3.0
+          enable-cache: false
+          python-version: '3.14'
+      - run: uv sync --frozen --all-extras --dev
+      # The test site's role, in the account that production's role names.
+      - id: test-site
         env:
-          CLOUDFLARE_TOKEN: ${{ secrets.CLOUDFLARE_TOKEN }}
-          CLOUDFLARE_ZONE: ${{ secrets.CLOUDFLARE_ZONE }}
+          PRODUCTION_ROLE: ${{ secrets.LIBTMUX_DOCS_ROLE_ARN }}
+        run: |
+          account=${PRODUCTION_ROLE%%:role/*}
+          echo "::add-mask::${account##*:}"
+          echo "role-arn=$account:role/libtmux-org-dev-py-publisher" >> "$GITHUB_OUTPUT"
+      - uses: libtmux/docs@dd33b870d765a809e84bbdf9f475fbddd26af92e
+        with:
+          port: py
+          prepare: |
+            uv sync --frozen --no-dev --directory "$LIBTMUX_DOCS_MCP_PY"
+          publish: true
+          site: https://dev.libtmux.org
+          role-arn: ${{ steps.test-site.outputs.role-arn }}
+          bucket: s3.dev.libtmux.org
