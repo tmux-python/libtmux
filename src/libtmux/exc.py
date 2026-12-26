@@ -467,7 +467,7 @@ class SocketPathTooLong(LibTmuxException):
     >>> issubclass(exc.SocketPathTooLong, exc.LibTmuxException)
     True
 
-    .. versionadded:: 0.63
+    .. versionadded:: 0.66
     """
 
     def __init__(

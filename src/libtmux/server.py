@@ -1027,7 +1027,7 @@ class Server(
         ...     print(e.length)
         130
 
-        .. versionadded:: 0.63
+        .. versionadded:: 0.66
         """
         tmpdir = os.environ.get(TMUX_TMPDIR) or None
 
