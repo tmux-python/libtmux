@@ -10,6 +10,8 @@ class Forward(enum.Enum):
 
     Use with :meth:`~libtmux.Server.bind_key`. ``Key`` forwards the bound
     key once. ``Mouse`` forwards the mouse event to the pane under the pointer.
+
+    .. versionadded:: 0.71
     """
 
     Key = "send-keys"
