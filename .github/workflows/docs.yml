@@ -21,25 +21,6 @@ on:
         description: Exact source ref to build
         required: true
         default: master
-      version:
-        description: URL version slug
-        required: true
-        default: latest
-      version-kind:
-        description: Version policy
-        required: true
-        type: choice
-        options: [trunk, tag, alias]
-        default: trunk
-      is-default:
-        description: Make this version canonical
-        required: true
-        type: boolean
-        default: false
-      resolves-to:
-        description: Immutable target for an alias
-        required: false
-        default: ''
       publish:
         description: Publish the selected revision to libtmux.org
         required: true
@@ -51,14 +32,10 @@ permissions:
 
 jobs:
   build-libtmux-org:
-    uses: libtmux/docs/.github/workflows/port-docs.yml@a96881d4b82d9fd24ebb8c6131504ef87784903a
+    uses: libtmux/docs/.github/workflows/port-docs.yml@1010a994972b4cfe39be5ca33076357ed38e6ed7
     with:
       port: py
       source-ref: ${{ inputs.source-ref }}
-      version: ${{ inputs.version }}
-      version-kind: ${{ inputs.version-kind }}
-      is-default: ${{ inputs.is-default == true }}
-      resolves-to: ${{ inputs.resolves-to }}
       publish: ${{ inputs.publish == true }}
 
   # Both reusable workflows must move together to the same reviewed commit.
@@ -75,21 +52,17 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: libtmux/docs/.github/workflows/reusable-deploy.yml@a96881d4b82d9fd24ebb8c6131504ef87784903a
+    uses: libtmux/docs/.github/workflows/reusable-deploy.yml@1010a994972b4cfe39be5ca33076357ed38e6ed7
     with:
-      path-prefix: py/${{ matrix.version }}
+      path-prefix: ${{ matrix.tree }}
       artifact: docs-py-${{ matrix.version }}
       version-kind: ${{ matrix.kind }}
       port: py
       version: ${{ matrix.version }}
-      label: ${{ matrix.version }}
-      is-default: ${{ matrix.isDefault }}
-      resolves-to: ${{ matrix.resolvesTo }}
       environment: docs
     secrets:
       role-arn: ${{ secrets.LIBTMUX_ORG_ROLE_ARN }}
       bucket: ${{ secrets.LIBTMUX_ORG_BUCKET }}
-      distribution: ${{ secrets.LIBTMUX_ORG_DISTRIBUTION }}
 
   # The standalone site keeps its root Sphinx build and follows local symlinks.
   # Only a default-branch push publishes it; branch dispatches target libtmux.org.
