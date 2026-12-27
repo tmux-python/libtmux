@@ -65,7 +65,14 @@ conf = merge_sphinx_config(
     rediraffe_redirects="redirects.txt",
     # AGENTS.md (+ its CLAUDE.md symlink) is agent guidance, not a site
     # page; keep Sphinx from treating it as an orphan document.
-    exclude_patterns=["_build", "_ext", "AGENTS.md", "CLAUDE.md"],
+    exclude_patterns=[
+        "_build",
+        "_ext",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "pages",
+        "overrides",
+    ],
 )
 conf["html_context"] = {
     **conf.get("html_context", {}),
