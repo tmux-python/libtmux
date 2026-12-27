@@ -1,0 +1,263 @@
+[
+  {
+    "port": "py",
+    "name": "check_call",
+    "why": "Runs the tmux binary with the argument list it is given and raises when it fails.",
+    "evidence": [
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "subprocess.check_call("
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "name": "cmd",
+    "why": "Runs the tmux command it is given: Server.cmd sends it to the server, and the fetch helpers send the list command they are given.",
+    "evidence": [
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "def cmd("
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/pane.py",
+            "has": [
+              "_dispatch_scoped_cmd("
+            ],
+            "calls": "_dispatch_scoped_cmd"
+          },
+          {
+            "at": "src/libtmux/server.py",
+            "has": [
+              "server.cmd(cmd, *args, target=target)"
+            ],
+            "calls": "cmd",
+            "within": "_dispatch_scoped_cmd"
+          },
+          {
+            "at": "src/libtmux/server.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd",
+            "within": "cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ]
+      },
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "def cmd("
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/server.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd",
+            "within": "cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ]
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "def cmd("
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/session.py",
+            "has": [
+              "_dispatch_scoped_cmd("
+            ],
+            "calls": "_dispatch_scoped_cmd"
+          },
+          {
+            "at": "src/libtmux/server.py",
+            "has": [
+              "server.cmd(cmd, *args, target=target)"
+            ],
+            "calls": "cmd",
+            "within": "_dispatch_scoped_cmd"
+          },
+          {
+            "at": "src/libtmux/server.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd",
+            "within": "cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "name": "fetch_objs",
+    "why": "Runs the tmux command it is given: Server.cmd sends it to the server, and the fetch helpers send the list command they are given.",
+    "evidence": [
+      {
+        "at": "src/libtmux/neo.py",
+        "has": [
+          "def fetch_objs("
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "name": "fetch_obj",
+    "why": "Runs the tmux command it is given: Server.cmd sends it to the server, and the fetch helpers send the list command they are given.",
+    "evidence": [
+      {
+        "at": "src/libtmux/neo.py",
+        "has": [
+          "def fetch_obj("
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "fetch_objs"
+            ],
+            "calls": "fetch_objs",
+            "within": "fetch_obj"
+          },
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "name": "_fetch_or_empty",
+    "why": "Runs the tmux command it is given: Server.cmd sends it to the server, and the fetch helpers send the list command they are given.",
+    "evidence": [
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "_fetch_or_empty"
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/server.py",
+            "has": [
+              "return fetch_objs("
+            ],
+            "calls": "fetch_objs",
+            "within": "_fetch_or_empty"
+          },
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ],
+        "within": "_fetch_or_empty"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "name": "_refresh",
+    "why": "Runs the tmux command it is given: Server.cmd sends it to the server, and the fetch helpers send the list command they are given.",
+    "evidence": [
+      {
+        "at": "src/libtmux/neo.py",
+        "has": [
+          "_refresh("
+        ],
+        "reaches": [
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "fetch_obj"
+            ],
+            "calls": "fetch_obj",
+            "within": "_refresh"
+          },
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "fetch_objs"
+            ],
+            "calls": "fetch_objs",
+            "within": "fetch_obj"
+          },
+          {
+            "at": "src/libtmux/neo.py",
+            "has": [
+              "tmux_cmd("
+            ],
+            "calls": "tmux_cmd"
+          },
+          {
+            "at": "src/libtmux/common.py",
+            "has": [
+              "subprocess.Popen("
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]
