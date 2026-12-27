@@ -87,16 +87,16 @@ class Client(Obj):
     References
     ----------
     .. [client_manual] `tmux 3.7c manual, Clients and sessions
-       <https://libtmux.org/en/tmux/3.7c/manual/full/#CLIENTS_AND_SESSIONS>`_.
+       <https://libtmux.org/tmux/3.7c/manual/full/#CLIENTS_AND_SESSIONS>`_.
 
            "Clients are attached to sessions to interact with them..."
 
        `attach-session
-       <https://libtmux.org/en/tmux/3.7c/manual/attach-session/>`_ attaches
+       <https://libtmux.org/tmux/3.7c/manual/attach-session/>`_ attaches
        a terminal. `switch-client
-       <https://libtmux.org/en/tmux/3.7c/manual/switch-client/>`_ selects
+       <https://libtmux.org/tmux/3.7c/manual/switch-client/>`_ selects
        its session or key table. `show-messages
-       <https://libtmux.org/en/tmux/3.7c/manual/show-messages/>`_ shows
+       <https://libtmux.org/tmux/3.7c/manual/show-messages/>`_ shows
        server messages or information.
        `Upstream source
        <https://github.com/tmux/tmux/blob/3.7c/tmux.1#L1048-L1063>`_;

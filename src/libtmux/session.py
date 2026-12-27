@@ -190,7 +190,7 @@ class Session(
     References
     ----------
     .. [session_manual] `tmux 3.7c manual, Description
-       <https://libtmux.org/en/tmux/3.7c/manual/full/#DESCRIPTION>`_.
+       <https://libtmux.org/tmux/3.7c/manual/full/#DESCRIPTION>`_.
 
            "When tmux is started, it creates a new session with a single window
            and displays it on screen..."
@@ -200,9 +200,9 @@ class Session(
            it."
 
        Create a session with `new-session
-       <https://libtmux.org/en/tmux/3.7c/manual/new-session/>`_ or attach
+       <https://libtmux.org/tmux/3.7c/manual/new-session/>`_ or attach
        a terminal with `attach-session
-       <https://libtmux.org/en/tmux/3.7c/manual/attach-session/>`_.
+       <https://libtmux.org/tmux/3.7c/manual/attach-session/>`_.
        `Upstream source
        <https://github.com/tmux/tmux/blob/3.7c/tmux.1#L44-L60>`_;
        `OpenBSD tmux(1) manual
