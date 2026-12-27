@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   build-libtmux-org:
-    uses: libtmux/docs/.github/workflows/port-docs.yml@1010a994972b4cfe39be5ca33076357ed38e6ed7
+    uses: libtmux/docs/.github/workflows/port-docs.yml@13ae971b7431578f8cd52214a194eebf7f050f0e
     with:
       port: py
       source-ref: ${{ inputs.source-ref }}
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: libtmux/docs/.github/workflows/reusable-deploy.yml@1010a994972b4cfe39be5ca33076357ed38e6ed7
+    uses: libtmux/docs/.github/workflows/reusable-deploy.yml@13ae971b7431578f8cd52214a194eebf7f050f0e
     with:
       path-prefix: ${{ matrix.tree }}
       artifact: docs-py-${{ matrix.version }}
