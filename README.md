@@ -12,7 +12,7 @@
   <p>
     <a href="https://github.com/tmux-python/libtmux/actions/workflows/tests.yml"><img src="https://github.com/tmux-python/libtmux/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
     <a href="https://pypi.org/project/libtmux/"><img src="https://img.shields.io/pypi/v/libtmux?label=libtmux" alt="libtmux"></a>
-    <a href="https://libtmux.org/en/py/"><img src="https://img.shields.io/badge/docs-libtmux.org-0b7285" alt="libtmux.org"></a>
+    <a href="https://libtmux.org/py/"><img src="https://img.shields.io/badge/docs-libtmux.org-0b7285" alt="libtmux.org"></a>
     <a href="https://github.com/tmux-python/libtmux/blob/master/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
   </p>
 </div>
@@ -368,7 +368,7 @@ def test_my_tmux_tool(session):
 
 Use these packages with AI tools as you like. When contributing, check what you
 submit and wait for a maintainer's invitation before preparing a pull request.
-See the [AI policy](https://libtmux.org/en/meta/ai-policy/), also kept as
+See the [AI policy](https://libtmux.org/meta/ai-policy/), also kept as
 [AI_POLICY.md](https://github.com/libtmux/.github/blob/HEAD/AI_POLICY.md).
 
 ## Attribution
