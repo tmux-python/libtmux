@@ -32,7 +32,6 @@ from libtmux._internal.env import (
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.support import versions
-from libtmux._internal.support import versions
 from libtmux._internal.support.capabilities import Daemon, capability_since
 from libtmux._internal.types import StrPath
 from libtmux.client import Client
@@ -42,9 +41,7 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_command_failed,
-    _raise_if_unusable_tmux,
     _resolve_timeout,
-    _tmux_version_key,
     _validate_timeout,
     raise_if_stderr,
     tmux_cmd,
@@ -1207,10 +1204,7 @@ class Server(
             pid, _, rest = probe.stdout[0].partition("-")
             client_pid, _, version = rest.partition("-")
             if pid.isdecimal() and version:
-                try:
-                    _tmux_version_key(version)
-                except ValueError as error:
-                    raise exc.VersionTooLow(str(error)) from error
+                versions.require_version(version)
                 return Daemon(pid, version, client_pid)
         msg = "tmux did not report a daemon version"
         raise exc.LibTmuxException(msg)

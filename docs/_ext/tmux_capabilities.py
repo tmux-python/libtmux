@@ -26,8 +26,22 @@ from sphinx import addnodes
 from sphinx.util.docutils import SphinxDirective
 from sphinx_ux_badges import SAB, build_badge
 
-from libtmux._internal.support import capabilities as support_capabilities
-from libtmux.common import _tmux_version_key as tmux_version_key
+from libtmux._internal.support import (
+    capabilities as support_capabilities,
+    versions as support_versions,
+)
+
+
+def tmux_version_key(version: str) -> tuple[int, int, int, int, int]:
+    """Return a sortable release key using ``libtmux._internal.support.versions``."""
+    rank = support_versions._rank(version.strip())
+    if rank is None:
+        msg = f"Not a tmux release string: {version!r}"
+        raise ValueError(msg)
+    major, minor, stage, candidate, letter = rank
+    letter_num = ord(letter) - ord("a") + 1 if letter else 0
+    return (major, minor, stage, candidate, letter_num)
+
 
 if t.TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
