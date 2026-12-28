@@ -459,17 +459,8 @@ class Window(
                 server=self.server,
                 list_cmd="list-sessions",
             )
-        except exc.TmuxCommandTimeout:
+        except (exc.TmuxCommandTimeout, exc.VersionTooLow):
             raise
-        except exc.VersionTooLow as error:
-            warnings.warn(
-                f"Window.linked_sessions connected to an unsupported tmux "
-                f"server ({error}) and currently returns an empty result; a "
-                "future release will raise VersionTooLow.",
-                FutureWarning,
-                stacklevel=2,
-            )
-            return QueryList([])
         except exc.LibTmuxException:
             return QueryList([])
 
