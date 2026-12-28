@@ -92,6 +92,10 @@ def __getattr__(name: str) -> str:
     raise AttributeError(msg)
 
 
+#: Version of the optional-feature policy contract for backend consumers.
+TMUX_OPTIONAL_FEATURE_POLICY_VERSION = 2
+
+
 SessionDict = dict[str, t.Any]
 WindowDict = dict[str, t.Any]
 WindowOptionDict = dict[str, t.Any]
