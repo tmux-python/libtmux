@@ -761,7 +761,9 @@ def test_absent_cleanup_never_dispatches(monkeypatch: pytest.MonkeyPatch) -> Non
 
     def absent(argv: list[str]) -> subprocess.CompletedProcess[str]:
         calls.append(argv)
-        return subprocess.CompletedProcess(argv, 1, "", "no server running")
+        return subprocess.CompletedProcess(
+            argv, 1, "", "no server running on /tmp/absent\n"
+        )
 
     def dispatch(
         command: list[str],
@@ -1051,3 +1053,48 @@ def test_check_fence_forgets_the_checked_release() -> None:
     with pytest.raises(support.VersionTooLow):
         support.check_fence("unknown command: marker\n", "marker", server)
     assert not server._version_cache
+
+
+def test_absent_endpoint_ignores_session_name_text(tmp_path: pathlib.Path) -> None:
+    """A missing-target error containing 'no server running' does not retry (#989)."""
+    sock = tmp_path / "s"
+    binary = shutil.which("tmux")
+    assert binary is not None
+    started = subprocess.run(
+        [
+            binary,
+            "-S",
+            str(sock),
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "held",
+            "exec sleep 30",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert started.returncode == 0, started.stderr
+    try:
+        server = Server(socket_path=str(sock), config_file="/dev/null", tmux_bin=binary)
+        server.cmd("list-sessions")
+        result = server.cmd(
+            "set-option",
+            "-ga",
+            "@effect",
+            "x",
+            ";",
+            "has-session",
+            "-t",
+            "=no server running",
+        )
+        assert result.returncode == 1
+        assert result.stderr == ["can't find session: no server running"]
+        shown = _native(binary, sock, "show-option", "-gqv", "@effect")
+        assert shown.stdout.strip() == "x"
+    finally:
+        _native(binary, sock, "kill-server")

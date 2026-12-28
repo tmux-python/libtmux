@@ -257,13 +257,15 @@ class VersionCache:
 
 
 def _absent_endpoint(stderr: str) -> bool:
-    return "no server running" in stderr or (
-        "error connecting to" in stderr
-        and any(
-            reason in stderr
+    for line in stderr.splitlines():
+        if line.startswith("no server running on "):
+            return True
+        if line.startswith("error connecting to ") and any(
+            reason in line
             for reason in ("No such file or directory", "Connection refused")
-        )
-    )
+        ):
+            return True
+    return False
 
 
 def daemon_gone(stderr: str) -> bool:
