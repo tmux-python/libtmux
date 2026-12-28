@@ -16,7 +16,6 @@ import os
 import pathlib
 import re
 import secrets
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -55,7 +54,6 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_command_failed,
-    _raise_if_unusable_tmux,
     _resolve_timeout,
     _tmux_version_key,
     _validate_timeout,

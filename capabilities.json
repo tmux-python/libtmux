@@ -11,7 +11,6 @@
       "summary": "Send input through an attached client's key table.",
       "since": "3.4",
       "handling": "refuse",
-      "error": "libtmux.exc.VersionTooLow",
       "apis": [
         "libtmux.Pane.send_keys"
       ],
@@ -23,7 +22,8 @@
             "-c"
           ]
         }
-      ]
+      ],
+      "error": "libtmux.exc.VersionTooLow"
     },
     {
       "id": "send-keys-repeat-format",
@@ -31,7 +31,6 @@
       "summary": "Expand a tmux format for the number of repeats.",
       "since": "3.4",
       "handling": "refuse",
-      "error": "libtmux.exc.VersionTooLow",
       "apis": [
         "libtmux.Pane.send_keys"
       ],
@@ -42,7 +41,8 @@
             "-N"
           ]
         }
-      ]
+      ],
+      "error": "libtmux.exc.VersionTooLow"
     },
     {
       "id": "send-keys-copy-mode-options",

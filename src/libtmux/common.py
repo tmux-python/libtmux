@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import logging
 import pathlib
+import re
 import subprocess
 import sys
 import typing as t
@@ -376,30 +377,10 @@ def _raise_if_command_failed(proc: tmux_cmd, subcommand: str) -> None:
     raise_if_stderr(proc, subcommand)
     if proc.returncode == 0:
         return
-    msg = (
-        "did not report an exit status"
-        if proc.returncode is None
-        else f"exited with status {proc.returncode}"
-    )
+    msg = f"exited with status {proc.returncode}"
     raise exc.LibTmuxException(msg, subcommand=subcommand)
 
 
-def _validate_timeout(timeout: float | None) -> float | None:
-    """Validate an optional positive finite timeout in seconds."""
-    if timeout is None:
-        return None
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
-        msg = "timeout must be a float, int, or None"
-        raise TypeError(msg)
-    try:
-        validated = float(timeout)
-    except OverflowError:
-        msg = "timeout must be a positive finite number of seconds"
-        raise ValueError(msg) from None
-    if not math.isfinite(validated) or validated <= 0:
-        msg = "timeout must be a positive finite number of seconds"
-        raise ValueError(msg)
-    return validated
 def _resolve_timeout(
     timeout: float | _UnsetType | None,
     default: float | None,

@@ -23,7 +23,6 @@ import typing as t
 from dataclasses import dataclass
 
 from libtmux import exc
-from libtmux.common import _tmux_version_key
 
 if t.TYPE_CHECKING:
     from libtmux.engine import TmuxEngine
@@ -198,6 +197,8 @@ class Daemon(t.NamedTuple):
 
     def supports(self, capability: str) -> bool:
         """Compare the daemon with the first release of this capability."""
+        from libtmux.common import _tmux_version_key
+
         return _tmux_version_key(self.version) >= _tmux_version_key(
             capability_since(capability)
         )
