@@ -223,6 +223,20 @@ still works because copy-mode commands ignore the positional string.
 Do not move the empty string into `copy_mode_args`. That would give
 `cancel` an extra argument, so libtmux raises `ValueError`.
 
+## libtmux 0.72.0: Trailing semicolons in buffer calls (#953)
+
+### Buffer names, payloads, and separators escape trailing `;` (#953)
+
+{meth}`Server.set_buffer() <libtmux.Server.set_buffer>` and
+{meth}`Pane.paste_buffer() <libtmux.Pane.paste_buffer>` now escape a trailing
+`;` so tmux stores or matches the literal character instead of treating it as
+a command separator, matching the escaping added for other text arguments in
+0.64.0 (#845).
+
+**Who is affected:** callers that manually wrote `"name\\;"` or `"value\\;"`
+to work around tmux command-separator parsing. Pass the unescaped string
+(`"name;"` or `"value;"`) so the backslash is not stored literally.
+
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
 
 ### An unusable tmux binary raises `TmuxCommandNotFound`

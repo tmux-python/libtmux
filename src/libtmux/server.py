@@ -42,8 +42,9 @@ from libtmux.common import (
     _raise_if_command_failed,
     _raise_if_unusable_tmux,
     _resolve_timeout,
-    _Utf8OutputArg,
     _tmux_version_key,
+    _TmuxTextArg,
+    _Utf8OutputArg,
     _validate_timeout,
     get_version,
     has_gte_version,
@@ -1219,11 +1220,24 @@ class Server(
         branch = f"{cmd} {words} ; list-commands -F '{tag}-#{{pid}}-#{{version}}' {cmd}"
         # With signed char, tmux reads a raw 0xff as EOF. The parser
         # decodes the octal escape after reading the input.
-        encoded = os.fsencode(branch).replace(b"\xff", rb"\377")
+        has_utf8_text = any(isinstance(arg, _TmuxTextArg) for arg in args)
+        if has_utf8_text:
+            encoded = branch.encode("utf-8", "surrogateescape").replace(
+                b"\xff", rb"\377"
+            )
+            cond_bytes = condition.encode("utf-8", "surrogateescape")
+        else:
+            encoded = os.fsencode(branch).replace(b"\xff", rb"\377")
+            cond_bytes = os.fsencode(condition)
         # Leave room for the header and argv separators in a 16 KiB message.
         # Direct dispatch preserves the caller's tty and current_file format.
-        if len(os.fsencode(condition)) + len(encoded) <= 16_000:
-            proc = self.cmd("-N", "if-shell", "-F", condition, os.fsdecode(encoded))
+        if len(cond_bytes) + len(encoded) <= 16_000:
+            payload: str = (
+                _TmuxTextArg(encoded.decode("utf-8", "surrogateescape"))
+                if has_utf8_text
+                else os.fsdecode(encoded)
+            )
+            proc = self.cmd("-N", "if-shell", "-F", condition, payload)
         elif cmd == "send-keys" and (guarded := _guard_repeat(args, condition)):
             argv = (escape_trailing_separator(arg) for arg in guarded)
             _raise_if_command_failed(self.cmd("-N", cmd, *argv), cmd)
@@ -1233,7 +1247,12 @@ class Server(
             # complete command without taking stdin away from tmux.
             with tempfile.NamedTemporaryFile() as source:
                 header = f"if-shell -F {_quote_command_arg(condition)} {{ "
-                source.write(os.fsencode(header) + encoded + b" }\n")
+                header_bytes = (
+                    header.encode("utf-8", "surrogateescape")
+                    if has_utf8_text
+                    else os.fsencode(header)
+                )
+                source.write(header_bytes + encoded + b" }\n")
                 source.flush()
                 # tmux globs the path from the daemon's working directory.
                 path = re.sub(r"([\\*?\[\]])", r"\\\1", os.path.realpath(source.name))

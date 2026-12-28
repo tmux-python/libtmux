@@ -149,7 +149,7 @@ def test_send_keys_preserves_typed_text_in_ascii_python(
             expected_clients = 1 if not enter or grouped else 2
             assert launch.call_count == expected_clients, launch.call_count
             assert overridden == (
-                ["send-keys", "enter", "send-keys"] if mode == "overrides" else []
+                ["send-keys", "send-keys"] if mode == "overrides" else []
             )
             frame = server.cmd("send-keys", "-t", pane.pane_id, "-H", "00")
             assert frame.returncode == 0, frame.stderr
@@ -2800,3 +2800,46 @@ def test_command_error_other_than_a_missing_target_stays_generic(
         pane.send_keys("", copy_mode_cmd="no-such-copy-command", enter=False)
 
     assert type(excinfo.value) is exc.LibTmuxException
+
+
+def test_daemon_checked_send_keys_utf8_under_c_locale(
+    server: Server,
+    session: Session,
+) -> None:
+    """Daemon-checked send_keys preserves UTF-8 text under an ASCII locale."""
+    if server.socket_name is None:
+        pytest.skip("requires a named socket")
+    pane = session.active_window.split(shell="exec cat")
+    pane.copy_mode()
+    script = textwrap.dedent(
+        f"""
+        import sys
+        from libtmux import Server
+
+        assert sys.getfilesystemencoding().lower() in ("ascii", "ansi_x3.4-1968")
+        srv = Server(socket_name={server.socket_name!r})
+        p = srv.panes.get(pane_id={pane.pane_id!r})
+        assert p is not None
+        p.send_keys(
+            copy_mode_cmd="search-forward",
+            copy_mode_args=["-caf\\u00e9"],
+        )
+        """,
+    )
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert pane.display_message("#{pane_search_string}", get_text=True) == ["-café"]
+    pane.send_keys(copy_mode_cmd="cancel")
