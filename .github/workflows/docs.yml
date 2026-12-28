@@ -58,7 +58,7 @@ jobs:
           echo "::add-mask::${account##*:}"
           echo "role-arn=$account:role/libtmux-org-dev-py-publisher" >> "$GITHUB_OUTPUT"
       - id: docs
-        uses: libtmux/docs@c3340c3fb6754d513e8f0f83995a2c9d429b27c1
+        uses: libtmux/docs@74cd02567e6c06151e431238a2f5a79722b20968
         with:
           port: py
           prepare: |
@@ -89,7 +89,7 @@ jobs:
           account=${PRODUCTION_ROLE%%:role/*}
           echo "::add-mask::${account##*:}"
           echo "role-arn=$account:role/libtmux-org-dev-py-preview-publisher" >> "$GITHUB_OUTPUT"
-      - uses: libtmux/docs/preview@c3340c3fb6754d513e8f0f83995a2c9d429b27c1
+      - uses: libtmux/docs/preview@74cd02567e6c06151e431238a2f5a79722b20968
         with:
           port: py
           pull-request: ${{ inputs.pr }}
