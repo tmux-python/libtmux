@@ -38,7 +38,7 @@ from libtmux.constants import (
     PaneDirection,
     ResizeAdjustmentDirection,
 )
-from libtmux.formats import FORMAT_SEPARATOR, Format
+from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import Obj, _created_row, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
@@ -57,6 +57,16 @@ logger = logging.getLogger(__name__)
 
 #: Omission lets the input type determine whether to press Enter.
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
+
+
+def _key_arguments(name: str, values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """Validate separate key or copy-mode arguments before dispatch."""
+    if not isinstance(values, (list, tuple)) or not all(
+        isinstance(value, str) for value in values
+    ):
+        msg = f"{name} must be a list or tuple of strings"
+        raise TypeError(msg)
+    return tuple(values)
 
 
 def _check_capture_result(proc: tmux_cmd, pane_id: str) -> None:
