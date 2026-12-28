@@ -41,7 +41,6 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_command_failed,
-    _raise_if_unusable_tmux,
     _resolve_timeout,
     _validate_timeout,
     raise_if_stderr,

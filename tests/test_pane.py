@@ -1168,9 +1168,6 @@ def test_send_keys_flags(
     session: Session,
 ) -> None:
     """Test send_keys() with various flag combinations."""
-    if min_tmux_version and not client_gte(min_tmux_version):
-        pytest.skip(f"Requires tmux {min_tmux_version}+")
-
     env = shutil.which("env")
     assert env is not None, "Cannot find usable `env` in PATH."
 
