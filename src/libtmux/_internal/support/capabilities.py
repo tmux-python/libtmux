@@ -111,9 +111,7 @@ class Daemon(t.NamedTuple):
 
     def supports(self, capability: str) -> bool:
         """Compare the daemon with the first release of this capability."""
-        return _tmux_version_key(self.version) >= _tmux_version_key(
-            capability_since(capability)
-        )
+        return is_at_least(self.version, capability_since(capability))
 
     def require(self, capability: str) -> None:
         """Fail before dispatch when the daemon lacks the requested feature."""

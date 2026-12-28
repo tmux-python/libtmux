@@ -782,7 +782,7 @@ def test_send_keys_checked_arguments(
     session: Session, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A checked send crosses the tmux command parser without changing the text."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires formatted counts")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
@@ -814,7 +814,7 @@ def test_send_keys_preserves_filename_bytes(
     session: Session, tmp_path: pathlib.Path
 ) -> None:
     """A formatted repeat must accept the same filename bytes as a direct send."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires formatted counts")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
@@ -880,7 +880,7 @@ def test_send_keys_copy_mode_operands(session: Session, tmp_path: pathlib.Path) 
     def buffers() -> list[str]:
         return session.server.cmd("list-buffers", "-F", "#{buffer_name}").stdout
 
-    if has_gte_version("3.6"):
+    if client_gte("3.6"):
         pane.send_keys(copy_mode_cmd="select-line")
         pane.send_keys(copy_mode_cmd="copy-selection", copy_mode_args=["-P"])
         assert not buffers()
@@ -926,7 +926,7 @@ def test_send_keys_with_hook_output(
     server: Server, session: Session, tmp_path: pathlib.Path
 ) -> None:
     """Hook output must not hide a successful send and suppress Enter."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires formatted counts")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
@@ -948,7 +948,7 @@ def test_send_keys_repeat_format(session: Session, tmp_path: pathlib.Path) -> No
     with pytest.raises(TypeError, match="integer or Format"):
         pane.send_keys("q", repeat=True)
 
-    if has_gte_version("3.4"):
+    if client_gte("3.4"):
         pane.send_keys("q", repeat=count)
         with pytest.raises(exc.LibTmuxException, match="repeat count"):
             pane.send_keys("x", repeat=Format("#{@unset}"))
@@ -968,7 +968,7 @@ def test_send_keys_repeat_format_uses_callers_terminal(
     server: Server, session: Session, tmp_path: pathlib.Path, caller: str
 ) -> None:
     """An inherited pane tty selects the current client for repeat expansion."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires formatted counts")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
@@ -1018,7 +1018,7 @@ def test_send_keys_repeat_format_context(
     session: Session, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Quoting a long key must not change the repeat expression's context."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires formatted counts")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
@@ -1056,7 +1056,7 @@ def test_send_keys_client_destination(
         attached_terminal(server, session, drain_output=True) as (first, _),
         attached_terminal(server, session, drain_output=True) as (second, _),
     ):
-        if has_gte_version("3.4"):
+        if client_gte("3.4"):
             pane.send_keys("F12", key_name=True, target_client=first)
             retry_until(lambda: option("@routed") == [first])
             assert not option("@entered")
@@ -1085,7 +1085,7 @@ def test_send_keys_clients_sharing_terminal(
     server: Server, session: Session, named: bool
 ) -> None:
     """A current client and the first client named by a tty can differ."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires client dispatch")
     pane = session.active_pane
     assert pane is not None
@@ -1122,7 +1122,7 @@ def test_send_keys_suspended_client_sharing_terminal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Use the client selected by -c even when list-clients hides it."""
-    if not has_gte_version("3.7"):
+    if not client_gte("3.7"):
         pytest.skip("list-clients hides suspended clients from tmux 3.7")
     pane = session.active_pane
     assert pane is not None
@@ -1192,7 +1192,7 @@ def test_send_keys_client_detaches_before_enter(
     named: bool,
 ) -> None:
     """A binding can detach the intended client while a second client remains."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires client dispatch")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
@@ -1241,7 +1241,7 @@ def test_send_keys_client_replaced_on_same_terminal(
     key: str,
 ) -> None:
     """The tty can acquire a new owner after a successful client lookup."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires client dispatch")
     pane = session.active_pane
     assert pane is not None
@@ -1288,7 +1288,7 @@ def test_send_keys_requires_attached_client(
     server: Server, session: Session, tmp_path: pathlib.Path
 ) -> None:
     """Check for an attached client before dispatch through its key table."""
-    if not has_gte_version("3.4"):
+    if not client_gte("3.4"):
         pytest.skip("requires client dispatch")
     received = tmp_path / "received"
     pane = raw_pane(session, received)
