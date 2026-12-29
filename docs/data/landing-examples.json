@@ -1,0 +1,15 @@
+{
+  "mcp": {
+    "missing": "No Python program that embeds the MCP server is an example its CI runs. The CI-run code, tests/test_window_tools.py in libtmux-mcp, is a pytest module that takes its server and session from the mcp_server and mcp_session fixtures, so an excerpt of it does not stand alone. The port must supply a standalone program that its CI runs."
+  },
+  "workspace": {
+    "file": "src/tmuxp/workspace/builder/classic.py",
+    "lang": "python",
+    "from": ">>> import yaml",
+    "to": "=    True",
+    "ci": {
+      "workflow": ".github/workflows/tests.yml",
+      "command": "uv run py.test"
+    }
+  }
+}

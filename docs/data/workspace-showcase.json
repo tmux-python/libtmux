@@ -1,0 +1,255 @@
+{
+  "repo": "tmux-python/tmuxp",
+  "revision": "6223dc8580892c27c19729e2b3e0b06d6f53f81c",
+  "support": {
+    "presets": {
+      "2-pane-synchronized": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "2-pane-vertical": {
+        "supported": "yes",
+        "tested": "other"
+      },
+      "3-pane": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "4-pane": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "blank-panes": {
+        "supported": "yes",
+        "tested": "identical"
+      },
+      "env-variables": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "focus-window-and-panes": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "main-pane-height-percentage": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "main-pane-height": {
+        "supported": "yes",
+        "tested": "other"
+      },
+      "minimal": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "options": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "pane-shell": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "plugin-system": {
+        "supported": "caveat",
+        "reason": "The plugin class must be importable.",
+        "tested": "missing"
+      },
+      "session-environment": {
+        "supported": "yes",
+        "tested": "other"
+      },
+      "shorthands": {
+        "supported": "yes",
+        "tested": "other"
+      },
+      "skip-send-pane-level": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "skip-send": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "sleep-pane-level": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "sleep-virtualenv": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "sleep": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "start-directory": {
+        "supported": "yes",
+        "tested": "other"
+      },
+      "suppress-history": {
+        "supported": "yes",
+        "tested": "missing"
+      },
+      "window-index": {
+        "supported": "yes",
+        "tested": "missing"
+      }
+    }
+  },
+  "examples": [
+    {
+      "topic": "shorthand",
+      "also": [],
+      "source": {
+        "path": "tests/fixtures/workspace/expand2-unexpanded.yaml"
+      },
+      "yaml": "session_name: sample workspace\nstart_directory: '~'\nwindows:\n- window_name: focused window\n  layout: main-horizontal\n  focus: true\n  panes:\n  - shell_command:\n    - cd ~\n  - shell_command:\n    - cd /usr\n    focus: true\n  - shell_command:\n    - cd ~\n    - echo \"moo\"\n    - top\n- window_name: window 2\n  panes:\n  - shell_command:\n    - top\n    focus: true\n  - shell_command:\n    - echo \"hey\"\n  - shell_command:\n    - echo \"moo\"\n- window_name: window 3\n  panes:\n  - shell_command: cd /\n    focus: true\n  - pane\n  - pane",
+      "sha256": "213127e03aa17a4d078878d0b2ba85b31f4f0dc5f83029d97ea1f0728f1f31c4",
+      "json": "{\n  \"session_name\": \"sample workspace\",\n  \"start_directory\": \"~\",\n  \"windows\": [\n    {\n      \"window_name\": \"focused window\",\n      \"layout\": \"main-horizontal\",\n      \"focus\": true,\n      \"panes\": [\n        {\n          \"shell_command\": [\n            \"cd ~\"\n          ]\n        },\n        {\n          \"shell_command\": [\n            \"cd /usr\"\n          ],\n          \"focus\": true\n        },\n        {\n          \"shell_command\": [\n            \"cd ~\",\n            \"echo \\\"moo\\\"\",\n            \"top\"\n          ]\n        }\n      ]\n    },\n    {\n      \"window_name\": \"window 2\",\n      \"panes\": [\n        {\n          \"shell_command\": [\n            \"top\"\n          ],\n          \"focus\": true\n        },\n        {\n          \"shell_command\": [\n            \"echo \\\"hey\\\"\"\n          ]\n        },\n        {\n          \"shell_command\": [\n            \"echo \\\"moo\\\"\"\n          ]\n        }\n      ]\n    },\n    {\n      \"window_name\": \"window 3\",\n      \"panes\": [\n        {\n          \"shell_command\": \"cd /\",\n          \"focus\": true\n        },\n        \"pane\",\n        \"pane\"\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_config.py",
+          "name": "test_workspace_expand2",
+          "line": 50,
+          "via": "loader",
+          "checks": "Expands the file and compares it with the expanded fixture. Starts no tmux."
+        }
+      ]
+    },
+    {
+      "topic": "two-pane",
+      "also": [],
+      "source": {
+        "path": "tests/fixtures/workspace/builder/two_pane.yaml"
+      },
+      "yaml": "session_name: sample workspace\nstart_directory: '~'\nwindows:\n- layout: main-vertical\n  panes:\n  - shell_command:\n    - cmd: vim\n  - shell_command:\n    - cmd: echo \"hey\"\n  window_name: editor\n- panes:\n  - shell_command:\n    - cmd: tail | echo 'hi'\n  window_name: logging\n- window_name: test\n  panes:\n  - shell_command:\n    - cmd: htop",
+      "sha256": "50c02a14d6e16d58a0f426c6467249650a5ad63e233f26f8d1229b2d564b6438",
+      "json": "{\n  \"session_name\": \"sample workspace\",\n  \"start_directory\": \"~\",\n  \"windows\": [\n    {\n      \"layout\": \"main-vertical\",\n      \"panes\": [\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"vim\"\n            }\n          ]\n        },\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"echo \\\"hey\\\"\"\n            }\n          ]\n        }\n      ],\n      \"window_name\": \"editor\"\n    },\n    {\n      \"panes\": [\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"tail | echo 'hi'\"\n            }\n          ]\n        }\n      ],\n      \"window_name\": \"logging\"\n    },\n    {\n      \"window_name\": \"test\",\n      \"panes\": [\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"htop\"\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_builder.py",
+          "name": "test_split_windows",
+          "line": 44,
+          "via": "builder",
+          "checks": "Creates each window and its panes in a tmux session and checks the window count."
+        },
+        {
+          "path": "tests/cli/test_load.py",
+          "name": "test_load_workspace",
+          "line": 33,
+          "via": "loader",
+          "checks": "Calls load_workspace, the function the tmuxp load command is built on, detached on a real tmux server and checks the session name. The command itself does not run."
+        }
+      ]
+    },
+    {
+      "topic": "main-horizontal",
+      "also": [
+        "three-pane"
+      ],
+      "source": {
+        "path": "tests/fixtures/workspace/builder/three_pane.yaml"
+      },
+      "yaml": "session_name: sample workspace\nstart_directory: '~'\nwindows:\n- window_name: test\n  layout: main-horizontal\n  panes:\n  - shell_command:\n    - cmd: vim\n  - shell_command:\n    - cmd: echo \"hey\"\n  - shell_command:\n    - cmd: echo \"moo\"",
+      "sha256": "b1aa534e6f135d90f163e197e74f48b8a9c246f7d926114e8cf07081d5947288",
+      "json": "{\n  \"session_name\": \"sample workspace\",\n  \"start_directory\": \"~\",\n  \"windows\": [\n    {\n      \"window_name\": \"test\",\n      \"layout\": \"main-horizontal\",\n      \"panes\": [\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"vim\"\n            }\n          ]\n        },\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"echo \\\"hey\\\"\"\n            }\n          ]\n        },\n        {\n          \"shell_command\": [\n            {\n              \"cmd\": \"echo \\\"moo\\\"\"\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_builder.py",
+          "name": "test_layout_main_horizontal",
+          "line": 1391,
+          "via": "builder",
+          "checks": "Builds the session and checks the pane count, the height of the top pane and the pane widths."
+        }
+      ]
+    },
+    {
+      "topic": "shell-command-before",
+      "also": [],
+      "source": {
+        "path": "tests/fixtures/workspace/shell_command_before_session.yaml"
+      },
+      "yaml": "shell_command_before:\n  - 'echo \"hi\"'\nsession_name: 'test'\nwindows:\n- window_name: editor\n  panes:\n  - shell_command:\n    - vim\n    - :Ex\n  - pane\n  - cd /usr\n- window_name: logging\n  panes:\n  - shell_command:\n    -\n  - shell_command:\n    - top\n    - emacs",
+      "sha256": "f73e429949ea29cf8922aa48dab35e7f09b27754b2915023a5c4f2079190d959",
+      "json": "{\n  \"shell_command_before\": [\n    \"echo \\\"hi\\\"\"\n  ],\n  \"session_name\": \"test\",\n  \"windows\": [\n    {\n      \"window_name\": \"editor\",\n      \"panes\": [\n        {\n          \"shell_command\": [\n            \"vim\",\n            \":Ex\"\n          ]\n        },\n        \"pane\",\n        \"cd /usr\"\n      ]\n    },\n    {\n      \"window_name\": \"logging\",\n      \"panes\": [\n        {\n          \"shell_command\": [\n            null\n          ]\n        },\n        {\n          \"shell_command\": [\n            \"top\",\n            \"emacs\"\n          ]\n        }\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_config.py",
+          "name": "test_in_session_scope",
+          "line": 144,
+          "via": "loader",
+          "checks": "Validates and expands the file and compares it with the expected fixture. Starts no tmux."
+        }
+      ]
+    },
+    {
+      "topic": "environment",
+      "also": [],
+      "source": {
+        "path": "tests/fixtures/workspace/builder/environment_vars.yaml"
+      },
+      "yaml": "session_name: test env vars\nstart_directory: \"~\"\nenvironment:\n  FOO: SESSION\n  PATH: /tmp\nwindows:\n- window_name: no_overrides\n  panes:\n  - pane\n- window_name: window_overrides\n  environment:\n    FOO: WINDOW\n  panes:\n  - pane\n- window_name: pane_overrides\n  panes:\n  - environment:\n      FOO: PANE\n- window_name: both_overrides\n  environment:\n    FOO: WINDOW\n  panes:\n  - pane\n  - environment:\n      FOO: PANE\n# This test case it just needed for warnings issued in old versions of tmux.\n- window_name: both_overrides_on_first_pane\n  environment:\n    FOO: WINDOW\n  panes:\n  - environment:\n      FOO: PANE",
+      "sha256": "e84adad56538f623472d00a1b2515905c0175d1556011fe7abc867b9e8bc80fd",
+      "json": "{\n  \"session_name\": \"test env vars\",\n  \"start_directory\": \"~\",\n  \"environment\": {\n    \"FOO\": \"SESSION\",\n    \"PATH\": \"/tmp\"\n  },\n  \"windows\": [\n    {\n      \"window_name\": \"no_overrides\",\n      \"panes\": [\n        \"pane\"\n      ]\n    },\n    {\n      \"window_name\": \"window_overrides\",\n      \"environment\": {\n        \"FOO\": \"WINDOW\"\n      },\n      \"panes\": [\n        \"pane\"\n      ]\n    },\n    {\n      \"window_name\": \"pane_overrides\",\n      \"panes\": [\n        {\n          \"environment\": {\n            \"FOO\": \"PANE\"\n          }\n        }\n      ]\n    },\n    {\n      \"window_name\": \"both_overrides\",\n      \"environment\": {\n        \"FOO\": \"WINDOW\"\n      },\n      \"panes\": [\n        \"pane\",\n        {\n          \"environment\": {\n            \"FOO\": \"PANE\"\n          }\n        }\n      ]\n    },\n    {\n      \"window_name\": \"both_overrides_on_first_pane\",\n      \"environment\": {\n        \"FOO\": \"WINDOW\"\n      },\n      \"panes\": [\n        {\n          \"environment\": {\n            \"FOO\": \"PANE\"\n          }\n        }\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_builder.py",
+          "name": "test_environment_variables",
+          "line": 386,
+          "via": "builder",
+          "checks": "Builds the session and checks the session environment and the value each pane sees."
+        }
+      ]
+    },
+    {
+      "topic": "start-directory",
+      "also": [
+        "two-pane"
+      ],
+      "source": {
+        "path": "tests/fixtures/workspace/builder/first_pane_start_directory.yaml"
+      },
+      "yaml": "session_name: sample workspace\nwindows:\n  - panes:\n    - start_directory: /usr\n    - start_directory: /etc",
+      "sha256": "2a3e7cc17c6df13851b2fb5f1bb95ed4b81502bebdcc84136ca6378957890d47",
+      "json": "{\n  \"session_name\": \"sample workspace\",\n  \"windows\": [\n    {\n      \"panes\": [\n        {\n          \"start_directory\": \"/usr\"\n        },\n        {\n          \"start_directory\": \"/etc\"\n        }\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_builder.py",
+          "name": "test_first_pane_start_directory",
+          "line": 1361,
+          "via": "builder",
+          "checks": "Builds the session and checks each pane's working directory."
+        }
+      ]
+    },
+    {
+      "topic": "blank-panes",
+      "also": [],
+      "tmuxp": "blank-panes",
+      "source": {
+        "path": "examples/blank-panes.yaml"
+      },
+      "yaml": "session_name: Blank pane test\nwindows:\n  # Emptiness will simply open a blank pane, if no shell_command_before.\n  # All these are equivalent\n  - window_name: Blank pane test\n    panes:\n      -\n      - pane\n      - blank\n  - window_name: More blank panes\n    panes:\n      - null\n      - shell_command:\n      - shell_command:\n          -\n  # an empty string will be treated as a carriage return\n  - window_name: Empty string (return)\n    panes:\n      - \"\"\n      - shell_command: \"\"\n      - shell_command:\n          - \"\"\n  # a pane can have other options but still be blank\n  - window_name: Blank with options\n    panes:\n      - focus: true\n      - start_directory: /tmp",
+      "sha256": "3a5e77e368c4d71179bb770e031c3ddab51c074f61a25d2d324a2c20aa94a640",
+      "json": "{\n  \"session_name\": \"Blank pane test\",\n  \"windows\": [\n    {\n      \"window_name\": \"Blank pane test\",\n      \"panes\": [\n        null,\n        \"pane\",\n        \"blank\"\n      ]\n    },\n    {\n      \"window_name\": \"More blank panes\",\n      \"panes\": [\n        null,\n        {\n          \"shell_command\": null\n        },\n        {\n          \"shell_command\": [\n            null\n          ]\n        }\n      ]\n    },\n    {\n      \"window_name\": \"Empty string (return)\",\n      \"panes\": [\n        \"\",\n        {\n          \"shell_command\": \"\"\n        },\n        {\n          \"shell_command\": [\n            \"\"\n          ]\n        }\n      ]\n    },\n    {\n      \"window_name\": \"Blank with options\",\n      \"panes\": [\n        {\n          \"focus\": true\n        },\n        {\n          \"start_directory\": \"/tmp\"\n        }\n      ]\n    }\n  ]\n}",
+      "tests": [
+        {
+          "path": "tests/workspace/test_builder.py",
+          "name": "test_blank_pane_spawn",
+          "line": 477,
+          "via": "builder",
+          "checks": "Builds the session and checks the pane count of each window."
+        },
+        {
+          "path": "tests/workspace/test_config.py",
+          "name": "test_expands_blank_panes",
+          "line": 185,
+          "via": "loader",
+          "checks": "Expands the file and checks that each blank pane has no command. Starts no tmux."
+        }
+      ]
+    }
+  ]
+}

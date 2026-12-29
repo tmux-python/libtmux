@@ -1,0 +1,122 @@
+schema = 1
+
+[companions]
+"tmux-python/tmuxp" = "6223dc8580892c27c19729e2b3e0b06d6f53f81c"
+"tmux-python/libtmux-mcp" = "8089a059d1b20e24bd4603cd236f35fe3c3f654a"
+
+[ports.py]
+projectName = "libtmux"
+logoLanguage = "python"
+shortName = "Py"
+name = "Python"
+language = "Python"
+packageName = "libtmux"
+workspaceCli = "tmuxp load"
+workspaceCliAvailability = "released"
+repo = "tmux-python/libtmux"
+checkout = "~/work/python/libtmux"
+worktree = "~/work/python/libtmux-python-docs"
+tagGrammar = "pep440"
+renderer = "sphinx"
+publishesOwnApi = true
+generator = "Sphinx + sphinx-gp-theme"
+installNote = "If this project already uses pip, Poetry or PDM, add the dependency with that tool instead: the package is the same."
+
+[[ports.py.packages]]
+id = "workspace"
+name = "tmuxp"
+registry = "https://pypi.org/project/tmuxp/"
+executable = "tmuxp"
+
+[ports.py.packages.source]
+repo = "tmux-python/tmuxp"
+path = "src/tmuxp"
+ref = "master"
+
+[[ports.py.packages.installs]]
+label = "uv tool"
+target = "Terminal"
+lang = "console"
+code = "uv tool install tmuxp"
+note = "Installs tmuxp in an isolated Python environment. Run tmuxp load ./workspace.yaml."
+
+[[ports.py.packages.installs]]
+label = "uvx"
+target = "Terminal"
+lang = "console"
+code = "uvx tmuxp --help"
+note = "Runs without a permanent installation. Replace --help with load ./workspace.yaml to load a workspace."
+
+[[ports.py.packages.installs]]
+label = "pipx"
+target = "Terminal"
+lang = "console"
+code = "pipx install tmuxp"
+note = "Installs the tmuxp command in an isolated Python environment."
+
+[[ports.py.packages]]
+id = "mcp"
+name = "libtmux-mcp"
+registry = "https://pypi.org/project/libtmux-mcp/"
+
+[ports.py.packages.source]
+repo = "tmux-python/libtmux-mcp"
+path = "src/libtmux_mcp"
+ref = "main"
+
+[ports.py.docsDispatch]
+workflow = "docs.yml"
+ref = "docs-site-deploy"
+
+[[ports.py.installs]]
+label = "pip"
+target = "Terminal"
+lang = "console"
+code = "pip install libtmux"
+
+[ports.py.installs.cooldown]
+note = "pip cannot exempt libtmux from its own cooldown, so a cooldown here would also hold back the release this installs. This command runs without one."
+
+[[ports.py.installs]]
+label = "uv"
+target = "Terminal"
+lang = "console"
+code = "uv add libtmux"
+
+[ports.py.installs.cooldown]
+code = '''
+uv add \
+    --exclude-newer <COOLDOWN_DURATION> \
+    --exclude-newer-package libtmux=2099-01-01 \
+    libtmux'''
+bypass = "uv add --no-config libtmux"
+
+[[ports.py.installs]]
+label = "pipx"
+target = "Terminal"
+lang = "console"
+code = "pipx install libtmux"
+
+[ports.py.installs.cooldown]
+note = "pipx cannot exempt libtmux from its own cooldown, so a cooldown here would also hold back the release this installs. This command runs without one."
+
+[ports.py.registry]
+name = "PyPI"
+url = "https://pypi.org/project/libtmux/"
+icon = "pypi"
+
+[ports.py.initProject]
+code = "uv init"
+lang = "console"
+
+[ports.py.installForms.release]
+code = "uv add libtmux"
+lang = "console"
+
+[ports.py.installForms.prerelease]
+code = "uv add --prerelease=allow 'libtmux=={version}'"
+lang = "console"
+
+[ports.py.installForms.git]
+code = "uv add \"libtmux @ git+https://github.com/tmux-python/libtmux@{tag}\""
+lang = "console"

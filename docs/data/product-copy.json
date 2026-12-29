@@ -1,0 +1,65 @@
+{
+  "workspace": {
+    "repo": "tmux-python/tmuxp",
+    "revision": "6223dc8580892c27c19729e2b3e0b06d6f53f81c",
+    "verbs": [
+      "load",
+      "freeze",
+      "convert"
+    ],
+    "formats": [
+      "YAML",
+      "JSON"
+    ],
+    "checks": [
+      {
+        "path": "src/tmuxp/cli/__init__.py",
+        "find": [
+          {
+            "text": "load_parser = subparsers.add_parser(",
+            "line": 195
+          },
+          {
+            "text": "freeze_parser = subparsers.add_parser(",
+            "line": 257
+          },
+          {
+            "text": "convert_parser = subparsers.add_parser(",
+            "line": 217
+          }
+        ],
+        "absent": []
+      },
+      {
+        "path": "src/tmuxp/workspace/constants.py",
+        "find": [
+          {
+            "text": "VALID_WORKSPACE_DIR_FILE_EXTENSIONS = [\".yaml\", \".yml\", \".json\"]",
+            "line": 9
+          }
+        ],
+        "absent": []
+      }
+    ]
+  },
+  "mcp": {
+    "repo": "tmux-python/libtmux-mcp",
+    "revision": "8089a059d1b20e24bd4603cd236f35fe3c3f654a",
+    "sdk": {
+      "name": "FastMCP",
+      "href": "https://gofastmcp.com/"
+    },
+    "checks": [
+      {
+        "path": "pyproject.toml",
+        "find": [
+          {
+            "text": "\"fastmcp>=4.0.2,<5.0.0\"",
+            "line": 32
+          }
+        ],
+        "absent": []
+      }
+    ]
+  }
+}

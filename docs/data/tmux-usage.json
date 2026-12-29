@@ -1,0 +1,1949 @@
+{
+  "commands": [
+    "attach-session",
+    "bind-key",
+    "break-pane",
+    "capture-pane",
+    "choose-buffer",
+    "choose-client",
+    "choose-tree",
+    "clear-history",
+    "clear-prompt-history",
+    "clock-mode",
+    "command-prompt",
+    "confirm-before",
+    "copy-mode",
+    "customize-mode",
+    "delete-buffer",
+    "detach-client",
+    "display-menu",
+    "display-message",
+    "display-panes",
+    "display-popup",
+    "find-window",
+    "has-session",
+    "if-shell",
+    "join-pane",
+    "kill-pane",
+    "kill-server",
+    "kill-session",
+    "kill-window",
+    "last-pane",
+    "last-window",
+    "link-window",
+    "list-buffers",
+    "list-clients",
+    "list-commands",
+    "list-keys",
+    "list-panes",
+    "list-sessions",
+    "list-windows",
+    "load-buffer",
+    "lock-client",
+    "lock-server",
+    "lock-session",
+    "move-pane",
+    "move-window",
+    "new-pane",
+    "new-session",
+    "new-window",
+    "next-layout",
+    "next-window",
+    "paste-buffer",
+    "pipe-pane",
+    "previous-layout",
+    "previous-window",
+    "refresh-client",
+    "rename-session",
+    "rename-window",
+    "resize-pane",
+    "resize-window",
+    "respawn-pane",
+    "respawn-window",
+    "rotate-window",
+    "run-shell",
+    "save-buffer",
+    "select-layout",
+    "select-pane",
+    "select-window",
+    "send-keys",
+    "send-prefix",
+    "server-access",
+    "set-buffer",
+    "set-environment",
+    "set-hook",
+    "set-option",
+    "set-window-option",
+    "show-buffer",
+    "show-environment",
+    "show-hooks",
+    "show-messages",
+    "show-options",
+    "show-prompt-history",
+    "show-window-options",
+    "source-file",
+    "split-window",
+    "start-server",
+    "suspend-client",
+    "swap-pane",
+    "swap-window",
+    "switch-client",
+    "unbind-key",
+    "unlink-window",
+    "wait-for"
+  ],
+  "port": "py",
+  "repo": "tmux-python/libtmux",
+  "revision": "e15c1f6e175a7062ac2a93637bd9f5ceae4e780d",
+  "schemaVersion": 1,
+  "symbols": {
+    "libtmux.Client.from_client_name": [
+      {
+        "command": "list-clients",
+        "evidence": [
+          "src/libtmux/client.py:168"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Client.refresh": [
+      {
+        "command": "list-clients",
+        "evidence": [
+          "src/libtmux/client.py:159"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Client.request_clipboard": [
+      {
+        "command": "if-shell",
+        "evidence": [
+          "src/libtmux/client.py:131"
+        ],
+        "scope": null
+      },
+      {
+        "command": "refresh-client",
+        "evidence": [
+          "src/libtmux/client.py:131",
+          "src/libtmux/client.py:135",
+          "src/libtmux/client.py:28"
+        ],
+        "reviewed": true,
+        "scope": null,
+        "when": "the server runs tmux 3.6a or later"
+      }
+    ],
+    "libtmux.common.EnvironmentMixin.getenv": [
+      {
+        "command": "show-environment",
+        "evidence": [
+          "src/libtmux/common.py:260"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.common.EnvironmentMixin.remove_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:201"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.common.EnvironmentMixin.set_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:153"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.common.EnvironmentMixin.show_environment": [
+      {
+        "command": "show-environment",
+        "evidence": [
+          "src/libtmux/common.py:225"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.common.EnvironmentMixin.unset_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:177"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.hooks.HooksMixin.run_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:104"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.hooks.HooksMixin.set_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.hooks.HooksMixin.set_hooks": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176",
+          "src/libtmux/hooks.py:497"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.hooks.HooksMixin.show_hook": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:336",
+          "src/libtmux/hooks.py:386"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.hooks.HooksMixin.show_hooks": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:280"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.hooks.HooksMixin.unset_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:222"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.options.OptionsMixin.set_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1039"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.options.OptionsMixin.show_option": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1472",
+          "src/libtmux/options.py:1675",
+          "src/libtmux/options.py:1945"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.options.OptionsMixin.show_options": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1221",
+          "src/libtmux/options.py:1263",
+          "src/libtmux/options.py:1312",
+          "src/libtmux/options.py:1375"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.options.OptionsMixin.unset_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1127"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.break_pane": [
+      {
+        "command": "break-pane",
+        "evidence": [
+          "src/libtmux/pane.py:2750"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.capture_pane": [
+      {
+        "command": "capture-pane",
+        "evidence": [
+          "src/libtmux/pane.py:855"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.choose_buffer": [
+      {
+        "command": "choose-buffer",
+        "evidence": [
+          "src/libtmux/pane.py:2351"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.choose_client": [
+      {
+        "command": "choose-client",
+        "evidence": [
+          "src/libtmux/pane.py:2360"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.choose_tree": [
+      {
+        "command": "choose-tree",
+        "evidence": [
+          "src/libtmux/pane.py:2422"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.clear_history": [
+      {
+        "command": "clear-history",
+        "evidence": [
+          "src/libtmux/pane.py:2874"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.clock_mode": [
+      {
+        "command": "clock-mode",
+        "evidence": [
+          "src/libtmux/pane.py:2308"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.copy_mode": [
+      {
+        "command": "copy-mode",
+        "evidence": [
+          "src/libtmux/pane.py:2299"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.customize_mode": [
+      {
+        "command": "customize-mode",
+        "evidence": [
+          "src/libtmux/pane.py:2431"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.display_message": [
+      {
+        "command": "display-message",
+        "evidence": [
+          "src/libtmux/pane.py:1280"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.display_panes": [
+      {
+        "command": "display-panes",
+        "evidence": [
+          "src/libtmux/pane.py:2342"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.display_popup": [
+      {
+        "command": "display-popup",
+        "evidence": [
+          "src/libtmux/pane.py:2114"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.enter": [
+      {
+        "command": "send-keys",
+        "evidence": [
+          "src/libtmux/pane.py:1120",
+          "src/libtmux/pane.py:1946"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.find_window": [
+      {
+        "command": "find-window",
+        "evidence": [
+          "src/libtmux/pane.py:2487"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.from_pane_id": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/pane.py:338"
+        ],
+        "scope": "window"
+      }
+    ],
+    "libtmux.Pane.join": [
+      {
+        "command": "join-pane",
+        "evidence": [
+          "src/libtmux/pane.py:2699"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.kill": [
+      {
+        "command": "kill-pane",
+        "evidence": [
+          "src/libtmux/pane.py:1340"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.move": [
+      {
+        "command": "move-pane",
+        "evidence": [
+          "src/libtmux/pane.py:2628"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.new_pane": [
+      {
+        "command": "new-pane",
+        "evidence": [
+          "src/libtmux/pane.py:1850"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.paste_buffer": [
+      {
+        "command": "paste-buffer",
+        "evidence": [
+          "src/libtmux/pane.py:2185"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.pipe": [
+      {
+        "command": "pipe-pane",
+        "evidence": [
+          "src/libtmux/pane.py:2234"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.reset": [
+      {
+        "command": "clear-history",
+        "evidence": [
+          "src/libtmux/pane.py:2897"
+        ],
+        "scope": null
+      },
+      {
+        "command": "send-keys",
+        "evidence": [
+          "src/libtmux/pane.py:2897"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.resize": [
+      {
+        "command": "resize-pane",
+        "evidence": [
+          "src/libtmux/pane.py:596"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.respawn": [
+      {
+        "command": "respawn-pane",
+        "evidence": [
+          "src/libtmux/pane.py:2557"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.run_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:104"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.select": [
+      {
+        "command": "select-pane",
+        "evidence": [
+          "src/libtmux/pane.py:1458"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.send_keys": [
+      {
+        "command": "display-message",
+        "evidence": [
+          "src/libtmux/server.py:1936",
+          "src/libtmux/server.py:1914",
+          "src/libtmux/pane.py:1058"
+        ],
+        "incidental": true,
+        "reviewed": true,
+        "scope": null,
+        "when": "a target_client is named"
+      },
+      {
+        "command": "list-clients",
+        "evidence": [
+          "src/libtmux/server.py:1960",
+          "src/libtmux/pane.py:1058",
+          "src/libtmux/pane.py:1060"
+        ],
+        "incidental": true,
+        "reviewed": true,
+        "scope": null,
+        "when": "key_name is set without a target_client"
+      },
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/server.py:1917",
+          "src/libtmux/server.py:1914",
+          "src/libtmux/pane.py:1058"
+        ],
+        "incidental": true,
+        "reviewed": true,
+        "scope": null,
+        "when": "a target_client is named"
+      },
+      {
+        "command": "send-keys",
+        "evidence": [
+          "src/libtmux/pane.py:1120",
+          "src/libtmux/pane.py:1106"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.send_prefix": [
+      {
+        "command": "send-prefix",
+        "evidence": [
+          "src/libtmux/pane.py:2508"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.set_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.set_hooks": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176",
+          "src/libtmux/hooks.py:497"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.set_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1039"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.set_title": [
+      {
+        "command": "select-pane",
+        "evidence": [
+          "src/libtmux/pane.py:1934"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.show_hook": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:336",
+          "src/libtmux/hooks.py:386"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.show_hooks": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:280"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.show_option": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1472",
+          "src/libtmux/options.py:1675",
+          "src/libtmux/options.py:1945"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.show_options": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1221",
+          "src/libtmux/options.py:1263",
+          "src/libtmux/options.py:1312",
+          "src/libtmux/options.py:1375"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.split": [
+      {
+        "command": "split-window",
+        "evidence": [
+          "src/libtmux/pane.py:1675"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.swap": [
+      {
+        "command": "swap-pane",
+        "evidence": [
+          "src/libtmux/pane.py:2845"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.unset_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:222"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Pane.unset_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1127"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.attach_session": [
+      {
+        "command": "attach-session",
+        "evidence": [
+          "src/libtmux/server.py:3294"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.bind_key": [
+      {
+        "command": "bind-key",
+        "evidence": [
+          "src/libtmux/server.py:1703"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.clear_prompt_history": [
+      {
+        "command": "clear-prompt-history",
+        "evidence": [
+          "src/libtmux/server.py:2857"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.clients": [
+      {
+        "command": "list-clients",
+        "evidence": [
+          "src/libtmux/server.py:3632"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.command_prompt": [
+      {
+        "command": "command-prompt",
+        "evidence": [
+          "src/libtmux/server.py:2390"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.confirm_before": [
+      {
+        "command": "confirm-before",
+        "evidence": [
+          "src/libtmux/server.py:2241"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.delete_buffer": [
+      {
+        "command": "delete-buffer",
+        "evidence": [
+          "src/libtmux/server.py:2948"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.detach_all_clients": [
+      {
+        "command": "detach-client",
+        "evidence": [
+          "src/libtmux/server.py:2161"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.detach_client": [
+      {
+        "command": "detach-client",
+        "evidence": [
+          "src/libtmux/server.py:2114"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.display_menu": [
+      {
+        "command": "display-menu",
+        "evidence": [
+          "src/libtmux/server.py:2550"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.display_message": [
+      {
+        "command": "display-message",
+        "evidence": [
+          "src/libtmux/server.py:2789"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.getenv": [
+      {
+        "command": "show-environment",
+        "evidence": [
+          "src/libtmux/common.py:260"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.has_session": [
+      {
+        "command": "has-session",
+        "evidence": [
+          "src/libtmux/server.py:1301"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.if_shell": [
+      {
+        "command": "if-shell",
+        "evidence": [
+          "src/libtmux/server.py:3174"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.is_alive": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/server.py:909"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.kill": [
+      {
+        "command": "kill-server",
+        "evidence": [
+          "src/libtmux/server.py:1323"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.kill_session": [
+      {
+        "command": "kill-session",
+        "evidence": [
+          "src/libtmux/server.py:1393"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.list_buffers": [
+      {
+        "command": "list-buffers",
+        "evidence": [
+          "src/libtmux/server.py:3123"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.list_clients": [
+      {
+        "command": "list-clients",
+        "evidence": [
+          "src/libtmux/server.py:3236"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.list_commands": [
+      {
+        "command": "list-commands",
+        "evidence": [
+          "src/libtmux/server.py:1824"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.list_keys": [
+      {
+        "command": "list-keys",
+        "evidence": [
+          "src/libtmux/server.py:1794"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.load_buffer": [
+      {
+        "command": "load-buffer",
+        "evidence": [
+          "src/libtmux/server.py:3041"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.lock_client": [
+      {
+        "command": "lock-client",
+        "evidence": [
+          "src/libtmux/server.py:2065"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.lock_server": [
+      {
+        "command": "lock-server",
+        "evidence": [
+          "src/libtmux/server.py:1838"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.new_session": [
+      {
+        "command": "kill-session",
+        "evidence": [
+          "src/libtmux/server.py:3420",
+          "src/libtmux/server.py:3419"
+        ],
+        "reviewed": true,
+        "scope": null,
+        "when": "kill_session is true, session exists"
+      },
+      {
+        "command": "new-session",
+        "evidence": [
+          "src/libtmux/server.py:3501"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.panes": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/server.py:3592"
+        ],
+        "scope": "server"
+      }
+    ],
+    "libtmux.Server.raise_if_dead": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/server.py:959",
+          "src/libtmux/server.py:957",
+          "src/libtmux/server.py:953"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Server.refresh_client": [
+      {
+        "command": "refresh-client",
+        "evidence": [
+          "src/libtmux/server.py:2017"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.remove_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:201"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.run_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:104"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.run_shell": [
+      {
+        "command": "run-shell",
+        "evidence": [
+          "src/libtmux/server.py:1552"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.save_buffer": [
+      {
+        "command": "save-buffer",
+        "evidence": [
+          "src/libtmux/server.py:3004"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.search_panes": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/server.py:3809"
+        ],
+        "scope": "server"
+      }
+    ],
+    "libtmux.Server.search_sessions": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/server.py:3692"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.search_windows": [
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/server.py:3748"
+        ],
+        "scope": "server"
+      }
+    ],
+    "libtmux.Server.server_access": [
+      {
+        "command": "server-access",
+        "evidence": [
+          "src/libtmux/server.py:1901"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.sessions": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/server.py:3554"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.set_buffer": [
+      {
+        "command": "set-buffer",
+        "evidence": [
+          "src/libtmux/server.py:2895"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.set_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:153"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.set_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.set_hooks": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176",
+          "src/libtmux/hooks.py:497"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Server.set_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1039"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_buffer": [
+      {
+        "command": "show-buffer",
+        "evidence": [
+          "src/libtmux/server.py:2923"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_environment": [
+      {
+        "command": "show-environment",
+        "evidence": [
+          "src/libtmux/common.py:225"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_hook": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:336",
+          "src/libtmux/hooks.py:386"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_hooks": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:280"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_messages": [
+      {
+        "command": "show-messages",
+        "evidence": [
+          "src/libtmux/server.py:2617"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_option": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1472",
+          "src/libtmux/options.py:1675",
+          "src/libtmux/options.py:1945"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_options": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1221",
+          "src/libtmux/options.py:1263",
+          "src/libtmux/options.py:1312",
+          "src/libtmux/options.py:1375"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Server.show_prompt_history": [
+      {
+        "command": "show-prompt-history",
+        "evidence": [
+          "src/libtmux/server.py:2829"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.source_file": [
+      {
+        "command": "source-file",
+        "evidence": [
+          "src/libtmux/server.py:3219"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.start_server": [
+      {
+        "command": "start-server",
+        "evidence": [
+          "src/libtmux/server.py:2562"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.suspend_client": [
+      {
+        "command": "suspend-client",
+        "evidence": [
+          "src/libtmux/server.py:2041"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.switch_client": [
+      {
+        "command": "switch-client",
+        "evidence": [
+          "src/libtmux/server.py:3261"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.unbind_key": [
+      {
+        "command": "unbind-key",
+        "evidence": [
+          "src/libtmux/server.py:1747"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.unset_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:177"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.unset_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:222"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.unset_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1127"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.wait_for": [
+      {
+        "command": "wait-for",
+        "evidence": [
+          "src/libtmux/server.py:1644"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Server.windows": [
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/server.py:3573"
+        ],
+        "scope": "server"
+      }
+    ],
+    "libtmux.Session.attach": [
+      {
+        "command": "attach-session",
+        "evidence": [
+          "src/libtmux/session.py:787"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.detach_client": [
+      {
+        "command": "detach-client",
+        "evidence": [
+          "src/libtmux/session.py:638"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.from_session_id": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/session.py:291"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.getenv": [
+      {
+        "command": "show-environment",
+        "evidence": [
+          "src/libtmux/common.py:260"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.kill": [
+      {
+        "command": "kill-session",
+        "evidence": [
+          "src/libtmux/session.py:866"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.kill_window": [
+      {
+        "command": "kill-window",
+        "evidence": [
+          "src/libtmux/session.py:1340"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.last_window": [
+      {
+        "command": "last-window",
+        "evidence": [
+          "src/libtmux/session.py:659"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.lock_session": [
+      {
+        "command": "lock-session",
+        "evidence": [
+          "src/libtmux/session.py:599"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.new_window": [
+      {
+        "command": "new-window",
+        "evidence": [
+          "src/libtmux/session.py:1287"
+        ],
+        "scope": null
+      },
+      {
+        "command": "select-window",
+        "evidence": [
+          "src/libtmux/session.py:1273"
+        ],
+        "scope": null,
+        "when": "select_existing finds a window and attach is set"
+      }
+    ],
+    "libtmux.Session.next_window": [
+      {
+        "command": "next-window",
+        "evidence": [
+          "src/libtmux/session.py:681"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.panes": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/session.py:389"
+        ],
+        "scope": "session"
+      }
+    ],
+    "libtmux.Session.previous_window": [
+      {
+        "command": "previous-window",
+        "evidence": [
+          "src/libtmux/session.py:703"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.refresh": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/session.py:258"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.remove_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:201"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.rename_session": [
+      {
+        "command": "rename-session",
+        "evidence": [
+          "src/libtmux/session.py:913"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.run_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:104"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.search_panes": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/session.py:501"
+        ],
+        "scope": "session"
+      }
+    ],
+    "libtmux.Session.search_windows": [
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/session.py:444"
+        ],
+        "scope": "session"
+      }
+    ],
+    "libtmux.Session.select_window": [
+      {
+        "command": "select-window",
+        "evidence": [
+          "src/libtmux/session.py:733"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.set_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:153"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.set_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.set_hooks": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176",
+          "src/libtmux/hooks.py:497"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Session.set_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1039"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.show_environment": [
+      {
+        "command": "show-environment",
+        "evidence": [
+          "src/libtmux/common.py:225"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.show_hook": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:336",
+          "src/libtmux/hooks.py:386"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Session.show_hooks": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:280"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.show_option": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1472",
+          "src/libtmux/options.py:1675",
+          "src/libtmux/options.py:1945"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Session.show_options": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1221",
+          "src/libtmux/options.py:1263",
+          "src/libtmux/options.py:1312",
+          "src/libtmux/options.py:1375"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Session.switch_client": [
+      {
+        "command": "switch-client",
+        "evidence": [
+          "src/libtmux/session.py:890"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.unset_environment": [
+      {
+        "command": "set-environment",
+        "evidence": [
+          "src/libtmux/common.py:177"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.unset_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:222"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.unset_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1127"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Session.windows": [
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/session.py:369"
+        ],
+        "scope": "session"
+      }
+    ],
+    "libtmux.Window.display_message": [
+      {
+        "command": "display-message",
+        "evidence": [
+          "src/libtmux/window.py:1496"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.from_window_id": [
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/window.py:328"
+        ],
+        "scope": "session"
+      }
+    ],
+    "libtmux.Window.kill": [
+      {
+        "command": "kill-window",
+        "evidence": [
+          "src/libtmux/window.py:1592"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.last_pane": [
+      {
+        "command": "last-pane",
+        "evidence": [
+          "src/libtmux/window.py:985"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.link": [
+      {
+        "command": "link-window",
+        "evidence": [
+          "src/libtmux/window.py:1168"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.linked_sessions": [
+      {
+        "command": "list-sessions",
+        "evidence": [
+          "src/libtmux/window.py:459"
+        ],
+        "scope": null
+      },
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/window.py:449"
+        ],
+        "scope": "server"
+      }
+    ],
+    "libtmux.Window.move_window": [
+      {
+        "command": "move-window",
+        "evidence": [
+          "src/libtmux/window.py:1681"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.new_pane": [
+      {
+        "command": "new-pane",
+        "evidence": [
+          "src/libtmux/pane.py:1850",
+          "src/libtmux/window.py:841"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.new_window": [
+      {
+        "command": "new-window",
+        "evidence": [
+          "src/libtmux/session.py:1287",
+          "src/libtmux/window.py:1738"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.next_layout": [
+      {
+        "command": "next-layout",
+        "evidence": [
+          "src/libtmux/window.py:1087"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.panes": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/window.py:490"
+        ],
+        "scope": "window"
+      }
+    ],
+    "libtmux.Window.previous_layout": [
+      {
+        "command": "previous-layout",
+        "evidence": [
+          "src/libtmux/window.py:1101"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.refresh": [
+      {
+        "command": "list-windows",
+        "evidence": [
+          "src/libtmux/window.py:288"
+        ],
+        "scope": "session"
+      }
+    ],
+    "libtmux.Window.rename_window": [
+      {
+        "command": "rename-window",
+        "evidence": [
+          "src/libtmux/window.py:1527"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.resize": [
+      {
+        "command": "resize-window",
+        "evidence": [
+          "src/libtmux/window.py:930"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.respawn": [
+      {
+        "command": "respawn-window",
+        "evidence": [
+          "src/libtmux/window.py:1289"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.rotate": [
+      {
+        "command": "rotate-window",
+        "evidence": [
+          "src/libtmux/window.py:1238"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.run_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:104"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.search_panes": [
+      {
+        "command": "list-panes",
+        "evidence": [
+          "src/libtmux/window.py:546"
+        ],
+        "scope": "window"
+      }
+    ],
+    "libtmux.Window.select": [
+      {
+        "command": "select-window",
+        "evidence": [
+          "src/libtmux/window.py:1775"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.select_layout": [
+      {
+        "command": "select-layout",
+        "evidence": [
+          "src/libtmux/window.py:1073"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.select_pane": [
+      {
+        "command": "select-pane",
+        "evidence": [
+          "src/libtmux/window.py:652"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.set_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.set_hooks": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:176",
+          "src/libtmux/hooks.py:497"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.set_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1039"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.set_window_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1040",
+          "src/libtmux/window.py:1972"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.show_hook": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:336",
+          "src/libtmux/hooks.py:386"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.show_hooks": [
+      {
+        "command": "show-hooks",
+        "evidence": [
+          "src/libtmux/hooks.py:280"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.show_option": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1472",
+          "src/libtmux/options.py:1675",
+          "src/libtmux/options.py:1945"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.show_options": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1221",
+          "src/libtmux/options.py:1263",
+          "src/libtmux/options.py:1312",
+          "src/libtmux/options.py:1375"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.show_window_option": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1472",
+          "src/libtmux/options.py:1675",
+          "src/libtmux/options.py:1945",
+          "src/libtmux/window.py:2015"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.show_window_options": [
+      {
+        "command": "show-options",
+        "evidence": [
+          "src/libtmux/options.py:1221",
+          "src/libtmux/options.py:1263",
+          "src/libtmux/options.py:1312",
+          "src/libtmux/options.py:1375",
+          "src/libtmux/window.py:1988"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.split": [
+      {
+        "command": "split-window",
+        "evidence": [
+          "src/libtmux/pane.py:1675",
+          "src/libtmux/window.py:738"
+        ],
+        "reviewed": true,
+        "scope": null
+      }
+    ],
+    "libtmux.Window.swap": [
+      {
+        "command": "swap-window",
+        "evidence": [
+          "src/libtmux/window.py:1328"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.unlink": [
+      {
+        "command": "unlink-window",
+        "evidence": [
+          "src/libtmux/window.py:1193"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.unset_hook": [
+      {
+        "command": "set-hook",
+        "evidence": [
+          "src/libtmux/hooks.py:222"
+        ],
+        "scope": null
+      }
+    ],
+    "libtmux.Window.unset_option": [
+      {
+        "command": "set-option",
+        "evidence": [
+          "src/libtmux/options.py:1127"
+        ],
+        "scope": null
+      }
+    ]
+  }
+}
