@@ -234,11 +234,6 @@ class _SubmittedAfterFailedInput(AssertionError):
     """The failed text send submitted a pre-existing input line."""
 
 
-@pytest.mark.xfail(
-    raises=_SubmittedAfterFailedInput,
-    strict=True,
-    reason="#946: an unsuccessful client with no stderr still dispatches Enter",
-)
 def test_fire_silent_client_failure_does_not_submit(
     fire: Arena, monkeypatch: pytest.MonkeyPatch
 ) -> None:
