@@ -179,6 +179,8 @@ def test_fire_native_ids_are_scoped_to_the_selected_server(
                 )
                 == b"off\n"
             )
+        case _:
+            pytest.fail(f"Unknown action {action!r}.")
 
     assert panes(peer) == untouched
 

@@ -80,6 +80,9 @@ def _main() -> int:
             return _exit_worker(folder, token, sys.argv[4])
         case "write-tail":
             _write_tail(folder, int(sys.argv[4]))
+        case _:
+            msg = f"unknown worker mode: {mode!r}"
+            raise SystemExit(msg)
     return 0
 
 
