@@ -2744,7 +2744,11 @@ class Pane(
         daemon = (self.pid, self.start_time)
         address = self.server._resolved_socket_address()
         proc = self.server.cmd("break-pane", *tmux_args)
-        _raise_if_command_failed(proc, "break-pane")
+
+        raise_if_stderr(proc, "break-pane")
+        if proc.returncode != 0:
+            msg = f"tmux exited with status {proc.returncode}"
+            raise exc.LibTmuxException(msg, subcommand="break-pane")
 
         server = self.server._at_socket(address)
         window_id = proc.stdout[0].strip() if proc.stdout else None
