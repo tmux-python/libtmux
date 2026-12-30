@@ -1171,12 +1171,13 @@ class Session(
 
             The lookup and the creation are separate tmux commands, so two
             callers can both create the window, and a relative index such as
-            ``+2`` counts from the window active at the lookup. tmux reads a
-            name containing a backslash back with the backslash doubled once it
-            has stored the name escaped (after
+            ``+2`` counts from the window active at the lookup. Through tmux
+            3.8, tmux reads a name containing a backslash back with the
+            backslash doubled once it has stored the name escaped (after
             :meth:`~libtmux.Window.rename_window`, and for any new window from
             tmux 3.7), so such a name is not found and another window is
-            created. A :class:`~libtmux.Format` name is expanded with
+            created. tmux 3.9 stores the backslash as written, and the window
+            is found. A :class:`~libtmux.Format` name is expanded with
             ``display-message``, where ``#{command}`` reads ``display-message``
             while tmux names the window ``new-window``, so that name is not
             found either.

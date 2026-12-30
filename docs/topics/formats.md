@@ -239,10 +239,11 @@ so a title of `#[fg=red]X` is shown as a red `X`.
   with an index or window ID must match the window there, after a
   {class}`~libtmux.Format` name is expanded; another name raises. The lookup
   and the creation are separate commands, so two callers can both create the
-  window. tmux reads a name containing a backslash back with the backslash
-  doubled once it stores the name escaped, after
+  window. Through tmux 3.8, tmux reads a name containing a backslash back
+  with the backslash doubled once it stores the name escaped, after
   {meth}`~libtmux.Window.rename_window` and for any new window from tmux 3.7,
-  so such a name is not found and another window is created. A
+  so such a name is not found and another window is created. tmux 3.9 stores
+  the backslash as written, and the window is found. A
   {class}`~libtmux.Format` name is expanded with `display-message`, where
   `#{command}` reads `display-message` while tmux names the window
   `new-window`, so that name is not found either. Session, window and pane
