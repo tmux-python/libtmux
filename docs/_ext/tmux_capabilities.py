@@ -131,6 +131,8 @@ def resolve_versions(
     ('3.3a', '3.4', '3.5', '3.6', '3.7', '3.8')
     >>> resolve_versions("3.2a", ({"since": "3.9"},))[-1]
     '3.9'
+    >>> resolve_versions("3.2a", ({"since": "3.6", "until": "3.9"},))[-1]
+    '3.9'
     """
     if explicit is not None:
         tokens = [
@@ -160,9 +162,10 @@ def resolve_versions(
     highest_key = tmux_version_key(selected[-1]) if selected else floor_key
     extra: set[str] = set()
     for entry in entries:
-        since = entry.get("since")
-        if isinstance(since, str) and tmux_version_key(since) > highest_key:
-            extra.add(since)
+        for key_name in ("since", "until"):
+            release = entry.get(key_name)
+            if isinstance(release, str) and tmux_version_key(release) > highest_key:
+                extra.add(release)
         for key_name in ("except", "releases"):
             for rel in entry.get(key_name, ()):
                 if isinstance(rel, str) and tmux_version_key(rel) > highest_key:

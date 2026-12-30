@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
 import os
@@ -18,7 +19,8 @@ import pytest
 
 from libtmux import Format, exc
 from libtmux._compat import _UNSET, _UnsetType
-from libtmux.common import has_gte_version
+from libtmux._internal.support import capabilities
+from libtmux.common import TMUX_MIN_VERSION, has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
 from libtmux.test.retry import retry_until
 from tests.terminal import attached_terminal, raw_pane
@@ -1803,16 +1805,24 @@ def test_display_popup_flags(
     assert marker.exists()
 
 
-def test_display_popup_no_keys_ignored_from_tmux_3_9(
+def test_display_popup_no_keys_ignored_after_removal(
     terminal_client: str,
     session: Session,
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``no_keys`` warns and the popup still opens once tmux lacks ``-N``."""
-    import libtmux.pane
+    """``no_keys`` warns and the popup still opens once tmux lacks ``-N``.
 
-    monkeypatch.setattr(libtmux.pane, "has_gte_version", lambda *a, **kw: True)
+    The capability table's removal release is lowered to the minimum tmux with
+    ``monkeypatch``, which stands in for a tmux that removed the flag: the
+    suite runs one tmux build, and the gate's fallback is under test.
+    """
+    entry = capabilities.get("display-popup-no-keys")
+    monkeypatch.setitem(
+        capabilities._BY_ID,
+        entry.id,
+        dataclasses.replace(entry, since=TMUX_MIN_VERSION, until=TMUX_MIN_VERSION),
+    )
     marker = tmp_path / "popup_no_keys.marker"
     pane = session.active_window.active_pane
     assert pane is not None
@@ -1831,7 +1841,10 @@ def test_display_popup_no_keys_ignored_from_tmux_3_9(
 
     monkeypatch.setattr(pane, "cmd", recording_cmd)
 
-    with pytest.warns(UserWarning, match="not available from tmux 3.9"):
+    with pytest.warns(
+        UserWarning,
+        match=f"no_keys is not available from tmux {TMUX_MIN_VERSION}",
+    ):
         pane.display_popup(command=f"touch {marker}", close_on_exit=True, no_keys=True)
 
     (popup,) = [call for call in sent if call[0] == "display-popup"]

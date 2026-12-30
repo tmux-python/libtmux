@@ -143,7 +143,8 @@ def test_html_matrix_links_documented_sphinx_apis(
         "   .. py:method:: send_keys()\n"
         "   .. py:method:: capture_pane()\n"
         "   .. py:method:: paste_buffer()\n"
-        "   .. py:method:: new_pane()\n\n"
+        "   .. py:method:: new_pane()\n"
+        "   .. py:method:: display_popup()\n\n"
         ".. py:exception:: libtmux.exc.LibTmuxException\n"
         ".. py:exception:: libtmux.exc.VersionTooLow\n"
         "```\n"
@@ -186,6 +187,8 @@ def test_html_matrix_links_documented_sphinx_apis(
         "Floating panes, tmux 3.6: Refused with an error (exc.LibTmuxException)" in html
     )
     assert "Floating panes, tmux 3.7: Works" in html
+    assert "Popup close options off, tmux 3.8: Works" in html
+    assert "Popup close options off, tmux 3.9: Warns and falls back" in html
     manifest = capabilities.manifest()
     shown = tmux_capabilities.resolve_versions(
         manifest["floor"]["minimum"], manifest["capabilities"]

@@ -13,7 +13,7 @@ import pytest
 
 from libtmux import Format, exc
 from libtmux._internal.support import capabilities
-from libtmux.common import has_gte_version
+from libtmux.common import _tmux_version_key, has_gte_version
 
 if t.TYPE_CHECKING:
     from libtmux.pane import Pane
@@ -66,6 +66,18 @@ def test_refusals_name_their_error() -> None:
 
     assert refused
     assert all(c.error is not None for c in refused)
+
+
+def test_removal_follows_introduction() -> None:
+    """A capability tmux removed was removed after the release that added it."""
+    removed = [c for c in capabilities.CAPABILITIES if c.until is not None]
+
+    assert removed
+    assert all(
+        _tmux_version_key(c.since) < _tmux_version_key(c.until)
+        for c in removed
+        if c.until is not None
+    )
 
 
 @pytest.mark.parametrize(

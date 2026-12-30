@@ -16,7 +16,10 @@ from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
-from libtmux._internal.support.capabilities import capability_since
+from libtmux._internal.support.capabilities import (
+    capability_since,
+    capability_until,
+)
 from libtmux._internal.types import StrPath
 from libtmux.common import (
     _format_arg,
@@ -2098,14 +2101,20 @@ class Pane(
                 )
 
         if no_keys:
-            if not has_gte_version("3.6", tmux_bin=self.server.tmux_bin):
+            removed_in = capability_until("display-popup-no-keys")
+            if not has_gte_version(
+                capability_since("display-popup-no-keys"),
+                tmux_bin=self.server.tmux_bin,
+            ):
                 warnings.warn(
                     "no_keys requires tmux 3.6+, ignoring",
                     stacklevel=2,
                 )
-            elif has_gte_version("3.9", tmux_bin=self.server.tmux_bin):
+            elif removed_in is not None and has_gte_version(
+                removed_in, tmux_bin=self.server.tmux_bin
+            ):
                 warnings.warn(
-                    "no_keys is not available from tmux 3.9, ignoring",
+                    f"no_keys is not available from tmux {removed_in}, ignoring",
                     stacklevel=2,
                 )
             else:

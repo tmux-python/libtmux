@@ -83,7 +83,9 @@ stderr. After a failed send, libtmux skips the separate Enter keypress.
 `TypeError` for them. tmux 3.9 removed `display-popup -N`, so
 {meth}`~libtmux.Pane.display_popup` with `no_keys=True` warns and opens the
 popup without the flag there, where it raised
-{exc}`~libtmux.exc.LibTmuxException`.
+{exc}`~libtmux.exc.LibTmuxException`. The {doc}`compatibility matrix
+</compatibility>` and `capabilities.json` list the flag as
+`display-popup-no-keys`, available from tmux 3.6 until 3.9.
 
 ### Documentation
 
