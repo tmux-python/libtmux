@@ -58,7 +58,7 @@ jobs:
           enable-cache: false
           python-version: '3.14'
       - run: uv sync --frozen --all-extras --dev
-      - uses: libtmux/docs@dfd299261c447a126000ddc68dec57538dd56fbd
+      - uses: libtmux/docs@f8e2cfe0274252812281f9c9c09c2a3820e9c235
         with:
           port: py
           prepare: |
