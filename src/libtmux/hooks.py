@@ -18,6 +18,10 @@ All features available in libtmux's minimum supported version (tmux 3.3a):
 - ``client-light-theme`` / ``client-dark-theme`` hooks
 - ``command-error`` hook
 
+**tmux 3.9+**:
+- ``key-table-changed`` hook
+- ``pane-visible`` / ``pane-invisible`` hooks
+
 Bulk Operations API
 -------------------
 This module provides bulk operations for managing multiple indexed hooks:

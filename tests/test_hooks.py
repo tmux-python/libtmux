@@ -450,6 +450,14 @@ ALL_HOOK_TEST_CASES: list[HookTestCase] = (
             "window-zoomed",
         )
     ]
+    + [
+        HookTestCase(name.replace("-", "_"), name, "3.9")
+        for name in (
+            "key-table-changed",
+            "pane-invisible",
+            "pane-visible",
+        )
+    ]
 )
 
 
