@@ -1,5 +1,9 @@
 name: docs
 
+# Publishes https://libtmux.org/py/ from docs-site-deploy, and
+# https://libtmux.git-pull.com from master. A pull request is built for
+# libtmux.org and checked, never published.
+
 on:
   pull_request:
     paths: &docs-paths
@@ -12,18 +16,12 @@ on:
       - pyproject.toml
       - '.github/workflows/docs.yml'
   push:
-    branches: [master]
-    tags: ['v*']
+    branches: [docs-site-deploy, master]
     paths: *docs-paths
   workflow_dispatch:
     inputs:
-      source-ref:
-        description: Exact source ref to build
-        required: true
-        default: master
       publish:
-        description: Publish the selected revision to libtmux.org
-        required: true
+        description: Publish docs-site-deploy to libtmux.org after its checks pass
         type: boolean
         default: false
 
@@ -31,38 +29,43 @@ permissions:
   contents: read
 
 jobs:
-  build-libtmux-org:
-    uses: libtmux/docs/.github/workflows/port-docs.yml@3aace0ad568ec580a8ca81f0154f75dec6ed4c26
-    with:
-      port: py
-      source-ref: ${{ inputs.source-ref }}
-      publish: ${{ inputs.publish == true }}
-
-  # Both reusable workflows must move together to the same reviewed commit.
-  # Pull requests build only; dispatch publication is an explicit input.
-  publish-libtmux-org:
-    needs: build-libtmux-org
-    if: needs.build-libtmux-org.outputs.should-publish == 'true'
+  # A publication builds the newest docs-site-deploy, so a run that a newer one
+  # replaces in the queue loses nothing.
+  libtmux-org:
+    if: github.event_name != 'push' || github.ref_name == 'docs-site-deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: ${{ (github.event_name == 'push' || inputs.publish) && 'docs' || '' }}
     concurrency:
-      group: docs-deploy-${{ github.repository }}-py
-      queue: max
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.build-libtmux-org.outputs.matrix) }}
+      group: docs-${{ (github.event_name == 'push' || inputs.publish) && 'publish' || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       id-token: write
-    uses: libtmux/docs/.github/workflows/reusable-deploy.yml@3aace0ad568ec580a8ca81f0154f75dec6ed4c26
-    with:
-      path-prefix: ${{ matrix.tree }}
-      artifact: docs-py-${{ matrix.version }}
-      version-kind: ${{ matrix.kind }}
-      port: py
-      version: ${{ matrix.version }}
-      environment: docs
-    secrets:
-      role-arn: ${{ secrets.LIBTMUX_ORG_ROLE_ARN }}
-      bucket: ${{ secrets.LIBTMUX_ORG_BUCKET }}
+    env:
+      UV_FROZEN: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ (github.event_name == 'push' || inputs.publish) && 'docs-site-deploy' || '' }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: libtmux/setup-tmux@96c8f0d575eae62d1c3419ef919b69ecc43f3cac # v0.1.0
+        with:
+          version: 3.7c
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+          python-version: '3.14'
+      - run: uv sync --frozen --all-extras --dev
+      - uses: libtmux/docs@82a59ce3cd974ab4b0bfe59a738a7f282603fbe7
+        with:
+          port: py
+          prepare: |
+            uv sync --frozen --no-dev --directory "$LIBTMUX_DOCS_MCP_PY"
+          publish: ${{ github.event_name == 'push' || inputs.publish == true }}
+          role-arn: ${{ secrets.LIBTMUX_ORG_ROLE_ARN }}
+          bucket: ${{ secrets.LIBTMUX_ORG_BUCKET }}
 
   # The standalone site keeps its root Sphinx build and follows local symlinks.
   # Only a default-branch push publishes it; branch dispatches target libtmux.org.
