@@ -842,13 +842,13 @@ VERSION_COMPARISON_FIXTURES: list[VersionComparisonFixture] = [
     ),
     VersionComparisonFixture(
         test_id="gt_newer_version",
-        version="4.0",
+        version="99.0",
         comparison_type="gt",
         expected=False,
     ),
     VersionComparisonFixture(
         test_id="gt_newer_version_with_letter",
-        version="4.0b",
+        version="99.0b",
         comparison_type="gt",
         expected=False,
     ),
@@ -873,26 +873,26 @@ VERSION_COMPARISON_FIXTURES: list[VersionComparisonFixture] = [
     ),
     VersionComparisonFixture(
         test_id="gte_newer_version",
-        version="4.0",
+        version="99.0",
         comparison_type="gte",
         expected=False,
     ),
     VersionComparisonFixture(
         test_id="gte_newer_version_with_letter",
-        version="4.0b",
+        version="99.0b",
         comparison_type="gte",
         expected=False,
     ),
     # Less than tests
     VersionComparisonFixture(
         test_id="lt_newer_version_with_letter",
-        version="4.0a",
+        version="99.0a",
         comparison_type="lt",
         expected=True,
     ),
     VersionComparisonFixture(
         test_id="lt_newer_version",
-        version="4.0",
+        version="99.0",
         comparison_type="lt",
         expected=True,
     ),
@@ -911,13 +911,13 @@ VERSION_COMPARISON_FIXTURES: list[VersionComparisonFixture] = [
     # Less than or equal tests
     VersionComparisonFixture(
         test_id="lte_newer_version_with_letter",
-        version="4.0a",
+        version="99.0a",
         comparison_type="lte",
         expected=True,
     ),
     VersionComparisonFixture(
         test_id="lte_newer_version",
-        version="4.0",
+        version="99.0",
         comparison_type="lte",
         expected=True,
     ),
