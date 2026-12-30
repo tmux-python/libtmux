@@ -36,7 +36,7 @@ from libtmux.constants import (
     PaneDirection,
     ResizeAdjustmentDirection,
 )
-from libtmux.formats import FORMAT_SEPARATOR, Format
+from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import Obj, _created_row, _is_target_not_found_error, fetch_obj
 from libtmux.options import OptionsMixin
