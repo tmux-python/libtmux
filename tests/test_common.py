@@ -377,7 +377,10 @@ def test_legacy_and_timeout_aware_server_cmd_subclasses(
             forwarded_timeouts.append(timeout)
             return super().cmd(cmd, *args, target=target, timeout=timeout)
 
-    modern = DelegatingServer(socket_name=session.server.socket_name)
+    modern = DelegatingServer(
+        socket_name=session.server.socket_name,
+        socket_path=session.server.socket_path,
+    )
     window = session.active_window
     assert window is not None
     pane = window.active_pane

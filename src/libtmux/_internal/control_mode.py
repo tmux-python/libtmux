@@ -60,18 +60,34 @@ class ControlMode:
     _write_fd: int
 
     def __init__(self, server: Server, session: Session) -> None:
-        self.server = server
+        session_server = getattr(session, "server", None)
+        self.server = (
+            session_server
+            if session_server is not None
+            and getattr(session_server, "_command_owner", None) is server
+            else server
+        )
         self.session = session
 
     def __enter__(self) -> Self:
         """Spawn control-mode client and wait for registration."""
         read_fd, self._write_fd = os.pipe()
 
+        client_env = (
+            self.server._effective_client_env()
+            if hasattr(self.server, "_effective_client_env")
+            else None
+        )
+        socket_args = (
+            self.server._socket_args(client_env)
+            if client_env is not None
+            else self.server._socket_args()
+        )
         tmux_bin = self.server.tmux_bin or "tmux"
 
         cmd = [
             tmux_bin,
-            *self.server._socket_args(),
+            *socket_args,
             "-C",
             "attach-session",
             "-t",
@@ -92,6 +108,7 @@ class ControlMode:
                     stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
+                    env=client_env,
                 )
             finally:
                 # subprocess owns read_fd now
@@ -108,10 +125,11 @@ class ControlMode:
         client_pid = str(self._proc.pid)
 
         def client_registered() -> bool:
-            result = self.server.cmd(
+            result = self.server._run_command(
                 "list-clients",
                 "-F",
                 "#{client_pid}\t#{client_name}",
+                env=client_env,
             )
             for line in result.stdout:
                 pid, _, client_name = line.partition("\t")
