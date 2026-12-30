@@ -1128,13 +1128,13 @@ def test_send_keys_suspended_client_sharing_terminal(
     assert pane is not None
     other = server.new_session("other")
     selected: list[tuple[str | None, str] | None] = []
-    original = server._cmd_on_daemon
+    original = pane.server._cmd_on_daemon
 
     def record_client(daemon: Daemon, cmd: str, *args: str) -> None:
         selected.append(daemon.client)
         original(daemon, cmd, *args)
 
-    monkeypatch.setattr(server, "_cmd_on_daemon", record_client)
+    monkeypatch.setattr(pane.server, "_cmd_on_daemon", record_client)
     with attached_terminal(server, session, drain_output=True) as terminal:
         (first,) = server.cmd("list-clients", "-F", "#{client_pid}").stdout
         with attached_terminal(server, other, reuse=terminal):
@@ -1248,7 +1248,7 @@ def test_send_keys_client_replaced_on_same_terminal(
     other = server.new_session("other")
     server.bind_key("F12", "set-option -g @initial yes", key_table="root")
     server.bind_key("Enter", "set-option -g @entered yes", key_table="root")
-    dispatch = server._cmd_on_daemon
+    dispatch = pane.server._cmd_on_daemon
 
     with contextlib.ExitStack() as terminals:
         terminal = terminals.enter_context(
@@ -1265,7 +1265,7 @@ def test_send_keys_client_replaced_on_same_terminal(
                 )
             dispatch(daemon, cmd, *args)
 
-        monkeypatch.setattr(server, "_cmd_on_daemon", replace_client)
+        monkeypatch.setattr(pane.server, "_cmd_on_daemon", replace_client)
         with pytest.raises(exc.TmuxTransportError, match="dispatch to client"):
             pane.send_keys("F12", target_client=name, enter=True)
         assert server.cmd("show-options", "-gqv", "@initial").stdout == (
