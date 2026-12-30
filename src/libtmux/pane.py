@@ -48,7 +48,6 @@ if t.TYPE_CHECKING:
 
     from libtmux._internal.support.capabilities import Daemon
     from libtmux._internal.visible_wait import _PaneObservation
-    from libtmux.formats import Format
 
     from .server import Server
     from .session import Session
