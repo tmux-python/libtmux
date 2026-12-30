@@ -47,7 +47,6 @@ if t.TYPE_CHECKING:
 
     from libtmux._internal.support.capabilities import Daemon
     from libtmux.capture import CaptureCursor, CaptureSince
-    from libtmux.formats import Format
 
     from .server import Server
     from .session import Session
