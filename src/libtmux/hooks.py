@@ -91,7 +91,12 @@ class HooksMixin(CmdMixin):
         global_: bool | None = None,
         scope: OptionScope | _DefaultOptionScope | None = DEFAULT_OPTION_SCOPE,
     ) -> Self:
-        """Run a hook immediately. Useful for testing."""
+        """Run a hook immediately. Useful for testing.
+
+        Pass the hook name without an index. An indexed name such as
+        ``session-renamed[0]`` raises :exc:`~libtmux.exc.OptionError` from
+        tmux 3.9, and runs nothing on earlier releases.
+        """
         if scope is DEFAULT_OPTION_SCOPE:
             scope = self.default_hook_scope
 

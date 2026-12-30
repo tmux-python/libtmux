@@ -896,14 +896,14 @@ def test_show_hooks_stores_string_values(
 
 
 def test_run_hook_basic(server: Server) -> None:
-    """Test run_hook() method exists and can be called without error."""
+    """run_hook() fires the hook's commands and returns the object."""
     session = server.new_session(session_name="test_run_hook")
 
-    # Set a hook first
-    session.set_hook("session-renamed[0]", 'display-message "test"')
+    session.set_hook("session-renamed[0]", "set-option -g @fired yes")
 
-    # Run the hook immediately - should not raise
-    result = session.run_hook("session-renamed[0]")
+    result = session.run_hook("session-renamed")
+
+    assert server.cmd("show-options", "-gqv", "@fired").stdout == ["yes"]
 
     # Verify returns self for chaining
     assert result is session
