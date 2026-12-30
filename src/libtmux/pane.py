@@ -53,7 +53,6 @@ if t.TYPE_CHECKING:
     from typing import Never, Self
 
     from libtmux._internal.support.capabilities import Daemon
-    from libtmux.formats import Format
     from libtmux.ownership import Scoped
 
     from .server import Server
