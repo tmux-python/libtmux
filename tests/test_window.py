@@ -11,6 +11,7 @@ import pytest
 
 from libtmux import exc
 from libtmux._internal.query_list import ObjectDoesNotExist
+from libtmux.common import has_gte_version
 from libtmux.constants import (
     OptionScope,
     PaneDirection,
@@ -219,10 +220,11 @@ WINDOW_RENAME_FIXTURES: list[WindowRenameFixture] = [
         window_name_after="ha ha ha fjewlkjflwef",
     ),
     WindowRenameFixture(
-        # Create with a plain name and only assert that rename doubles the
-        # backslash: window_set_name() has escaped names via vis(3) since tmux
-        # 2.6, so this holds on all supported versions. (new-window only began
-        # escaping names in tmux 3.7, so a backslash in the *create* name is
+        # Create with a plain name and only assert what rename stores:
+        # window_set_name() escaped names via vis(3) from tmux 2.6 through
+        # 3.8, which doubles the backslash; test_window_rename() expects the
+        # name as written from tmux 3.9. (new-window only began escaping
+        # names in tmux 3.7, so a backslash in the *create* name is
         # version-dependent and must not be asserted here.)
         test_id="rename_with_escapes",
         window_name_before="test",
@@ -252,6 +254,10 @@ def test_window_rename(
     assert window.window_name == window_name_before
 
     window.rename_window(window_name_input)
+
+    if has_gte_version("3.9"):
+        # tmux 3.9 stores a backslash as written instead of doubling it.
+        window_name_after = window_name_input
 
     window = session.active_window
     assert window.window_name == window_name_after

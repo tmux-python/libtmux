@@ -36,10 +36,11 @@ VALUES = ["v;", "v\\;", ";", "v;;"]
 def shown(value: str) -> str:
     """Return ``value`` as tmux prints it in a format result.
 
-    From tmux 3.7 a window name given at creation and a pane title are
-    stored encoded, which writes a backslash as two.
+    On tmux 3.7 and 3.8 a window name given at creation and a pane title
+    are stored encoded, which writes a backslash as two. tmux 3.9 stores
+    the backslash as written.
     """
-    if has_gte_version("3.7"):
+    if has_gte_version("3.7") and not has_gte_version("3.9"):
         return value.replace("\\", "\\\\")
     return value
 
@@ -47,9 +48,11 @@ def shown(value: str) -> str:
 def shown_name(value: str) -> str:
     """Return a session name or renamed window name as tmux prints it.
 
-    tmux stores these names encoded on every supported release, which
-    writes a backslash as two.
+    Through tmux 3.8 these names are stored encoded, which writes a
+    backslash as two. tmux 3.9 stores the backslash as written.
     """
+    if has_gte_version("3.9"):
+        return value
     return value.replace("\\", "\\\\")
 
 
