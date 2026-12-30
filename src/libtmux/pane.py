@@ -2019,7 +2019,8 @@ class Pane(
             command has exited (``-k`` flag). Requires tmux 3.6+.
         no_keys : bool, optional
             Do not auto-close the popup on any close-trigger keys
-            (``-N`` flag). Requires tmux 3.6+.
+            (``-N`` flag). Requires tmux 3.6 to 3.8. tmux 3.9 removed the
+            flag, so libtmux warns and opens the popup without it.
 
         Examples
         --------
@@ -2097,13 +2098,18 @@ class Pane(
                 )
 
         if no_keys:
-            if has_gte_version("3.6", tmux_bin=self.server.tmux_bin):
-                tmux_args += ("-N",)
-            else:
+            if not has_gte_version("3.6", tmux_bin=self.server.tmux_bin):
                 warnings.warn(
                     "no_keys requires tmux 3.6+, ignoring",
                     stacklevel=2,
                 )
+            elif has_gte_version("3.9", tmux_bin=self.server.tmux_bin):
+                warnings.warn(
+                    "no_keys is not available from tmux 3.9, ignoring",
+                    stacklevel=2,
+                )
+            else:
+                tmux_args += ("-N",)
 
         if command is not None:
             tmux_args += (escape_trailing_separator(command),)

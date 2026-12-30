@@ -17,6 +17,7 @@ import typing as t
 import pytest
 
 from libtmux import Format, exc
+from libtmux._compat import _UNSET, _UnsetType
 from libtmux.common import has_gte_version
 from libtmux.constants import PaneDirection, ResizeAdjustmentDirection
 from libtmux.test.retry import retry_until
@@ -1689,6 +1690,7 @@ class DisplayPopupCase(t.NamedTuple):
     test_id: str
     kwargs: DisplayPopupKwargs
     min_tmux_version: str | None
+    removed_tmux_version: str | None = None
 
 
 DISPLAY_POPUP_CASES: list[DisplayPopupCase] = [
@@ -1751,6 +1753,7 @@ DISPLAY_POPUP_CASES: list[DisplayPopupCase] = [
         test_id="no_keys_v36",
         kwargs={"no_keys": True},
         min_tmux_version="3.6",
+        removed_tmux_version="3.9",
     ),
 ]
 
@@ -1771,6 +1774,7 @@ def test_display_popup_flags(
     test_id: str,
     kwargs: DisplayPopupKwargs,
     min_tmux_version: str | None,
+    removed_tmux_version: str | None,
     terminal_client: str,
     session: Session,
     tmp_path: pathlib.Path,
@@ -1783,6 +1787,8 @@ def test_display_popup_flags(
     """
     if min_tmux_version and not has_gte_version(min_tmux_version):
         pytest.skip(f"Requires tmux {min_tmux_version}+")
+    if removed_tmux_version and has_gte_version(removed_tmux_version):
+        pytest.skip(f"tmux {removed_tmux_version} removed the flag")
 
     marker = tmp_path / f"popup_{test_id}.marker"
     pane = session.active_window.active_pane
@@ -1794,6 +1800,42 @@ def test_display_popup_flags(
         **kwargs,
     )
 
+    assert marker.exists()
+
+
+def test_display_popup_no_keys_ignored_from_tmux_3_9(
+    terminal_client: str,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``no_keys`` warns and the popup still opens once tmux lacks ``-N``."""
+    import libtmux.pane
+
+    monkeypatch.setattr(libtmux.pane, "has_gte_version", lambda *a, **kw: True)
+    marker = tmp_path / "popup_no_keys.marker"
+    pane = session.active_window.active_pane
+    assert pane is not None
+
+    sent: list[tuple[str, ...]] = []
+    real_cmd = pane.cmd
+
+    def recording_cmd(
+        cmd_name: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        sent.append((cmd_name, *(str(a) for a in args)))
+        return real_cmd(cmd_name, *args, target=target, timeout=timeout)
+
+    monkeypatch.setattr(pane, "cmd", recording_cmd)
+
+    with pytest.warns(UserWarning, match="not available from tmux 3.9"):
+        pane.display_popup(command=f"touch {marker}", close_on_exit=True, no_keys=True)
+
+    (popup,) = [call for call in sent if call[0] == "display-popup"]
+    assert "-N" not in popup
     assert marker.exists()
 
 
