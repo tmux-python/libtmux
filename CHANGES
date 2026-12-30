@@ -76,6 +76,15 @@ pane under the pointer without moving keyboard focus.
 {exc}`~libtmux.exc.LibTmuxException` when the tmux client fails with empty
 stderr. After a failed send, libtmux skips the separate Enter keypress.
 
+#### Hooks and popups on tmux 3.9 (#1026, #878)
+
+{meth}`~libtmux.hooks.HooksMixin.show_hook` reads `key-table-changed`,
+`pane-visible` and `pane-invisible`, the hooks tmux 3.9 adds. It raised
+`TypeError` for them. tmux 3.9 removed `display-popup -N`, so
+{meth}`~libtmux.Pane.display_popup` with `no_keys=True` warns and opens the
+popup without the flag there, where it raised
+{exc}`~libtmux.exc.LibTmuxException`.
+
 ### Documentation
 
 #### Key lookup, repetition and formats (#1000, #992)
@@ -84,6 +93,15 @@ The {ref}`pane guide <pane-interaction>` shows why a count alone types
 nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
+
+#### Names and hook runs on tmux 3.9 (#1027, #1029)
+
+{meth}`~libtmux.Session.new_window` documents that tmux 3.9 stores a
+backslash in a window name as written, so `select_existing=True` finds such
+a window; through tmux 3.8 the name reads back doubled and is not found.
+{meth}`~libtmux.hooks.HooksMixin.run_hook` documents that it takes a hook
+name without an index: tmux 3.9 rejects an indexed name, and earlier
+releases run nothing for one.
 
 ### Development
 
