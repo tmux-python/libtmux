@@ -948,6 +948,25 @@ def test_new_session_returns_populated_session(
         )
 
 
+def test_new_session_path_matches_listing_when_not_utf8(
+    server: Server, tmp_path: pathlib.Path
+) -> None:
+    """A created handle and a listing show the same text for undecodable bytes."""
+    directory = tmp_path.resolve() / os.fsdecode(b"caf\xe9")
+    try:
+        directory.mkdir()
+    except OSError:
+        pytest.skip("filesystem requires UTF-8 names")
+
+    worker = server.new_session("worker", start_directory=directory)
+
+    created_path = worker.session_path
+    assert created_path is not None
+    assert created_path.encode("utf-8").endswith(rb"/caf\xe9")
+    worker.refresh()
+    assert worker.session_path == created_path
+
+
 @pytest.mark.parametrize("replace", [False, True], ids=["same-daemon", "replaced"])
 def test_truncated_session_reply_checks_daemon_and_id(
     TestServer: ServerFactory,

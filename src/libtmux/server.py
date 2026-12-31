@@ -114,7 +114,7 @@ def _parse_new_session_reply(
         return {
             field: value.replace(b"!p", b"|")
             .replace(b"!e", b"!")
-            .decode("utf-8", errors="surrogateescape")
+            .decode("utf-8", errors="backslashreplace")
             for field, value in zip(fields, values[:-1], strict=True)
         }
     # tmux 3.8 can stop expanding a long format at its time limit and
