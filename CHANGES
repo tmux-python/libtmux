@@ -157,6 +157,12 @@ creation.
 and {meth}`~libtmux.Server.attach_session` keep a trailing `;` in a session
 name. Before, `server.kill_session("worker;")` removed `worker`.
 
+#### Test servers started by path (#980)
+
+The {fixture}`TestServer` fixture stops a server created with `socket_path`
+when the test ends. Before, it left that server running and stopped the one
+on the default socket, which could be your own.
+
 #### Check text delivery before pressing Enter (#948)
 
 {meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise on

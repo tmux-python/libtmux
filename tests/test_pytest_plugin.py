@@ -9,11 +9,10 @@ import textwrap
 import time
 import typing as t
 
+import pytest
+
 from libtmux.pytest_plugin import _reap_test_server
 from libtmux.server import Server
-
-if t.TYPE_CHECKING:
-    import pytest
 
 
 def test_plugin(
@@ -164,6 +163,48 @@ def _libtmux_socket_dir() -> pathlib.Path:
     """Resolve the tmux socket directory tmux uses for this uid."""
     tmux_tmpdir = pathlib.Path(os.environ.get("TMUX_TMPDIR", "/tmp"))
     return tmux_tmpdir / f"tmux-{os.geteuid()}"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "started"),
+    [("socket_path='sock'", True), ("socket_name_factory=None", False)],
+    ids=["path", "bare"],
+)
+def test_test_server_spares_the_default_server(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    arguments: str,
+    started: bool,
+) -> None:
+    """Teardown stops a server started by path, never the default one.
+
+    A private socket directory stands in for the developer's own.
+    """
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.delenv("TMUX", raising=False)
+    default = Server(socket_name="default", config_file=os.devnull)
+    default.new_session("mine")
+    selected = Server(socket_path=pytester.path / "sock")
+    pytester.makepyfile(
+        f"""
+        def test_uses_a_server(TestServer):
+            server = TestServer({arguments})
+            if {started}:
+                server.new_session("temporary")
+                assert server.is_alive()
+        """
+    )
+    try:
+        pytester.runpytest().assert_outcomes(passed=1)
+
+        assert default.has_session("mine")
+        assert not selected.is_alive()
+        assert not (pytester.path / "sock").exists()
+    finally:
+        default.kill()
+        if selected.is_alive():
+            selected.kill()
 
 
 def test_reap_test_server_unlinks_socket_file() -> None:

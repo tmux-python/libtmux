@@ -26,8 +26,13 @@ logger = logging.getLogger(__name__)
 USING_ZSH = "zsh" in os.getenv("SHELL", "")
 
 
-def _reap_test_server(socket_name: str | None) -> None:
-    """Kill the tmux daemon on ``socket_name`` and unlink the socket file.
+def _reap_test_server(
+    socket_name: str | None, socket_path: str | pathlib.Path | None = None
+) -> None:
+    """Kill the tmux daemon on a test's socket and unlink the socket file.
+
+    ``socket_path`` takes precedence over ``socket_name``. With neither there
+    is nothing to reap: the default socket can hold the developer's own server.
 
     Invoked from the :func:`server` and :func:`TestServer` fixture
     finalizers to guarantee teardown even when the daemon has already
@@ -42,20 +47,25 @@ def _reap_test_server(socket_name: str | None) -> None:
     actionable (socket already gone, permissions changed, race with a
     concurrent pytest-xdist worker).
     """
-    if not socket_name:
+    if socket_path is None and not socket_name:
         return
 
     with contextlib.suppress(exc.LibTmuxException, OSError):
-        srv = Server(socket_name=socket_name)
+        srv = (
+            Server(socket_name=socket_name)
+            if socket_path is None
+            else Server(socket_path=socket_path)
+        )
         if srv.is_alive():
             srv.kill()
 
     # ``Server(socket_name=...)`` does not populate ``socket_path``, so
     # resolve where tmux put the socket to unlink it regardless of daemon
     # state.
-    socket_path = resolve_socket_path(socket_name)
+    path = pathlib.Path(socket_path or resolve_socket_path(socket_name))
     with contextlib.suppress(OSError):
-        socket_path.unlink(missing_ok=True)
+        if path.is_socket():
+            path.unlink()
 
 
 @pytest.fixture(scope="session")
@@ -367,11 +377,15 @@ def TestServer(
     >>> server2.socket_name != server.socket_name
     True
     """
-    created_sockets: list[str] = []
+    created_sockets: list[tuple[str | None, pathlib.Path | None]] = []
 
     def _default_on_init(server: Server) -> None:
         """Track created servers for cleanup."""
-        created_sockets.append(server.socket_name or "default")
+        # A test can change directory before a relative path is reaped.
+        path = server.socket_path
+        created_sockets.append(
+            (server.socket_name, pathlib.Path(path).absolute() if path else None)
+        )
 
     def _default_socket_name_factory() -> str:
         """Generate unique socket names."""
@@ -379,8 +393,8 @@ def TestServer(
 
     def fin() -> None:
         """Kill all servers created with these sockets and unlink their sockets."""
-        for socket_name in created_sockets:
-            _reap_test_server(socket_name)
+        for socket_name, socket_path in created_sockets:
+            _reap_test_server(socket_name, socket_path)
 
     request.addfinalizer(fin)
 
