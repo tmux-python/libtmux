@@ -40,6 +40,11 @@ class Command:
 class Capability:
     """A tmux feature that exists from one release on.
 
+    A release tmux has not published yet is spelled as its candidate, such
+    as ``3.9-rc``. That spelling marks libtmux's support there as unstable:
+    tmux can change again before the release. Once tmux publishes it, the
+    entry names the release.
+
     Attributes
     ----------
     id : str
@@ -85,7 +90,7 @@ class Capability:
         >>> "error" in get("run-shell-args").to_manifest()
         False
         >>> get("display-popup-no-keys").to_manifest()["until"]
-        '3.9'
+        '3.9-rc'
         >>> "until" in get("floating-pane").to_manifest()
         False
         """
@@ -276,7 +281,7 @@ CAPABILITIES: tuple[Capability, ...] = (
         name="Popup close options off",
         summary="Turn off a popup's close-on-exit and close-on-key options.",
         since="3.6",
-        until="3.9",
+        until="3.9-rc",
         handling="fallback",
         apis=("libtmux.Pane.display_popup",),
         commands=(Command("display-popup", ("-N",)),),
@@ -335,7 +340,7 @@ def capability_until(capability_id: str) -> str | None:
     Examples
     --------
     >>> capability_until("display-popup-no-keys")
-    '3.9'
+    '3.9-rc'
     >>> capability_until("floating-pane") is None
     True
     """

@@ -2022,8 +2022,9 @@ class Pane(
             command has exited (``-k`` flag). Requires tmux 3.6+.
         no_keys : bool, optional
             Do not auto-close the popup on any close-trigger keys
-            (``-N`` flag). Requires tmux 3.6 to 3.8. tmux 3.9 removed the
-            flag, so libtmux warns and opens the popup without it.
+            (``-N`` flag). Requires tmux 3.6 to 3.8. The tmux 3.9 release
+            candidate removes the flag, so from there libtmux warns and
+            opens the popup without it.
 
         Examples
         --------

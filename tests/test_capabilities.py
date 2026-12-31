@@ -81,6 +81,31 @@ def test_removal_follows_introduction() -> None:
 
 
 @pytest.mark.parametrize(
+    ("reported", "removed"),
+    [
+        ("3.8b", False),
+        ("next-3.9", True),
+        ("3.9-rc", True),
+        ("3.9", True),
+        ("next-4.0", True),
+    ],
+)
+def test_candidate_removal_covers_each_build_of_the_release(
+    tmp_path: pathlib.Path,
+    reported: str,
+    removed: bool,
+) -> None:
+    """A removal named by its candidate gates every build of that release."""
+    tmux_bin = tmp_path / "tmux"
+    tmux_bin.write_text(f"#!/bin/sh\necho 'tmux {reported}'\n", encoding="utf-8")
+    tmux_bin.chmod(0o700)
+    removed_in = capabilities.capability_until("display-popup-no-keys")
+
+    assert removed_in is not None
+    assert has_gte_version(removed_in, tmux_bin=str(tmux_bin)) is removed
+
+
+@pytest.mark.parametrize(
     "name",
     sorted(
         {api for c in capabilities.CAPABILITIES for api in c.apis}

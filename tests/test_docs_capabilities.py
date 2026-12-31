@@ -188,7 +188,11 @@ def test_html_matrix_links_documented_sphinx_apis(
     )
     assert "Floating panes, tmux 3.7: Works" in html
     assert "Popup close options off, tmux 3.8: Works" in html
-    assert "Popup close options off, tmux 3.9: Warns and falls back" in html
+    assert (
+        "Popup close options off, tmux 3.9-rc (release candidate): "
+        "Warns and falls back" in html
+    )
+    assert "tmux 3.9-rc is not released yet. Support there is unstable" in html
     manifest = capabilities.manifest()
     shown = tmux_capabilities.resolve_versions(
         manifest["floor"]["minimum"], manifest["capabilities"]
@@ -285,6 +289,7 @@ def test_directive_options_workarounds_and_text_builder(
     assert "Server shell directory" not in html
     assert "3.2a-3.3a" in html
     assert "tmux-capabilities-legend" not in html
+    assert "not released yet" not in html
 
     text_res = _build_sphinx(
         tmp_path / "text",
