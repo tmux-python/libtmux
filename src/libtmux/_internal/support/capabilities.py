@@ -288,6 +288,26 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         error="libtmux.exc.VersionTooLow",
     ),
+    Capability(
+        id="program-owned",
+        name="Owned programs",
+        summary=(
+            "Start a program in a new pane, wait for its exit status or signal, "
+            "capture bounded output and remove the pane."
+        ),
+        since="3.8",
+        handling="refuse",
+        apis=(
+            "libtmux.Session.start_program",
+            "libtmux.Session.run_program",
+        ),
+        commands=(
+            Command("wait-for", ("-E", "-F", "-l", "-w")),
+            Command("new-window", ("-E",)),
+            Command("respawn-pane"),
+        ),
+        error="libtmux.exc.VersionTooLow",
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {

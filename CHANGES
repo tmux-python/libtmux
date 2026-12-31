@@ -66,6 +66,21 @@ with no arguments. Shell-command strings keep their existing behavior, and
 combining one with `argv` raises `ValueError` before any change. See
 {doc}`/topics/program_arguments`.
 
+#### Owned programs (#833)
+
+{meth}`~libtmux.Session.run_program` starts a program from literal
+arguments in a new pane, waits for it to exit, and returns its exit status
+or signal with the rendered output. It then removes the pane and leaves the
+session as it was. {meth}`~libtmux.Session.start_program` returns a
+{class}`~libtmux.program.Program` handle instead, with separate calls to send
+text, wait, collect output, terminate and clean up.
+
+Both need tmux 3.8 and raise {exc}`~libtmux.exc.VersionTooLow` on an older
+server before they create a pane. {meth}`~libtmux.Server.capabilities`
+reports whether the connected server supports them. See
+{ref}`pane-interaction` for limits on captured output and for recovery after
+a failed cleanup.
+
 ### Fixes
 
 #### Failed sends skip Enter (#948)
