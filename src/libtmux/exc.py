@@ -742,6 +742,131 @@ class PaneNotFound(PaneError):
         super().__init__("Pane not found")
 
 
+class UnsupportedShell(PaneError):
+    """The pane's foreground program is a shell :meth:`Pane.run` cannot drive.
+
+    :meth:`~libtmux.Pane.run` types a POSIX shell line. It raises this before
+    typing anything when tmux reports a shell with another command language
+    in the pane's foreground.
+
+    Parameters
+    ----------
+    shell : str
+        Name of the foreground program, as tmux's ``pane_current_command``
+        reports it.
+    pane_id : str, optional
+        The pane that was asked to run the command.
+    *args : object
+        Forwarded to :class:`LibTmuxException`.
+
+    Attributes
+    ----------
+    shell : str
+        Name of the foreground program.
+    pane_id : str or None
+        The pane that was asked to run the command.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> str(exc.UnsupportedShell("fish", "%1"))
+    'Pane.run needs a POSIX shell such as sh, bash or zsh: %1 is running fish'
+
+    >>> issubclass(exc.UnsupportedShell, exc.PaneError)
+    True
+
+    .. versionadded:: 0.71
+    """
+
+    def __init__(
+        self,
+        shell: str,
+        pane_id: str | None = None,
+        *args: object,
+    ) -> None:
+        self.shell: str = shell
+        self.pane_id: str | None = pane_id
+        where = "the pane" if pane_id is None else pane_id
+        super().__init__(
+            "Pane.run needs a POSIX shell such as sh, bash or zsh: "
+            f"{where} is running {shell}",
+            *args,
+        )
+
+
+class PaneRunTimeout(WaitTimeout):
+    """A command typed by :meth:`Pane.run` did not finish in time.
+
+    :meth:`~libtmux.Pane.run` sends ``C-c`` to the pane before it raises this,
+    so the shell is asked to give up the command and the rest of the typed
+    line.
+
+    Parameters
+    ----------
+    command : str
+        The command that was typed.
+    timeout : float
+        Seconds the call waited.
+    output : str
+        Text the command wrote before the interrupt.
+    started : bool
+        Whether the shell began to run the typed line.
+    *args : object
+        Forwarded to :class:`LibTmuxException`.
+
+    Attributes
+    ----------
+    command : str
+        The command that was typed.
+    timeout : float
+        Seconds the call waited.
+    output : str
+        Text the command wrote before the interrupt, as tmux rendered it.
+        Empty when *started* is ``False``.
+    started : bool
+        ``True`` when the shell printed the marker that opens the command's
+        output. ``False`` means the shell never ran the line: it was busy,
+        was not at a prompt, or is not a POSIX shell.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> err = exc.PaneRunTimeout("make", 30, output="cc -c a.c", started=True)
+    >>> str(err)
+    "'make' did not finish within 30.0 seconds"
+    >>> err.output, err.started
+    ('cc -c a.c', True)
+
+    A line the shell never ran says so:
+
+    >>> str(exc.PaneRunTimeout("make", 30, output="", started=False))
+    "'make' did not start within 30.0 seconds"
+
+    >>> issubclass(exc.PaneRunTimeout, exc.WaitTimeout)
+    True
+
+    .. versionadded:: 0.71
+    """
+
+    def __init__(
+        self,
+        command: str,
+        timeout: float,
+        *args: object,
+        output: str,
+        started: bool,
+    ) -> None:
+        self.command: str = command
+        self.timeout: float = float(timeout)
+        self.output: str = output
+        self.started: bool = started
+        verb = "finish" if started else "start"
+        super().__init__(
+            f"{command!r} did not {verb} within {self.timeout} seconds",
+            *args,
+        )
+
+
 class WindowError(LibTmuxException):
     """Any type of window related error."""
 

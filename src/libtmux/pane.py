@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import re
+import secrets
+import time
 import typing as t
 import warnings
 
@@ -23,6 +26,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _raise_if_command_failed,
+    _validate_timeout,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -55,6 +59,143 @@ logger = logging.getLogger(__name__)
 
 #: Omission lets the input type determine whether to press Enter.
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
+
+#: First half of each marker :meth:`Pane.run` prints. The typed line hands the
+#: two halves to ``printf`` apart, so its echo never holds a whole marker.
+_RUN_MARKER = "libtmux-run-"
+#: Shells whose command language cannot run the line :meth:`Pane.run` types.
+_RUN_UNSUPPORTED_SHELLS = frozenset(
+    {"csh", "elvish", "fish", "ion", "nu", "pwsh", "tcsh", "xonsh"},
+)
+_RUN_POLL_START = 0.01
+_RUN_POLL_CAP = 0.1
+#: History rows above the screen that each poll for the end marker reads.
+_RUN_POLL_HISTORY = 1000
+
+
+@dataclasses.dataclass(frozen=True)
+class CommandResult:
+    """How a command typed by :meth:`Pane.run` ended.
+
+    Attributes
+    ----------
+    command : str
+        The command as it was passed to :meth:`Pane.run`.
+    exit_status : int
+        The shell's ``$?`` after the command.
+    output : str
+        Text the command wrote to the pane, as tmux rendered it: one line per
+        row, wrapped rows rejoined, standard output and standard error
+        together, without colors. The typed line and the markers are left
+        out. tmux 3.6 and later keep a tab; earlier releases return the
+        spaces it was drawn as.
+    output_complete : bool
+        ``False`` when the marker that opens the output had left the pane's
+        history, because the command printed more rows than ``history-limit``
+        keeps or cleared the screen. *output* then starts at the oldest row
+        tmux still held.
+
+    Examples
+    --------
+    >>> CommandResult("true", exit_status=0, output="", output_complete=True)
+    CommandResult(command='true', exit_status=0, output='', output_complete=True)
+
+    .. versionadded:: 0.71
+    """
+
+    command: str
+    exit_status: int
+    output: str
+    output_complete: bool
+
+
+def _run_line(command: str, token: str) -> str:
+    r"""Return the shell line :meth:`Pane.run` types for *command*.
+
+    ``eval`` runs the command in the shell itself. A syntax error in a special
+    builtin makes dash drop the rest of the line, end marker included, unless
+    ``command`` precedes it. zsh's ``command`` runs external programs only, so
+    the shell picks the prefix. The space that opens the evaluated text keeps
+    bash from reading a command that starts with ``-`` as an option.
+
+    The line holds printable ASCII only. A line editor acts on a typed tab,
+    newline or ``!``, so those, the other control characters and every byte
+    outside ASCII reach the shell as octal escapes that ``printf %b`` decodes.
+
+    Examples
+    --------
+    >>> print(*_run_line("ls", "0f").split("; "), sep="\n")
+     printf '%s%s\n' libtmux-run- 0f-start
+    $([ "${ZSH_VERSION+z}" ] || echo command) eval "$(printf %b ' ls')"
+    printf '%s%s:%s:\n' libtmux-run- 0f-end "$?"
+
+    >>> line = _run_line("echo 'a\tb' !", "0f")
+    >>> print(line.split("; ")[1].partition(" eval ")[2])
+    "$(printf %b ' echo '\''a\0011b'\'' \0041')"
+
+    The line never holds a marker it asks the shell to print:
+
+    >>> "libtmux-run-0f" in line
+    False
+    """
+    encoded = "".join(
+        {"\\": "\\\\", "'": "'\\''"}.get(char, char)
+        if " " <= char <= "~" and char != "!"
+        else "".join(f"\\0{byte:03o}" for byte in char.encode(errors="surrogateescape"))
+        for char in command
+    )
+    return (
+        f" printf '%s%s\\n' {_RUN_MARKER} {token}-start;"
+        ' $([ "${ZSH_VERSION+z}" ] || echo command)'
+        f" eval \"$(printf %b ' {encoded}')\";"
+        f" printf '%s%s:%s:\\n' {_RUN_MARKER} {token}-end \"$?\""
+    )
+
+
+def _run_parse(rows: list[str], token: str) -> tuple[bool, int | None, list[str]]:
+    """Return ``(started, exit_status, output)`` read from captured *rows*.
+
+    *started* says whether the start marker is among *rows*. *exit_status* is
+    ``None`` until the end marker is there. *output* holds the rows between
+    the two, or every row from the start marker on while the command runs.
+
+    Examples
+    --------
+    >>> rows = ["$ typed", "libtmux-run-0f-start", "a", "b", "libtmux-run-0f-end:7:"]
+    >>> _run_parse(rows, "0f")
+    (True, 7, ['a', 'b'])
+
+    Output that does not end in a newline shares its row with the end marker:
+
+    >>> _run_parse(["libtmux-run-0f-start", "tail" + "libtmux-run-0f-end:0:"], "0f")
+    (True, 0, ['tail'])
+
+    A command that is still running has no status yet:
+
+    >>> _run_parse(["libtmux-run-0f-start", "a", "", ""], "0f")
+    (True, None, ['a'])
+
+    A typed line that was echoed but not run holds neither marker:
+
+    >>> _run_parse([_run_line("true", "0f")], "0f")
+    (False, None, [...])
+    """
+    start = f"{_RUN_MARKER}{token}-start"
+    end = re.compile(re.escape(f"{_RUN_MARKER}{token}-end:") + r"(\d+):")
+    first = max((i for i, row in enumerate(rows) if start in row), default=None)
+    output = rows if first is None else rows[first + 1 :]
+    for index, row in enumerate(output):
+        found = end.search(row)
+        if found is not None:
+            partial = row[: found.start()]
+            return (
+                first is not None,
+                int(found.group(1)),
+                [*output[:index], *([partial] if partial else [])],
+            )
+    while output and not output[-1].strip():
+        output = output[:-1]
+    return first is not None, None, output
 
 
 def _key_arguments(name: str, values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -115,6 +256,7 @@ class Pane(
 
     - Send keys: :meth:`~libtmux.Pane.send_keys`
     - Press Enter: :meth:`~libtmux.Pane.enter`
+    - Run a command and get its exit status: :meth:`~libtmux.Pane.run`
     - Paste a buffer: :meth:`~libtmux.Pane.paste_buffer`
     - Send the prefix key: :meth:`~libtmux.Pane.send_prefix`
 
@@ -1119,6 +1261,212 @@ class Pane(
             return
         proc = self.cmd("send-keys", *(escape_trailing_separator(arg) for arg in args))
         _raise_if_command_failed(proc, "send-keys")
+
+    def run(self, command: str, *, timeout: float | None = None) -> CommandResult:
+        r"""Run one command in the pane's shell and return how it ended.
+
+        The command is typed into the shell already running in the pane, so
+        ``cd``, exported variables and an activated virtualenv last into the
+        next call. ``run`` returns once that shell reports the command's exit
+        status. The pane must be at the prompt of a POSIX shell: ``sh``,
+        ``bash`` and ``zsh`` are tested.
+
+        Parameters
+        ----------
+        command : str
+            A command line for the pane's shell, of one or more lines. The
+            shell passes it to ``eval``, so a syntax error or an unclosed
+            quote comes back as a nonzero ``exit_status``. An empty command
+            reports ``0``.
+        timeout : float, optional
+            Seconds to wait for the command to finish. ``None`` (the default)
+            waits indefinitely.
+
+        Returns
+        -------
+        CommandResult
+            The exit status and the output. A nonzero status is a result,
+            not an exception.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.PaneRunTimeout`
+            The command has not finished after *timeout* seconds. ``run``
+            first sends ``C-c`` to the pane, which interrupts whatever is in
+            its foreground. The shell gives up the command and the rest of
+            the typed line, and the pane takes the next call. A program that
+            ignores the interrupt keeps the pane until it ends. ``started``
+            is ``False`` when the shell never ran the line.
+        :exc:`~libtmux.exc.UnsupportedShell`
+            The pane's foreground program is ``fish``, ``csh``, ``tcsh``,
+            ``nu``, ``elvish``, ``ion``, ``pwsh`` or ``xonsh``. Nothing is
+            typed.
+        :exc:`~libtmux.exc.PaneError`
+            The pane is dead, is in a mode such as copy mode, has its input
+            disabled or has ``synchronize-panes`` on, and nothing is typed.
+            Also raised when the pane's shell exits before the command
+            reports, as after ``exit``, and ``remain-on-exit`` kept the pane.
+        :exc:`~libtmux.exc.TmuxObjectDoesNotExist`
+            The pane does not exist, or closed before the command reported.
+        :exc:`~libtmux.exc.LibTmuxException`
+            tmux refuses the typed line as too long, at about 16 kilobytes.
+            Nothing is typed.
+        TypeError
+            *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            *timeout* is not a positive finite number, or *command* holds a
+            NUL byte.
+
+        Notes
+        -----
+        ``run`` types one line that prints a start marker, evaluates the
+        command, and prints an end marker with ``$?``. It then reads the
+        pane at a short, growing interval until the end marker is there: a
+        polling wait, which needs nothing from the shell but ``printf`` and
+        ``eval``. The shell does not have to reach the tmux server. Each
+        marker is printed from two halves, so the echo of the typed line
+        never matches one. The typed line and both markers stay on the
+        pane's screen.
+
+        The line is added to whatever is already on the shell's input line,
+        and starts with a space, which keeps it out of the history of a
+        shell set up to skip such lines. ``run`` cannot tell a prompt from a
+        program reading input: a line typed at an editor or a REPL is that
+        program's input, and a busy shell runs it when it is free.
+
+        A shell without a line editor, such as ``dash``, reads through the
+        terminal's line buffer, which holds 4096 bytes on Linux. A longer
+        line never starts there, and without *timeout* the call does not
+        return.
+
+        Only the timeout interrupts the command. A call that ends on another
+        exception leaves it running in the pane. Call ``run`` on a pane from
+        one thread at a time.
+
+        .. versionadded:: 0.71
+
+        Examples
+        --------
+        >>> pane = window.split(shell="sh")
+        >>> result = pane.run("echo hello")
+        >>> result.exit_status, result.output
+        (0, 'hello')
+
+        A failing command is a result. Shell state lasts into the next call:
+
+        >>> pane.run("cd /; sh -c 'exit 7'").exit_status
+        7
+        >>> pane.run("pwd").output
+        '/'
+
+        A command that runs past *timeout* is interrupted, and the pane takes
+        the next command:
+
+        >>> try:
+        ...     pane.run("echo before; sleep 30", timeout=1)
+        ... except exc.PaneRunTimeout as error:
+        ...     print(error.output)
+        before
+        >>> pane.run("echo after").output
+        'after'
+        """
+        seconds = _validate_timeout(timeout)
+        if "\0" in command:
+            msg = "command must not contain a NUL byte"
+            raise ValueError(msg)
+        pane_id = str(self.pane_id)
+        fields = (
+            "pane_dead",
+            "pane_in_mode",
+            "pane_input_off",
+            "synchronize-panes",
+            "history_size",
+            "pane_current_command",
+        )
+        proc = self.cmd(
+            "display-message",
+            "-p",
+            FORMAT_SEPARATOR.join(f"#{{{field}}}" for field in fields),
+        )
+        raise_if_stderr(proc, "display-message")
+        # tmux prints empty fields for a pane that is gone; send-keys reports it.
+        dead, in_mode, input_off, synchronized, history_size, shell = (
+            proc.stdout[0].split(FORMAT_SEPARATOR) if proc.stdout else [""] * 6
+        )
+        if dead == "1":
+            msg = f"pane {pane_id} is dead"
+            raise exc.PaneError(msg)
+        if in_mode not in {"", "0"} or input_off == "1":
+            msg = f"pane {pane_id} is in a mode or has its input disabled"
+            raise exc.PaneError(msg)
+        if synchronized == "1":
+            msg = f"pane {pane_id} has synchronize-panes on"
+            raise exc.PaneError(msg)
+        if shell in _RUN_UNSUPPORTED_SHELLS:
+            raise exc.UnsupportedShell(shell, pane_id)
+
+        token = secrets.token_hex(8)
+        deadline = None if seconds is None else time.monotonic() + seconds
+        self.send_keys(_run_line(command, token), literal=True)
+        seen = int(history_size or 0)
+        interval = _RUN_POLL_START
+        while True:
+            rows, gone, size = self._run_capture(f"-{_RUN_POLL_HISTORY}")
+            started, status, output = _run_parse(rows, token)
+            expired = deadline is not None and time.monotonic() >= deadline
+            if (
+                # Rows left the polled window, or tmux trimmed the history.
+                not 0 <= size - seen <= _RUN_POLL_HISTORY
+                or (status is not None and not started)
+                or (status is None and (expired or gone))
+            ):
+                rows, gone, size = self._run_capture("-")
+                started, status, output = _run_parse(rows, token)
+            seen = size
+            if status is not None:
+                return CommandResult(
+                    command=command,
+                    exit_status=status,
+                    output="\n".join(output),
+                    output_complete=started,
+                )
+            if gone:
+                msg = f"pane {pane_id} died before the command finished"
+                raise exc.PaneError(msg)
+            if expired:
+                assert seconds is not None
+                self.send_keys("C-c", enter=False)
+                raise exc.PaneRunTimeout(
+                    command,
+                    seconds,
+                    output="\n".join(output) if started else "",
+                    started=started,
+                )
+            left = interval if deadline is None else deadline - time.monotonic()
+            time.sleep(max(min(interval, left), 0))
+            interval = min(interval * 2, _RUN_POLL_CAP)
+
+    def _run_capture(self, start: str) -> tuple[list[str], bool, int]:
+        """Read the pane's rows from line *start* on.
+
+        Returns the rows, whether the pane is dead, and its history size.
+        """
+        proc = self.cmd(
+            "capture-pane",
+            "-p",
+            "-J",
+            "-S",
+            start,
+            ";",
+            "display-message",
+            "-p",
+            "-t",
+            str(self.pane_id),
+            f"#{{pane_dead}}{FORMAT_SEPARATOR}#{{history_size}}",
+        )
+        _raise_if_command_failed(proc, "capture-pane")
+        dead, _, size = proc.stdout[-1].partition(FORMAT_SEPARATOR)
+        return proc.stdout[:-1], dead != "0", int(size or 0)
 
     @t.overload
     def display_message(

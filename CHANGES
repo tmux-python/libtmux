@@ -68,6 +68,21 @@ client as a native `send-keys` command from the calling terminal.
 A {ref}`mouse binding <forward-binding-events>` can forward a click to the
 pane under the pointer without moving keyboard focus.
 
+#### Run a command in a pane's shell (#1036)
+
+{meth}`~libtmux.Pane.run` types one command into the shell already running in
+a pane, waits for the shell to finish it, and returns a
+{class}`~libtmux.pane.CommandResult` with the exit status and the text the
+command printed. The typed line is left out of the output, and shell state
+such as the working directory lasts into the next call. A command still
+running after `timeout` is interrupted with `C-c` and raises
+{exc}`~libtmux.exc.PaneRunTimeout`, and the pane takes the next command.
+
+It works at the prompt of a POSIX shell and is tested on `sh`, `bash` and
+`zsh`. `fish` and other shells with a command language of their own raise
+{exc}`~libtmux.exc.UnsupportedShell` before anything is typed. See
+{ref}`pane-run` for what the wait costs and where it stops.
+
 ### Fixes
 
 #### Failed sends skip Enter (#948)

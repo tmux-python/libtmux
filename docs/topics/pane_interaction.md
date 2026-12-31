@@ -432,6 +432,89 @@ Match complete output lines so the echoed command cannot satisfy its own
 marker. Use a fresh pane or a marker unique to the invocation, since old
 markers remain in scrollback. A completion marker does not report exit status.
 
+(pane-run)=
+
+### Run a command and get its exit status
+
+{meth}`~libtmux.Pane.run` does that wait for you when the pane sits at a shell
+prompt. It types one command into the shell already running in the pane, waits
+until the shell has finished it, and returns a
+{class}`~libtmux.pane.CommandResult` with the exit status and what the command
+printed. The typed line and the markers that frame the output are left out.
+
+```python
+>>> pane = window.split(shell="sh")
+>>> result = pane.run("echo hello; sh -c 'exit 7'")
+>>> result.exit_status
+7
+>>> result.output
+'hello'
+```
+
+A nonzero status is a result, not an exception. The command runs in the pane's
+own shell, so a `cd`, an exported variable or an activated virtualenv is still
+there for the next call:
+
+```python
+>>> pane = window.split(shell="sh")
+>>> pane.run("cd /; export GREETING=hello").exit_status
+0
+>>> pane.run('pwd; echo "$GREETING"').output
+'/\nhello'
+```
+
+Without `timeout`, `run` waits as long as the command takes. With it, `run`
+presses `C-c` in the pane when the time is up and raises
+{exc}`~libtmux.exc.PaneRunTimeout`, which carries the output so far. The shell
+drops the rest of the typed line, so the pane takes the next command:
+
+```python
+>>> from libtmux import exc
+>>> pane = window.split(shell="sh")
+>>> pane.run("echo ready").output
+'ready'
+>>> try:
+...     pane.run("echo before; sleep 30", timeout=1)
+... except exc.PaneRunTimeout as error:
+...     print(error.output)
+before
+>>> pane.run("echo after").output
+'after'
+```
+
+`C-c` reaches whatever is in the pane's foreground, so a timeout on a busy
+pane interrupts the program that was already running there. A program that
+ignores the interrupt keeps the pane until it ends.
+
+`run` types a POSIX shell line. What happens to it depends on the program in
+the pane's foreground:
+
+| Foreground program | What `run` does |
+| --- | --- |
+| `sh`, `bash`, `zsh` | Runs the command. Tested on real panes. |
+| Another POSIX shell, such as `ksh` | Types the same line. Not tested. |
+| `fish`, `csh`, `tcsh`, `nu`, `elvish`, `ion`, `pwsh`, `xonsh` | Raises {exc}`~libtmux.exc.UnsupportedShell` and types nothing. |
+| Anything else: an editor, a REPL, a command the shell is still running | Types the line. The program may read it as its input; otherwise the shell runs it when the program ends. |
+
+In the last row `run` has no way to know: tmux reports a program's name, not
+whether it is waiting at a prompt. Give such a call a `timeout`. The error's
+`started` attribute is `False` when the shell never ran the line.
+
+What it costs:
+
+- It is a polling wait. `run` captures the pane on a short interval until the
+  end marker appears. In exchange the shell needs only `printf` and `eval`,
+  and does not have to reach the tmux server the way a
+  {ref}`channel <channel-completion>` does.
+- The output is what tmux rendered: rows of text with wrapped rows rejoined,
+  standard output and standard error together, without colors. Output that
+  outgrew the pane's `history-limit` comes back as what is left of it, with
+  `output_complete` set to `False`.
+- The typed line and the markers stay on the pane's screen.
+- A pane in copy mode, with its input disabled or with `synchronize-panes` on
+  raises {exc}`~libtmux.exc.PaneError` before anything is typed, because the
+  line would not reach one shell as typed.
+
 ### Polling for completion marker
 
 ```python
