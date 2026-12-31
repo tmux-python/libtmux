@@ -255,6 +255,27 @@
           "command": "new-pane"
         }
       ]
+    },
+    {
+      "id": "pane-exit-event",
+      "name": "Pane exit events",
+      "summary": "Wait for a pane's exit as a tmux event, without a hook.",
+      "since": "3.8",
+      "handling": "fallback",
+      "apis": [
+        "libtmux.Pane.wait"
+      ],
+      "commands": [
+        {
+          "command": "wait-for",
+          "flags": [
+            "-E",
+            "-F",
+            "-l",
+            "-v"
+          ]
+        }
+      ]
     }
   ],
   "workarounds": []

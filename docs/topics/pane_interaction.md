@@ -535,6 +535,35 @@ later. When {attr}`~libtmux.Server.timeout` is set on the server, immediate
 and `lock=True` remain unbounded. See {ref}`automation-patterns` for combining
 channels with status capture and multi-pane workflows.
 
+(pane-exit-wait)=
+
+### Wait for a pane's process to exit
+
+{meth}`~libtmux.Pane.wait` blocks until the process tmux started in a pane
+ends, and returns a {class}`~libtmux.pane.PaneExit`. It works on any pane,
+including one libtmux did not create, and changes none of its options.
+
+```python
+>>> worker = window.split(attach=False, shell="sleep 0.2; exit 3")
+>>> _ = worker.set_option("remain-on-exit", "on")
+>>> result = worker.wait(timeout=30)
+>>> result.exit_status, result.exit_signal, result.observed
+(3, None, True)
+>>> worker.kill()
+```
+
+tmux keeps an exit status only while the pane exists. With `remain-on-exit`
+the pane stays as a dead pane and its status can be read at any time. Without
+it tmux closes the pane as the process exits. tmux 3.8 and later still report
+that exit to a waiting client. Earlier releases do not, and the result then
+has `observed=False` and no status. A killed pane also returns with
+`observed=False`.
+
+A process that is still running after `timeout` seconds raises
+{exc}`~libtmux.exc.WaitTimeout`, and the pane is left running. This waits for
+the pane's own process, not for a command typed into its shell. For that, see
+{ref}`channel-completion`.
+
 ## Querying pane state
 
 {meth}`~libtmux.Pane.display_message` asks tmux to evaluate a format string

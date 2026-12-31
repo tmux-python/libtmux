@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import os
+import selectors
+import shutil
+import subprocess
+import time
 import typing as t
 import warnings
 
@@ -23,6 +28,7 @@ from libtmux.common import (
     _format_path_arg,
     _format_text,
     _raise_if_command_failed,
+    _validate_timeout,
     escape_trailing_separator,
     get_version_str,
     has_gte_version,
@@ -55,6 +61,82 @@ logger = logging.getLogger(__name__)
 
 #: Omission lets the input type determine whether to press Enter.
 _ENTER_DEFAULT: t.Any = sentinel("ENTER_DEFAULT")
+
+#: tmux fires one of these when a pane's process ends, by ``remain-on-exit``.
+_EXIT_EVENTS = ("pane-died", "pane-exited")
+_WAIT_POLL_START = 0.01
+_WAIT_POLL_CAP = 0.1
+#: tmux fires no event for a killed pane, so an event wait rereads this often.
+_WAIT_EVENT_RECHECK = 0.5
+#: Seconds for a waiting client to appear in tmux's waiter list.
+_WAIT_EVENT_REGISTER = 2.0
+
+
+@dataclasses.dataclass(frozen=True)
+class PaneExit:
+    """How a pane's process ended, as returned by :meth:`Pane.wait`.
+
+    Attributes
+    ----------
+    pane_id : str
+        The pane that was waited on.
+    exit_status : int or None
+        Exit status. ``None`` when a signal ended the process or when the
+        exit was not observed.
+    exit_signal : str or None
+        Terminating signal as tmux spells it: a number such as ``"15"`` on
+        Linux, a name such as ``"TERM"`` on macOS and BSD. ``None`` for a
+        normal exit or an exit that was not observed.
+    observed : bool
+        ``True`` when tmux reported how the process ended. ``False`` when the
+        pane was gone before that could be read.
+
+    Examples
+    --------
+    >>> PaneExit(pane_id="%1", exit_status=3, exit_signal=None, observed=True)
+    PaneExit(pane_id='%1', exit_status=3, exit_signal=None, observed=True)
+
+    .. versionadded:: 0.71
+    """
+
+    pane_id: str
+    exit_status: int | None
+    exit_signal: str | None
+    observed: bool
+
+
+def _exit_from_events(pane_id: str, output: str) -> PaneExit | None:
+    r"""Return the exit ``wait-for -E -v`` printed for *pane_id*, if any.
+
+    tmux prints every event of the awaited name, also for other panes, as a
+    block of ``key=value`` lines that starts with ``event=``.
+
+    Examples
+    --------
+    >>> other = "event=pane-exited\nexit_status=9\npane=%1\n"
+    >>> mine = "event=pane-exited\nexit_signal=15\npane=%2\n"
+    >>> _exit_from_events("%2", other + mine)
+    PaneExit(pane_id='%2', exit_status=None, exit_signal='15', observed=True)
+    >>> _exit_from_events("%3", other + mine) is None
+    True
+    """
+    for block in reversed(output.split("event=")[1:]):
+        fields = dict(
+            line.split("=", 1) for line in block.splitlines()[1:] if "=" in line
+        )
+        if fields.get("pane") != pane_id:
+            continue
+        status = fields.get("exit_status")
+        signal = fields.get("exit_signal")
+        if status is None and signal is None:
+            continue
+        return PaneExit(
+            pane_id=pane_id,
+            exit_status=int(status) if status is not None else None,
+            exit_signal=signal,
+            observed=True,
+        )
+    return None
 
 
 def _key_arguments(name: str, values: list[str] | tuple[str, ...]) -> tuple[str, ...]:
@@ -1288,6 +1370,199 @@ class Pane(
             return proc.stdout
 
         return None
+
+    def wait(self, *, timeout: float | None = None) -> PaneExit:
+        """Block until the pane's process ends, and return how it ended.
+
+        This waits for the process tmux started in the pane: its shell, or the
+        command the pane was created with. It does not wait for a command
+        typed into that shell. The pane can be one libtmux did not create, and
+        ``wait`` changes none of its options.
+
+        tmux keeps the exit status only while the pane exists. A pane with
+        ``remain-on-exit`` stays as a dead pane, and its status can be read at
+        any time, also when it died before ``wait`` was called. Without
+        ``remain-on-exit`` tmux closes the pane as its process exits. tmux
+        3.8 and later still report that exit to a waiting client. Earlier
+        releases do not, and then ``observed`` is ``False``.
+
+        Parameters
+        ----------
+        timeout : float, optional
+            Seconds to wait. ``None`` (the default) waits indefinitely.
+
+        Returns
+        -------
+        PaneExit
+            The exit status or signal, and whether tmux reported them. A pane
+            that was killed, or that is already gone, returns with
+            ``observed=False``.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.WaitTimeout`
+            The process is still running after *timeout* seconds. The pane is
+            left running.
+        TypeError
+            *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            *timeout* is not a positive finite number.
+
+        Notes
+        -----
+        From tmux 3.8 the wait blocks on the ``pane-died`` and ``pane-exited``
+        events through ``wait-for -E``, and installs no hook. tmux fires
+        neither event for a killed pane, so the pane's state is also read every
+        half second. Before tmux 3.8, or when the event wait cannot be set up,
+        the pane's state is polled at a short, growing interval.
+
+        .. versionadded:: 0.71
+
+        Examples
+        --------
+        >>> worker = window.split(attach=False, shell="sleep 0.2; exit 3")
+        >>> _ = worker.set_option("remain-on-exit", "on")
+        >>> worker.wait(timeout=30) == PaneExit(
+        ...     pane_id=worker.pane_id, exit_status=3, exit_signal=None, observed=True
+        ... )
+        True
+        >>> worker.kill()
+
+        A process that is still running raises after *timeout* seconds:
+
+        >>> sleeper = window.split(attach=False, shell="sleep 30")
+        >>> try:
+        ...     sleeper.wait(timeout=0.2)
+        ... except exc.WaitTimeout:
+        ...     print("still running")
+        still running
+        >>> sleeper.kill()
+        """
+        seconds = _validate_timeout(timeout)
+        deadline = None if seconds is None else time.monotonic() + seconds
+        result = self._read_exit()
+        if result is not None:
+            return result
+        if self.server._get_daemon().supports("pane-exit-event"):
+            result = self._wait_exit_event(deadline, timeout)
+            if result is not None:
+                return result
+        interval = _WAIT_POLL_START
+        while True:
+            result = self._read_exit()
+            if result is not None:
+                return result
+            time.sleep(min(interval, self._wait_left(deadline, timeout)))
+            interval = min(interval * 2, _WAIT_POLL_CAP)
+
+    def _wait_left(self, deadline: float | None, timeout: float | None) -> float:
+        """Return the seconds left before *deadline*, or raise when none are."""
+        if deadline is None:
+            return float("inf")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            msg = f"pane {self.pane_id} is still running after {timeout} seconds"
+            raise exc.WaitTimeout(msg)
+        return left
+
+    def _read_exit(self) -> PaneExit | None:
+        """Return the pane's exit, or ``None`` while its process runs."""
+        # display-message prints empty fields for a missing pane, so the reply
+        # counts only when it names this pane.
+        fields = ("pane_id", "pane_dead", "pane_dead_status", "pane_dead_signal")
+        proc = self.cmd(
+            "display-message",
+            "-p",
+            FORMAT_SEPARATOR.join(f"#{{{field}}}" for field in fields),
+        )
+        row = proc.stdout[0].split(FORMAT_SEPARATOR) if proc.stdout else []
+        pane_id = str(self.pane_id)
+        if proc.stderr or len(row) != len(fields) or row[0] != pane_id:
+            return PaneExit(pane_id, None, None, observed=False)
+        if row[1] != "1":
+            return None
+        return PaneExit(
+            pane_id=pane_id,
+            exit_status=int(row[2]) if row[2] else None,
+            exit_signal=row[3] or None,
+            observed=True,
+        )
+
+    def _wait_exit_event(
+        self, deadline: float | None, timeout: float | None
+    ) -> PaneExit | None:
+        """Wait on tmux's pane exit events; ``None`` means poll instead.
+
+        tmux does not remember an event, so both waiting clients are confirmed
+        in its waiter list before the pane's state is read. An exit after that
+        read wakes a client, and an exit before it is in the state.
+        """
+        server = self.server
+        tmux_bin = server.tmux_bin or shutil.which("tmux")
+        if not tmux_bin:
+            return None
+        prefix = [tmux_bin, *server._socket_args()]
+        if server.config_file:
+            prefix.insert(1, f"-f{server.config_file}")
+        pane_id = str(self.pane_id)
+        only_this_pane = "#{==:#{pane}," + pane_id + "}"
+        waiters: dict[str, subprocess.Popen[bytes]] = {}
+        output: dict[int, bytes] = {}
+        selector = selectors.DefaultSelector()
+
+        def reported() -> PaneExit | None:
+            text = b"".join(output.values()).decode(errors="replace")
+            return _exit_from_events(pane_id, text)
+
+        def listen(seconds: float) -> None:
+            for key, _ in selector.select(seconds):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                # The awaited pane's block is printed last, so the tail is enough.
+                output[key.fd] = (output[key.fd] + chunk)[-4096:]
+
+        try:
+            for event in _EXIT_EVENTS:
+                waiter = subprocess.Popen(
+                    [*prefix, "wait-for", "-E", "-v", "-F", only_this_pane, event],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+                waiters[event] = waiter
+                assert waiter.stdout is not None
+                output[waiter.stdout.fileno()] = b""
+                selector.register(waiter.stdout, selectors.EVENT_READ)
+            registered = time.monotonic() + _WAIT_EVENT_REGISTER
+            for event, waiter in waiters.items():
+                name = f"client-{waiter.pid}"
+                while name not in server.cmd("wait-for", "-E", "-l", event).stdout:
+                    if waiter.poll() is not None or time.monotonic() >= registered:
+                        return None
+                    time.sleep(0.005)
+            while True:
+                state = self._read_exit()
+                if state is not None and state.observed:
+                    return state
+                if state is not None:
+                    # The pane is gone. Give its exit event a moment to arrive.
+                    listen(0.2)
+                    return reported() or state
+                result = reported()
+                if result is not None:
+                    return result
+                if not selector.get_map():
+                    return None
+                listen(min(_WAIT_EVENT_RECHECK, self._wait_left(deadline, timeout)))
+        finally:
+            selector.close()
+            for waiter in waiters.values():
+                if waiter.poll() is None:
+                    waiter.kill()
+                waiter.wait()
+                if waiter.stdout is not None:
+                    waiter.stdout.close()
 
     def kill(
         self,
