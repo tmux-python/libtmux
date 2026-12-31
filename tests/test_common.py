@@ -689,6 +689,35 @@ def test_program_argv_lone_program_runs_without_a_shell(
     assert target.pane_dead == "0"
 
 
+@pytest.mark.parametrize("shell", ["sh", "dash", "bash"])
+def test_lone_program_launcher_execs_a_leading_dash_name(
+    shell: str,
+    tmp_path: pathlib.Path,
+) -> None:
+    """Each shell a system may install as ``/bin/sh`` execs a dash-led name.
+
+    bash reads ``exec -name`` as an option and dash does not, so the launcher
+    runs under each one directly; no tmux server picks the shell.
+    """
+    interpreter = shutil.which(shell)
+    if interpreter is None:
+        pytest.skip(f"{shell} is not installed")
+    program = tmp_path / "-lone"
+    program.write_text("#!/bin/sh\nprintf '%s' \"$#\"\n")
+    program.chmod(0o755)
+
+    result = subprocess.run(
+        [interpreter, "-c", libtmux.common._EXEC_LONE_SCRIPT, "libtmux-exec", "-lone"],
+        env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, "0", "")
+
+
 def test_program_argv_invalid_inputs_preserve_existing_program(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
