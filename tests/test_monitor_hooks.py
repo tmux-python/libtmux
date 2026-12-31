@@ -311,11 +311,6 @@ def removed(kind: str, session: Session) -> Pane | Window | Session:
 
 
 @needs_native
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="set-hook -E accepts a target that is gone",
-)
 @pytest.mark.parametrize("kind", ["pane", "window", "session"])
 def test_fire_event_refuses_an_object_that_is_gone(
     kind: str,
