@@ -68,6 +68,18 @@ client as a native `send-keys` command from the calling terminal.
 A {ref}`mouse binding <forward-binding-events>` can forward a click to the
 pane under the pointer without moving keyboard focus.
 
+#### Program arguments (#830)
+
+{meth}`~libtmux.Server.new_session`, {meth}`~libtmux.Session.new_window`,
+{meth}`~libtmux.Pane.split`, {meth}`~libtmux.Pane.new_pane` and
+{meth}`~libtmux.Pane.respawn`, with their {class}`~libtmux.Window`
+counterparts, accept `argv`: a program and its arguments. Spaces, empty
+arguments, `$HOME`, semicolons and leading dashes reach the program as
+written, and no shell reads them. A one-element `argv` runs that program
+with no arguments. Shell-command strings keep their existing behavior, and
+combining one with `argv` raises `ValueError` before any change. See
+{doc}`/topics/program_arguments`.
+
 ### Fixes
 
 #### Failed sends skip Enter (#948)
