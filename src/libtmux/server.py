@@ -119,8 +119,9 @@ def _parse_new_session_reply(
             .decode("utf-8", errors="backslashreplace")
             for field, value in zip(fields, values[:-1], strict=True)
         }
-    # tmux 3.8 can stop expanding a long format at its time limit and
-    # still report success. Only recover a row for the original daemon and ID.
+    # tmux 3.7 and later can stop expanding a long format at a time limit and
+    # still report success (tmux-3-7-format-time-limit in workarounds.toml).
+    # Only recover a row for the original daemon and ID.
     if (
         streams is not None
         and raw.startswith(prefix)
