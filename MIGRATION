@@ -106,7 +106,7 @@ sections below for detailed migration examples and code samples.
 
 | Method | Current Default | Planned Default | Warns Since | Migration |
 |--------|-----------------|-----------------|-------------|-----------|
-| `Server()` without `socket_name` or `socket_path` inside non-default `$TMUX` | Follows `$TMUX` (`_(FutureWarning)_`) | Targets the default server (`-L default`) | 0.72.0 | `Server.from_env()` for `$TMUX`, or `Server(socket_name="default")` |
+| `Server()` without `socket_name` or `socket_path` inside non-default `$TMUX` | Follows `$TMUX`, with a `FutureWarning` | Targets the default server (`-L default`) | 0.71.0 | `Server.from_env()` for `$TMUX`, or `Server(socket_name="default")` |
 
 ### Default Behavior Changes
 
@@ -229,81 +229,78 @@ still works because copy-mode commands ignore the positional string.
 Do not move the empty string into `copy_mode_args`. That would give
 `cancel` an extra argument, so libtmux raises `ValueError`.
 
-## libtmux 0.72.0: Bare `Server()` inside a non-default `$TMUX` pane (#960)
+### Use `Server.from_env()` for the server a pane is on (#840, #960)
 
-### Bare `Server()` warns before switching from `$TMUX` to the default server (#840, #960)
+Inside a pane of a server started with `tmux -L <name>` or `tmux -S <path>`,
+{class}`~libtmux.Server` with neither `socket_name` nor `socket_path`
+connects to that pane's server, because tmux follows `$TMUX`. It still does,
+and now emits a `FutureWarning`. A future release will connect it to the
+`default` server instead. {meth}`Server.from_env() <libtmux.Server.from_env>`
+is the explicit equivalent of the current behavior.
 
-Constructing {class}`~libtmux.Server` with neither `socket_name` nor
-`socket_path` while `$TMUX` points to a socket other than the `default` server
-now emits a `FutureWarning`. It still connects to `$TMUX` in this release so
-existing callers continue running, and a future release will route bare
-`Server()` to the `default` server (`-L default`). Outside tmux, or inside a
-pane on the `default` server, `Server()` emits no warning.
-
-**Who is affected:** scripts, CLI tools, and test helpers running inside
-`tmux -L <name>` or `tmux -S <path>` panes that call `Server()` without
-`socket_name` or `socket_path`. Call
-{meth}`Server.from_env() <libtmux.Server.from_env>` to connect to the enclosing
-pane's server, or pass `socket_name="default"` to address the default server
-explicitly.
+**Who is affected:** code that runs inside such a pane and calls `Server()`
+with no socket. Outside tmux, and inside a pane of the `default` server,
+`Server()` reaches the same server as before and does not warn.
 
 **Before:**
 
 ```python
 from libtmux import Server
 
-# Inside a `tmux -L work` pane, implicitly followed `$TMUX`:
 server = Server()
 ```
 
 **After:**
 
 ```python
->>> from libtmux.server import Server as TmuxServer
->>> socket_path = server.cmd(  # doctest: +HIDE
-...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
-... ).stdout[0]
->>> with monkeypatch.context() as m:
-...     m.setenv("TMUX", f"{socket_path},1,0")
-...     enclosing = TmuxServer.from_env()
-...     default_srv = TmuxServer(socket_name="default")
->>> enclosing.socket_path == socket_path
-True
->>> default_srv.socket_name
-'default'
+from libtmux import Server
+
+server = Server.from_env()
 ```
 
-**Suppressing the warning temporarily:** if a dependency still constructs bare
-`Server()` inside a non-default `$TMUX` pane during migration, filter the
-`FutureWarning` in Python, `pyproject.toml`, or `PYTHONWARNINGS`:
+`Server.from_env()` raises {exc}`~libtmux.exc.NotInsideTmux` outside tmux,
+where `Server()` connects to the `default` server. Code that runs in both
+places keeps `Server()` for that case:
+
+```python
+>>> from libtmux import Server, exc
+>>> try:
+...     server = Server.from_env()
+... except exc.NotInsideTmux:
+...     server = Server()
+```
+
+To reach the `default` server from inside any pane, pass
+`socket_name="default"`.
+
+**If a dependency triggers the warning:** filter it by message until the
+dependency is updated. The warning is attributed to the code that calls
+`Server()`, so a filter on the `libtmux` module does not match it. A filter
+hides the warning; it does not keep the pane's server once the default
+changes.
 
 ```python
 >>> import warnings
->>> from libtmux.server import Server as TmuxServer
->>> socket_path = server.cmd(  # doctest: +HIDE
-...     "display-message", "-p", "-t", pane.pane_id, "#{socket_path}"
-... ).stdout[0]
->>> with warnings.catch_warnings(), monkeypatch.context() as m:
-...     warnings.filterwarnings(
-...         "ignore",
-...         message=r"Server\(\) without socket_name or socket_path",
-...         category=FutureWarning,
-...     )
-...     m.setenv("TMUX", f"{socket_path},1,0")
-...     _ = TmuxServer()
+>>> warnings.filterwarnings(
+...     "ignore",
+...     message=r"Server\(\) without socket_name",
+...     category=FutureWarning,
+... )
 ```
 
-Or in pytest (`pyproject.toml`) / shell environments:
+In pytest (`pyproject.toml`):
 
 ```toml
 [tool.pytest.ini_options]
 filterwarnings = [
-    'ignore:Server\(\) without socket_name or socket_path:FutureWarning:libtmux\.server',
+    'ignore:Server\(\) without socket_name:FutureWarning',
 ]
 ```
 
+In a shell, `PYTHONWARNINGS` matches the start of the message:
+
 ```console
-$ export PYTHONWARNINGS="ignore::FutureWarning:libtmux.server"
+$ export PYTHONWARNINGS='ignore:Server() without socket_name:FutureWarning'
 ```
 
 ## libtmux 0.70.0: Failure and logging channels, and `temp_window()` signature (#748, #619)
