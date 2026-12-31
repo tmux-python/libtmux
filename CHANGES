@@ -38,6 +38,20 @@ else:
 See {ref}`migrate-send-keys` for choosing a destination and migrating
 repeat counts.
 
+#### Repeat counts must be an integer or a format (#997)
+
+{meth}`~libtmux.Pane.send_keys` raises `TypeError` unless `repeat` is an
+integer or a {class}`~libtmux.Format`. Booleans are rejected too. Older
+libtmux versions passed a string such as `"3"` to tmux as the count.
+
+```python
+# Before, a string count was accepted
+pane.send_keys("w", repeat="3", enter=False)
+
+# After, pass an integer
+pane.send_keys("w", repeat=3, enter=False)
+```
+
 ### What's new
 
 #### Key sequences and copy-mode arguments (#998, #997)
