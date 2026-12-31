@@ -239,6 +239,24 @@ when `$TMUX` names a non-default socket. In 0.71, bare commands and listings
 still follow the enclosing pane. Bare session creation uses the default
 server, including its duplicate check and the handle it returns. In 0.72,
 bare commands and listings also use the default server.
+{meth}`Server.from_env() <libtmux.Server.from_env>` is the explicit way to
+keep following the enclosing pane.
+
+**Before:**
+
+```python
+from libtmux import Server
+
+server = Server()
+```
+
+**After:**
+
+```python
+from libtmux import Server
+
+server = Server.from_env()
+```
 
 Two servers can both have a window named `jobs:worker`. If a program reads
 one with Python and pastes with a separate `tmux` command, a missed socket
@@ -251,26 +269,18 @@ for the whole operation, including lookup, buffers and cleanup.
 | Enclosing pane | `Server.from_env()` | `tmux -S` with the returned server's `socket_path` |
 | Fixed socket across changes to `TMUX_TMPDIR` | `Server(socket_path=path)` | `tmux -S` with the same absolute path |
 
-{meth}`~libtmux.Server.from_env` needs a valid `TMUX` value. A program that
-also runs outside tmux can choose its fallback explicitly. Using
+{meth}`~libtmux.Server.from_env` needs a valid `TMUX` value and raises
+{exc}`~libtmux.exc.NotInsideTmux` without one. A program that also runs
+outside tmux can choose its fallback explicitly. Using
 {meth}`~libtmux.Server.cmd` for native commands keeps the selection in one
 place.
 
 ```python
->>> import os
->>> from libtmux.server import Server as TmuxServer
->>> def select_server():
-...     if os.environ.get("TMUX"):
-...         return TmuxServer.from_env()
-...     return TmuxServer(socket_name="default")
->>> with monkeypatch.context() as env:
-...     env.setenv("TMUX", f"{session.socket_path},1,0")
-...     selected = select_server()
-...     selected.socket_path == session.socket_path
-...     env.delenv("TMUX")
-...     select_server().socket_name
-True
-'default'
+>>> from libtmux import Server, exc
+>>> try:
+...     server = Server.from_env()
+... except exc.NotInsideTmux:
+...     server = Server(socket_name="default")
 ```
 
 A client constructed at import time can raise before the application starts
@@ -332,15 +342,12 @@ points to the caller, so a module filter for `libtmux` can miss it.
 
 ```python
 >>> import warnings
->>> from libtmux.server import Server as TmuxServer
->>> with warnings.catch_warnings():
-...     warnings.filterwarnings(
-...         "error", r"Server\(\) without socket_name", FutureWarning
-...     )
-...     warnings.filterwarnings(
-...         "error", r"Entering 'with' on an unowned", FutureWarning
-...     )
-...     explicit = TmuxServer(socket_name="default")
+>>> warnings.filterwarnings(
+...     "error", r"Server\(\) without socket_name", FutureWarning
+... )
+>>> warnings.filterwarnings(
+...     "error", r"Entering 'with' on an unowned", FutureWarning
+... )
 ```
 
 The equivalent pytest settings belong in `pyproject.toml`.
