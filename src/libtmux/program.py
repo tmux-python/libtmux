@@ -1074,7 +1074,9 @@ def _native_owner(server: Server) -> Program:
     )
     if binary is None:
         raise exc.TmuxCommandNotFound
-    prefix = [str(pathlib.Path(binary).resolve())]
+    # Keep the name tmux was found under. A version manager links ``tmux``
+    # to one launcher that picks its program from that name.
+    prefix = [str(pathlib.Path(binary).absolute())]
     if server.colors:
         if server.colors not in (88, 256):
             raise exc.UnknownColorOption

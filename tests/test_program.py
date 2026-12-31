@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import pathlib
+import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -244,6 +246,42 @@ def test_send_text_passes_parser_syntax_as_input(
     finally:
         job.terminate()
         job.cleanup()
+
+
+@pytest.mark.parametrize(
+    "entrypoint",
+    ["capabilities", pytest.param("run_program", marks=requires_events)],
+)
+def test_native_client_runs_tmux_under_its_linked_name(
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entrypoint: str,
+) -> None:
+    """A ``tmux`` that links to a multi-call launcher keeps the name it needs."""
+    tmux = shutil.which("tmux")
+    assert tmux is not None
+    launcher = tmp_path / "launcher"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        'case "${0##*/}" in\n'
+        f'tmux) exec {shlex.quote(tmux)} "$@" ;;\n'
+        "esac\n"
+        'echo "launcher: no program named ${0##*/}" >&2\n'
+        "exit 64\n"
+    )
+    launcher.chmod(0o755)
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / "tmux").symlink_to(launcher)
+    monkeypatch.setenv("PATH", f"{shims}{os.pathsep}{os.environ['PATH']}")
+
+    if entrypoint == "capabilities":
+        version = session.cmd("display-message", "-p", "#{version}").stdout
+        assert [session.server.capabilities().version] == version
+    else:
+        result = session.run_program(["/bin/sh", "-c", "exit 7"])
+        assert result.exit.exit_status == 7
 
 
 @requires_events
