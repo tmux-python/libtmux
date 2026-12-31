@@ -1,0 +1,21 @@
+{
+  "objects": {
+    "server": "libtmux.Server",
+    "session": "libtmux.Session",
+    "window": "libtmux.Window",
+    "pane": "libtmux.Pane"
+  },
+  "capabilities": {
+    "objects": "libtmux.neo.Obj",
+    "ids": "libtmux.Pane.id",
+    "queries": "libtmux._internal.query_list.QueryList",
+    "errors": "libtmux.exc.LibTmuxException",
+    "traversal": "libtmux.Server.panes",
+    "current-pane": "libtmux.Pane.from_env",
+    "test-fixtures": "libtmux.pytest_plugin.server",
+    "servers": "libtmux.Server",
+    "send-keys": "libtmux.Pane.send_keys",
+    "control-mode": "libtmux._internal.control_mode.ControlMode",
+    "capture": "libtmux.Pane.capture_pane"
+  }
+}

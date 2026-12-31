@@ -73,6 +73,14 @@ or size and expand a search term in copy mode.
 
 ### Development
 
+#### Docs publish to libtmux.org (#756)
+
+The docs build publishes to `libtmux.org` under `py/` through the shared
+deploy workflow every libtmux port calls, and keeps publishing to
+libtmux.git-pull.com unchanged. Each destination takes its own build:
+libtmux.org gets the site's shared shell with this port's reference nested
+at `api/`, libtmux.git-pull.com the Sphinx site at a root.
+
 #### Prebuilt tmux setup in CI (#941)
 
 CI installs each matrix tmux release and `master` through

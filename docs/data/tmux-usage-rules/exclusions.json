@@ -1,0 +1,44 @@
+[
+  {
+    "port": "py",
+    "owner": "Pane",
+    "names": [
+      "send_keys"
+    ],
+    "commands": [
+      "list-commands",
+      "run-shell"
+    ],
+    "why": "send_keys asks the daemon for its version with run-shell -C only for client dispatch, a Format repeat count or a search term that starts with a dash; a default call does not send it. list-commands is the command run-shell -C runs.",
+    "evidence": [
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "if use_client or isinstance(repeat, Format):"
+        ],
+        "within": "send_keys"
+      },
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "daemon = self.server._get_daemon()"
+        ],
+        "within": "send_keys"
+      },
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "daemon = daemon or self.server._get_daemon()"
+        ],
+        "within": "send_keys"
+      },
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "\"list-commands -F '#{pid}-#{client_pid}-#{version}' send-keys\","
+        ],
+        "within": "_get_daemon"
+      }
+    ]
+  }
+]

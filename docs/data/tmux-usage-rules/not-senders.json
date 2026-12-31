@@ -1,0 +1,486 @@
+[
+  {
+    "port": "py",
+    "owner": "Client",
+    "names": [
+      "refresh",
+      "_refresh"
+    ],
+    "commands": [
+      "refresh-client"
+    ],
+    "kind": "other-command",
+    "why": "refresh reads the client again with list-clients; it does not send refresh-client.",
+    "evidence": [
+      {
+        "at": "src/libtmux/client.py",
+        "has": [
+          "list_cmd=\"list-clients\""
+        ],
+        "within": "refresh"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Pane",
+    "names": [
+      "_show_options_raw",
+      "_show_options_dict",
+      "_show_options",
+      "show_options",
+      "_show_option_raw",
+      "_show_option",
+      "show_option",
+      "show_hooks",
+      "_show_hook",
+      "show_hook"
+    ],
+    "commands": [
+      "display-panes"
+    ],
+    "kind": "other-command",
+    "why": "The Pane option and hook readers are the mixins' methods, which send show-options and show-hooks; none sends display-panes.",
+    "evidence": [
+      {
+        "at": "src/libtmux/options.py",
+        "has": [
+          "\"show-options\""
+        ],
+        "within": "_show_options_raw"
+      },
+      {
+        "at": "src/libtmux/hooks.py",
+        "has": [
+          "\"show-hooks\""
+        ],
+        "within": "_show_hook"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Pane",
+    "names": [
+      "clear"
+    ],
+    "commands": [
+      "clear-history"
+    ],
+    "kind": "other-command",
+    "why": "clear types reset into the pane with send_keys; it sends no clear-history.",
+    "evidence": [
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "self.send_keys(\"reset\")"
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Pane",
+    "names": [
+      "clear_history"
+    ],
+    "commands": [
+      "clear-prompt-history"
+    ],
+    "kind": "other-command",
+    "why": "clear_history sends clear-history; clear-prompt-history is a different command.",
+    "evidence": [
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "self.cmd(\"clear-history\","
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Pane",
+    "names": [
+      "find_window"
+    ],
+    "commands": [
+      "list-panes",
+      "list-windows"
+    ],
+    "kind": "other-command",
+    "why": "find_window sends find-window, which has its own entry; it lists no panes or windows.",
+    "evidence": [
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "find-window\","
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Pane",
+    "names": [
+      "get",
+      "resize_pane",
+      "select_pane",
+      "split_window"
+    ],
+    "commands": [
+      "list-panes",
+      "resize-pane",
+      "select-pane",
+      "split-window"
+    ],
+    "in": "src/libtmux/pane.py",
+    "kind": "no-send",
+    "why": "These methods are deprecated stubs that raise DeprecatedError and name their replacement; they send nothing.",
+    "evidence": [
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "select_pane"
+      },
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "split_window"
+      },
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "get"
+      },
+      {
+        "at": "src/libtmux/pane.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "resize_pane"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Server",
+    "names": [
+      "_list_panes",
+      "_list_sessions",
+      "_list_windows",
+      "kill_server",
+      "list_sessions"
+    ],
+    "commands": [
+      "kill-server",
+      "list-panes",
+      "list-sessions",
+      "list-windows"
+    ],
+    "in": "src/libtmux/server.py",
+    "kind": "no-send",
+    "why": "These methods are deprecated stubs that raise DeprecatedError and name their replacement; they send nothing.",
+    "evidence": [
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "kill_server"
+      },
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "_list_panes"
+      },
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "_list_windows"
+      },
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "_list_sessions"
+      },
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "list_sessions"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Server",
+    "names": [
+      "clear_prompt_history"
+    ],
+    "commands": [
+      "clear-history"
+    ],
+    "kind": "other-command",
+    "why": "clear_prompt_history sends clear-prompt-history, and not clear-history.",
+    "evidence": [
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "clear-prompt-history\","
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Server",
+    "names": [
+      "delete_buffer"
+    ],
+    "commands": [
+      "kill-server"
+    ],
+    "kind": "other-command",
+    "why": "delete_buffer sends delete-buffer, and not kill-server.",
+    "evidence": [
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "delete-buffer\","
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Server",
+    "names": [
+      "remove_environment"
+    ],
+    "commands": [
+      "kill-server"
+    ],
+    "kind": "other-command",
+    "why": "remove_environment unsets a variable with set-environment -r, and sends no kill-server.",
+    "evidence": [
+      {
+        "at": "src/libtmux/common.py",
+        "has": [
+          "args = [\"set-environment\"]"
+        ],
+        "within": "remove_environment"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Server",
+    "names": [
+      "show_messages"
+    ],
+    "commands": [
+      "display-message"
+    ],
+    "kind": "other-command",
+    "why": "show_messages sends show-messages; display-message is a different command.",
+    "evidence": [
+      {
+        "at": "src/libtmux/server.py",
+        "has": [
+          "show-messages\","
+        ]
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Session",
+    "names": [
+      "_list_windows",
+      "attach_session",
+      "find_where",
+      "get",
+      "get_by_id",
+      "kill_session",
+      "list_windows"
+    ],
+    "commands": [
+      "attach-session",
+      "kill-session",
+      "list-sessions",
+      "list-windows"
+    ],
+    "in": "src/libtmux/session.py",
+    "kind": "no-send",
+    "why": "These methods are deprecated stubs that raise DeprecatedError and name their replacement; they send nothing.",
+    "evidence": [
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "attach_session"
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "kill_session"
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "get"
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "get_by_id"
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "find_where"
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "_list_windows"
+      },
+      {
+        "at": "src/libtmux/session.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "list_windows"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Session",
+    "names": [
+      "remove_environment"
+    ],
+    "commands": [
+      "kill-session"
+    ],
+    "kind": "other-command",
+    "why": "remove_environment unsets a variable with set-environment -r, and sends no kill-session.",
+    "evidence": [
+      {
+        "at": "src/libtmux/common.py",
+        "has": [
+          "args = [\"set-environment\"]"
+        ],
+        "within": "remove_environment"
+      }
+    ]
+  },
+  {
+    "port": "py",
+    "owner": "Window",
+    "names": [
+      "_list_panes",
+      "find_where",
+      "get",
+      "get_by_id",
+      "kill_window",
+      "list_panes",
+      "select_window",
+      "split_window"
+    ],
+    "commands": [
+      "find-window",
+      "kill-window",
+      "list-panes",
+      "list-windows",
+      "select-window",
+      "split-window"
+    ],
+    "in": "src/libtmux/window.py",
+    "kind": "no-send",
+    "why": "These methods are deprecated stubs that raise DeprecatedError and name their replacement; they send nothing.",
+    "evidence": [
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "split_window"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "select_window"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "kill_window"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "get"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "get_by_id"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "find_where"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "_list_panes"
+      },
+      {
+        "at": "src/libtmux/window.py",
+        "has": [
+          "raise exc.DeprecatedError("
+        ],
+        "within": "list_panes"
+      }
+    ]
+  }
+]
