@@ -6,6 +6,7 @@ import dataclasses
 import functools
 import re
 import typing as t
+import warnings
 from collections.abc import Iterable
 
 from libtmux import exc
@@ -1229,7 +1230,7 @@ def _is_target_not_found_error(stderr_text: str) -> bool:
     -- a stopped daemon, a missing socket, a permission error -- says something
     else, and stays a :exc:`~libtmux.exc.LibTmuxException`.
 
-    This is the mirror image of :func:`libtmux.server._is_daemon_not_up_error`:
+    This is the mirror image of :func:`_is_daemon_not_up_error`:
     together they answer "is the object gone, or is the server gone?" from the
     same stderr text.
 
@@ -1265,6 +1266,77 @@ def _is_target_not_found_error(stderr_text: str) -> bool:
     False
     """
     return "can't find " in stderr_text
+
+
+def _is_target_absent_error(stderr_text: str, target: str) -> bool:
+    """Return True if tmux answered that *target* itself does not exist.
+
+    :func:`_is_target_not_found_error` accepts any target. A caller reporting
+    one object as gone needs the reply to name it. A server without sessions
+    answers ``no current target`` for every native ID.
+
+    Examples
+    --------
+    >>> _is_target_absent_error("can't find pane: %9", "%9")
+    True
+    >>> _is_target_absent_error("no current target", "%9")
+    True
+    >>> _is_target_absent_error("can't find pane: %99", "%9")
+    False
+    """
+    return stderr_text == "no current target" or (
+        _is_target_not_found_error(stderr_text) and stderr_text.endswith(f": {target}")
+    )
+
+
+def _is_daemon_not_up_error(stderr_text: str) -> bool:
+    """Return True if the error indicates the tmux server is not running.
+
+    tmux signals this in two ways:
+    1. "no server running" (socket exists but no daemon is listening)
+    2. "error connecting to ... (No such file or directory)" (socket file is missing)
+    """
+    return "no server running" in stderr_text or (
+        "error connecting to" in stderr_text
+        and "No such file or directory" in stderr_text
+    )
+
+
+def _is_transport_error(stderr_text: str) -> bool:
+    """Return True if the client could not reach the server, or lost it.
+
+    :func:`_is_daemon_not_up_error` means no daemon is running. A refused or
+    forbidden connection, or a server that exits during the call, leaves that
+    unknown.
+
+    Examples
+    --------
+    >>> _is_transport_error("no server running on /tmp/tmux-1000/default")
+    True
+    >>> _is_transport_error("error connecting to /tmp/sock (Permission denied)")
+    True
+    >>> _is_transport_error("server exited unexpectedly")
+    True
+    >>> _is_transport_error("can't find pane: %9")
+    False
+    """
+    return (
+        _is_daemon_not_up_error(stderr_text)
+        or "error connecting to" in stderr_text
+        or "server exited unexpectedly" in stderr_text
+    )
+
+
+def _warn_unowned_context(kind: t.Literal["Session", "Window", "Pane"]) -> None:
+    """Warn the caller of ``__enter__`` that exit kills an object it looked up."""
+    warnings.warn(
+        f"Entering 'with' on an unowned {kind} currently kills it on exit; a "
+        "future release will leave looked-up and reused handles running unless "
+        "kill_on_exit=True. Pass kill_on_exit=True to keep teardown, or "
+        f"kill_on_exit=False to preserve the {kind.lower()} now.",
+        FutureWarning,
+        stacklevel=3,
+    )
 
 
 def _best_winlink(rows: OutputsRaw) -> OutputRaw:
@@ -1339,7 +1411,10 @@ def _best_winlink(rows: OutputsRaw) -> OutputRaw:
 
 
 def _created_row(
-    server: Server, result: tmux_cmd, kind: t.Literal["window", "pane"]
+    server: Server,
+    result: tmux_cmd,
+    kind: t.Literal["window", "pane"],
+    subcommand: str,
 ) -> OutputRaw:
     """Read the new object's row only from the daemon that created it."""
     pattern = (
@@ -1350,7 +1425,7 @@ def _created_row(
     stamp = re.fullmatch(pattern, result.stdout[0]) if result.stdout else None
     if result.returncode != 0 or stamp is None:
         msg = f"tmux did not confirm creation of the {kind}"
-        raise exc.LibTmuxException(msg)
+        raise exc.LibTmuxException(msg, subcommand=subcommand)
     target, pid, start = stamp.groups()
     row = fetch_obj(
         server=server,
@@ -1361,7 +1436,7 @@ def _created_row(
     )
     if row.get("pid") != pid or row.get("start_time") != start:
         msg = f"tmux daemon changed after creating {kind} {target}"
-        raise exc.LibTmuxException(msg)
+        raise exc.LibTmuxException(msg, subcommand=subcommand)
     return row
 
 

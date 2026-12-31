@@ -56,6 +56,7 @@ from libtmux.constants import Forward, OptionScope
 from libtmux.formats import Format, _session_lookup_format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import (
+    _is_daemon_not_up_error,
     _is_target_not_found_error,
     fetch_obj,
     fetch_objs,
@@ -176,19 +177,6 @@ def _guard_repeat(args: tuple[str, ...], condition: str) -> tuple[str, ...] | No
             guarded = "#{?" + condition + ",,x}" + count
             return (*args[: i + 1], guarded, *args[i + 2 :])
     return None
-
-
-def _is_daemon_not_up_error(stderr_text: str) -> bool:
-    """Return True if the error indicates the tmux server is not running.
-
-    tmux signals this in two ways:
-    1. "no server running" (socket exists but no daemon is listening)
-    2. "error connecting to ... (No such file or directory)" (socket file is missing)
-    """
-    return "no server running" in stderr_text or (
-        "error connecting to" in stderr_text
-        and "No such file or directory" in stderr_text
-    )
 
 
 def _fetch_or_empty(

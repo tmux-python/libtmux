@@ -2246,6 +2246,24 @@ def test_break_pane_explicit_context_cleanup(session: Session) -> None:
     assert all(window.window_id != created.window_id for window in session.windows)
 
 
+@pytest.mark.parametrize("stopped", [False, True], ids=["pane", "server"])
+def test_break_pane_names_itself_when_the_pane_is_gone(
+    session: Session, stopped: bool
+) -> None:
+    """The error keeps the command callers asked for, not the internal lookup."""
+    pane = session.active_window.split()
+    if stopped:
+        session.server.kill()
+    else:
+        pane.kill()
+
+    with pytest.raises(exc.LibTmuxException, match=r"^break-pane: ") as error:
+        pane.break_pane()
+
+    assert error.value.subcommand == "break-pane"
+    assert isinstance(error.value, exc.TmuxObjectDoesNotExist) is not stopped
+
+
 def test_break_pane_rejects_silent_failure(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -32,7 +32,7 @@ from libtmux.constants import (
     WindowDirection,
 )
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, fetch_obj, fetch_objs
+from libtmux.neo import Obj, _warn_unowned_context, fetch_obj, fetch_objs
 from libtmux.pane import Pane
 
 from . import exc
@@ -255,15 +255,7 @@ class Window(
             The window instance
         """
         if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Window currently kills it on "
-                "exit; a future release will leave looked-up and reused "
-                "handles running unless kill_on_exit=True. Pass "
-                "kill_on_exit=True to keep teardown, or kill_on_exit=False "
-                "to preserve the window now.",
-                FutureWarning,
-                stacklevel=2,
-            )
+            _warn_unowned_context("Window")
         if (
             self._context_origin is None
             and self.window_id

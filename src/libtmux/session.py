@@ -25,7 +25,13 @@ from libtmux.common import (
 from libtmux.constants import WINDOW_DIRECTION_FLAG_MAP, OptionScope, WindowDirection
 from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _created_row, fetch_obj, fetch_objs
+from libtmux.neo import (
+    Obj,
+    _created_row,
+    _warn_unowned_context,
+    fetch_obj,
+    fetch_objs,
+)
 from libtmux.options import OptionsMixin
 from libtmux.pane import Pane
 from libtmux.window import Window
@@ -246,14 +252,7 @@ class Session(
             The session instance
         """
         if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Session currently kills it on "
-                "exit; a future release will leave looked-up handles running "
-                "unless kill_on_exit=True. Pass kill_on_exit=True to keep "
-                "teardown, or kill_on_exit=False to preserve the session now.",
-                FutureWarning,
-                stacklevel=2,
-            )
+            _warn_unowned_context("Session")
         if self._context_origin is None and self.kill_on_exit is not False:
             if self.session_name is not None:
                 match = self.server.sessions.get(
@@ -1362,7 +1361,7 @@ class Session(
             server=server,
             kill_on_exit=kill_on_exit,
             _created=True,
-            **_created_row(server, cmd, "window"),
+            **_created_row(server, cmd, "window", "new-window"),
         )
 
         logger.info(

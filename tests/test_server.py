@@ -1072,8 +1072,9 @@ def test_creation_checks_the_socket_before_adopting_an_id(
     victim = create(peer)
     monkeypatch.setattr(selector, "cmd", change_endpoint)
     if replace:
-        with pytest.raises(exc.LibTmuxException, match="daemon"):
+        with pytest.raises(exc.LibTmuxException, match="daemon") as error:
             create(source)
+        assert error.value.subcommand == command
     else:
         with create(source) as created:
             monkeypatch.setenv("TMUX_TMPDIR", str(roots[0]))

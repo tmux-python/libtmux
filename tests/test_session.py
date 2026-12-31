@@ -1228,6 +1228,7 @@ def test_session_context_manager_warns_on_unowned_and_respects_kill_on_exit(
     with pytest.warns(FutureWarning, match="kill_on_exit") as caught, looked_up:
         assert looked_up in server.sessions
     assert len(caught) == 1
+    assert caught[0].filename == __file__
     assert "kill_on_exit=True" in str(caught[0].message)
     assert "kill_on_exit=False" in str(caught[0].message)
     assert created_sess not in server.sessions

@@ -40,7 +40,16 @@ from libtmux.constants import (
 )
 from libtmux.formats import Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _created_row, _is_target_not_found_error, fetch_obj
+from libtmux.neo import (
+    Obj,
+    _created_row,
+    _is_daemon_not_up_error,
+    _is_target_absent_error,
+    _is_target_not_found_error,
+    _is_transport_error,
+    _warn_unowned_context,
+    fetch_obj,
+)
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
@@ -81,13 +90,10 @@ def _check_capture_result(proc: tmux_cmd, pane_id: str) -> None:
 
     diagnostic = "\n".join(proc.stderr)
     if proc.returncode == 1 and not stdout:
-        missing = f"can't find pane: {pane_id}\n".encode("ascii")
-        if stderr in (missing, b"no current target\n"):
+        # tmux reports a missing target on one line of its own.
+        if stderr.count(b"\n") == 1 and _is_target_absent_error(diagnostic, pane_id):
             raise exc.TmuxObjectDoesNotExist._from_stderr(diagnostic, "capture-pane")
-        if (
-            stderr.startswith((b"no server running on ", b"error connecting to "))
-            or stderr == b"server exited unexpectedly\n"
-        ):
+        if _is_transport_error(diagnostic):
             raise exc.TmuxTransportError(diagnostic, subcommand="capture-pane")
     if not diagnostic:
         if proc.returncode == 0:
@@ -295,14 +301,7 @@ class Pane(
             The pane instance
         """
         if self.kill_on_exit is None and not self._created:
-            warnings.warn(
-                "Entering 'with' on an unowned Pane currently kills it on "
-                "exit; a future release will leave looked-up handles running "
-                "unless kill_on_exit=True. Pass kill_on_exit=True to keep "
-                "teardown, or kill_on_exit=False to preserve the pane now.",
-                FutureWarning,
-                stacklevel=2,
-            )
+            _warn_unowned_context("Pane")
         if (
             self._context_origin is None
             and self.pane_id
@@ -1809,7 +1808,7 @@ class Pane(
             server=server,
             kill_on_exit=kill_on_exit,
             _created=True,
-            **_created_row(server, pane_cmd, "pane"),
+            **_created_row(server, pane_cmd, "pane", "split-window"),
         )
 
         logger.info(
@@ -1979,7 +1978,7 @@ class Pane(
             server=server,
             kill_on_exit=kill_on_exit,
             _created=True,
-            **_created_row(server, pane_cmd, "pane"),
+            **_created_row(server, pane_cmd, "pane", "new-pane"),
         )
 
         logger.info(
@@ -2875,7 +2874,17 @@ class Pane(
 
         # A swap can leave this handle's cached window ID stale.
         address = self.server._resolved_socket_address()
-        self.refresh()
+        try:
+            self.refresh()
+        except exc.TmuxCommandTimeout:
+            raise
+        except exc.LibTmuxException as error:
+            # break-pane then fails for the same reason and names itself.
+            if not (
+                isinstance(error, exc.TmuxObjectDoesNotExist)
+                or _is_daemon_not_up_error(str(error))
+            ):
+                raise
         original = self.window_id
         daemon = (self.pid, self.start_time)
         proc = self.server._at_socket(address).cmd("break-pane", *tmux_args)
