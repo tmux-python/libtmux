@@ -68,6 +68,18 @@ client as a native `send-keys` command from the calling terminal.
 A {ref}`mouse binding <forward-binding-events>` can forward a click to the
 pane under the pointer without moving keyboard focus.
 
+#### Wait for a pane's process to exit (#1033)
+
+{meth}`~libtmux.Pane.wait` blocks until the process tmux started in a pane
+ends and returns a {class}`~libtmux.pane.PaneExit` with its exit status or
+signal. It works on a pane libtmux did not create and changes none of its
+options. A process still running after `timeout` raises
+{exc}`~libtmux.exc.WaitTimeout`.
+
+From tmux 3.8 the wait uses tmux's pane exit events, which also report a
+pane that tmux closed. On earlier releases the pane's state is polled, and a
+closed pane returns with `observed=False`. See {ref}`pane-exit-wait`.
+
 ### Fixes
 
 #### Failed sends skip Enter (#948)
