@@ -20,7 +20,7 @@ import typing as t
 from dataclasses import dataclass
 
 from libtmux import exc
-from libtmux.common import TMUX_MIN_VERSION, _tmux_version_key
+from libtmux.common import TMUX_MIN_VERSION, _tmux_version_key, has_gte_version
 
 SCHEMA = "libtmux-capabilities/1"
 PORT = "py"
@@ -261,6 +261,25 @@ CAPABILITIES: tuple[Capability, ...] = (
         commands=(Command("new-pane"),),
         error="libtmux.exc.LibTmuxException",
     ),
+    Capability(
+        id="native-events",
+        name="Native event waits",
+        summary=(
+            "Wait for a tmux event, with a filter and the event's payload, "
+            "and fire user events."
+        ),
+        since="3.8",
+        handling="refuse",
+        apis=(
+            "libtmux.Server.wait_for_event",
+            "libtmux.hooks.HooksMixin.fire_event",
+        ),
+        commands=(
+            Command("wait-for", ("-E", "-F", "-v")),
+            Command("set-hook", ("-E",)),
+        ),
+        error="libtmux.exc.VersionTooLow",
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {
@@ -300,6 +319,41 @@ def capability_since(capability_id: str) -> str:
     '3.4'
     """
     return get(capability_id).since
+
+
+def require(target: object, capability: str) -> None:
+    """Refuse *capability* before dispatch when *target*'s tmux lacks it.
+
+    A :class:`~libtmux.Server`, or an object that has one as ``server``, is
+    checked against its running daemon. Any other object is checked against
+    its ``tmux`` binary.
+
+    Raises
+    ------
+    :exc:`~libtmux.exc.VersionTooLow`
+        tmux is older than the capability's first release.
+
+    Examples
+    --------
+    >>> from libtmux.common import has_gte_version
+    >>> try:
+    ...     require(session, "native-events")
+    ... except exc.VersionTooLow:
+    ...     refused = True
+    ... else:
+    ...     refused = False
+    >>> refused == (not has_gte_version("3.8"))
+    True
+    """
+    server = getattr(target, "server", target)
+    get_daemon = getattr(server, "_get_daemon", None)
+    if get_daemon is not None:
+        get_daemon().require(capability)
+        return
+    feature = get(capability)
+    if not has_gte_version(feature.since, tmux_bin=getattr(server, "tmux_bin", None)):
+        msg = f"{feature.name} requires tmux {feature.since} or newer"
+        raise exc.VersionTooLow(msg)
 
 
 def manifest() -> dict[str, t.Any]:

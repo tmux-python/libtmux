@@ -18,6 +18,9 @@ All features available in libtmux's minimum supported version (tmux 3.3a):
 - ``client-light-theme`` / ``client-dark-theme`` hooks
 - ``command-error`` hook
 
+**tmux 3.8+**:
+- User events: :meth:`~HooksMixin.fire_event`
+
 Bulk Operations API
 -------------------
 This module provides bulk operations for managing multiple indexed hooks:
@@ -36,7 +39,13 @@ from libtmux._internal.constants import (
     Hooks,
 )
 from libtmux._internal.sparse_array import SparseArray
-from libtmux.common import CmdMixin
+from libtmux._internal.support import capabilities
+from libtmux.common import (
+    CmdMixin,
+    _literal,
+    escape_trailing_separator,
+    raise_if_stderr,
+)
 from libtmux.constants import (
     DEFAULT_OPTION_SCOPE,
     HOOK_SCOPE_FLAG_MAP,
@@ -501,4 +510,44 @@ class HooksMixin(CmdMixin):
                 scope=scope,
             )
 
+        return self
+
+    def fire_event(self, name: str) -> Self:
+        """Fire a user event, which tmux delivers at once.
+
+        tmux runs the hook *name*, when one is set, and wakes each
+        :meth:`Server.wait_for_event() <libtmux.Server.wait_for_event>` call
+        waiting for *name*. The event carries the object it was fired on: a
+        pane reports itself with its window and session as ``pane``,
+        ``window`` and ``session``; a window or session reports its active
+        pane. An event nobody is waiting for is not kept.
+
+        Wraps ``$ tmux set-hook -E <name>``.
+
+        Parameters
+        ----------
+        name : str
+            Event name, beginning with ``@``. It is used as typed: tmux does
+            not expand it as a format.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            The tmux server is older than 3.8. Nothing is fired.
+        :exc:`~libtmux.exc.LibTmuxException`
+            tmux rejects the event, as it does a name without ``@``.
+
+        Examples
+        --------
+        >>> from libtmux.common import has_gte_version
+        >>> if has_gte_version("3.8"):
+        ...     _ = session.set_hook("@deployed", "set-option @last-deploy done")
+        ...     _ = pane.fire_event("@deployed")
+        ...     assert session.show_option("@last-deploy") == "done"
+
+        .. versionadded:: 0.71
+        """
+        capabilities.require(self, "native-events")
+        proc = self.cmd("set-hook", "-E", escape_trailing_separator(_literal(name)))
+        raise_if_stderr(proc, "set-hook")
         return self

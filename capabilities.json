@@ -255,6 +255,34 @@
           "command": "new-pane"
         }
       ]
+    },
+    {
+      "id": "native-events",
+      "name": "Native event waits",
+      "summary": "Wait for a tmux event, with a filter and the event's payload, and fire user events.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.Server.wait_for_event",
+        "libtmux.hooks.HooksMixin.fire_event"
+      ],
+      "commands": [
+        {
+          "command": "wait-for",
+          "flags": [
+            "-E",
+            "-F",
+            "-v"
+          ]
+        },
+        {
+          "command": "set-hook",
+          "flags": [
+            "-E"
+          ]
+        }
+      ]
     }
   ],
   "workarounds": []

@@ -86,6 +86,25 @@ def test_since_rejects_an_unknown_id() -> None:
         capabilities.capability_since("no-such-capability")
 
 
+def test_require_checks_the_binary_without_a_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An object with no server is checked against its ``tmux`` binary."""
+    entry = capabilities.get("native-events")
+    standalone = object()
+
+    monkeypatch.setitem(
+        capabilities._BY_ID, entry.id, dataclasses.replace(entry, since="99.0")
+    )
+    with pytest.raises(exc.VersionTooLow, match=r"requires tmux 99\.0 or newer"):
+        capabilities.require(standalone, entry.id)
+
+    monkeypatch.setitem(
+        capabilities._BY_ID, entry.id, dataclasses.replace(entry, since="3.3a")
+    )
+    capabilities.require(standalone, entry.id)
+
+
 class GateCase(t.NamedTuple):
     """One gated call, and what an old tmux gets from it."""
 
@@ -215,6 +234,18 @@ GATE_CASES: list[GateCase] = [
         "new_pane",
         "floating-pane",
         lambda session: _pane(session).new_pane(),
+        None,
+    ),
+    GateCase(
+        "wait_for_event",
+        "native-events",
+        lambda session: session.server.wait_for_event("@built", timeout=1),
+        None,
+    ),
+    GateCase(
+        "fire_event",
+        "native-events",
+        lambda session: _pane(session).fire_event("@built"),
         None,
     ),
 ]
