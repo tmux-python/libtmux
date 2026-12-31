@@ -248,6 +248,30 @@ def test_send_text_passes_parser_syntax_as_input(
         job.cleanup()
 
 
+@requires_events
+@pytest.mark.parametrize(
+    "template",
+    ["hash ## #{{pane_id}}", "#(touch {marker})"],
+    ids=["format", "job"],
+)
+def test_program_start_directory_is_literal(
+    session: Session, tmp_path: pathlib.Path, template: str
+) -> None:
+    """A start directory is a path: no format expands and no ``#()`` job runs."""
+    marker = tmp_path / "job-ran"
+    directory = tmp_path / template.format(marker=marker)
+    directory.mkdir(parents=True)
+    received = tmp_path / "cwd"
+    record = "import os, sys; open(sys.argv[1], 'w').write(os.getcwd())"
+
+    result = session.run_program(
+        [sys.executable, "-c", record, str(received)], start_directory=directory
+    )
+
+    assert result.exit.exit_status == 0
+    assert (received.read_text(), marker.exists()) == (str(directory), False)
+
+
 @pytest.mark.parametrize(
     "entrypoint",
     ["capabilities", pytest.param("run_program", marks=requires_events)],

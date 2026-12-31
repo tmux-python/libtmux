@@ -22,7 +22,7 @@ import uuid
 
 from libtmux import exc
 from libtmux.capabilities import ServerCapabilities
-from libtmux.common import _program_argv
+from libtmux.common import _format_path_arg, _program_argv
 from libtmux.server import _quote_command_arg
 
 if t.TYPE_CHECKING:
@@ -1141,7 +1141,8 @@ def _start_program(
         if not isinstance(directory, str) or "\0" in directory:
             msg = "start_directory must be a path without NUL"
             raise ValueError(msg)
-        launch_options.extend(("-c", directory))
+        # tmux expands this argument as a format and starts its #() jobs.
+        launch_options.extend(("-c", _format_path_arg(directory)))
     if environment is not None:
         if not isinstance(environment, collections.abc.Mapping):
             msg = "environment must map names to string values"
