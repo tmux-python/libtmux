@@ -20,6 +20,7 @@ from libtmux.test.retry import retry_until
 if t.TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from libtmux._internal.control_mode import ControlMode
     from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
@@ -293,6 +294,48 @@ def test_fire_event_rejects_a_name_without_at(session: Session) -> None:
     """A user event needs an ``@`` name, and tmux says so."""
     with pytest.raises(exc.LibTmuxException, match="event name must start with @"):
         session.fire_event("deployed")
+
+
+def removed(kind: str, session: Session) -> Pane | Window | Session:
+    """Return a pane or window of *session*, or *session* itself, after killing it."""
+    if kind == "pane":
+        pane = _window(session).split(attach=False)
+        pane.kill()
+        return pane
+    if kind == "window":
+        window = session.new_window(attach=False)
+        window.kill()
+        return window
+    session.kill()
+    return session
+
+
+@needs_native
+@pytest.mark.xfail(
+    strict=True,
+    raises=pytest.fail.Exception,
+    reason="set-hook -E accepts a target that is gone",
+)
+@pytest.mark.parametrize("kind", ["pane", "window", "session"])
+def test_fire_event_refuses_an_object_that_is_gone(
+    kind: str,
+    session: Session,
+    control_mode: t.Callable[[], ControlMode],
+) -> None:
+    """A fire on a gone pane, window or session raises and runs no session's hook."""
+    server = session.server
+    target = removed(kind, server.new_session(session_name="owned"))
+    # tmux gives a target it cannot find to its most recently active session.
+    for bystander in server.sessions:
+        bystander.set_hook("@probe", "set-option -g -a @fired x")
+
+    with (
+        control_mode(),
+        pytest.raises(exc.TmuxObjectDoesNotExist, match=f"can't find {kind}: "),
+    ):
+        target.fire_event("@probe")
+
+    assert server.cmd("show-options", "-g", "-q", "-v", "@fired").stdout == []
 
 
 @needs_native
