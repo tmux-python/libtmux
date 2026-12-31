@@ -112,6 +112,27 @@ inherited `@` options from bulk `show-options -A`). Built-in options keep
 their existing conversions: `buffer-limit` returns an integer and
 `automatic-rename` returns a boolean.
 
+(listing-templates)=
+
+### Choosing the fields of a listing
+
+The dict from {meth}`~libtmux.options.OptionsMixin.show_options` suits most
+scripts. For the rarer case where you want only some fields, or one the
+default line lacks, pass `format_string` on tmux 3.8 and later. tmux expands
+the template once for each option and you get its lines back as printed, one
+for each item of an array option:
+
+```python
+>>> from libtmux.common import has_gte_version
+>>> if has_gte_version("3.8"):
+...     _ = session.set_option("@owner", "ci")
+...     lines = session.show_options(format_string="#{option_name}=#{option_value}")
+...     assert "@owner=ci" in lines
+```
+
+{meth}`~libtmux.hooks.HooksMixin.show_hooks` takes the same argument. An
+older tmux raises {exc}`~libtmux.exc.VersionTooLow` instead of listing.
+
 ## Hooks
 
 Hooks let you attach tmux commands to events, so something runs automatically
@@ -217,6 +238,81 @@ same indexed values:
 tmux 3.8 removes `after-queue`; setting it raises
 {exc}`~libtmux.exc.InvalidOption`. Earlier versions retain that hook.
 
+(format-monitors)=
+
+### Reacting when a value changes
+
+A hook runs when tmux does something. A *format monitor* runs one when a
+value changes: you name a format, such as `#{pane_in_mode}` or
+`#{window_zoomed_flag}`, and tmux watches it for you. No Python process has
+to stay alive and poll. Monitors need tmux 3.8.
+
+{meth}`~libtmux.hooks.HooksMixin.set_format_monitor` takes a name beginning
+with `@`, the format, and the tmux command to run. A monitor set on a pane
+watches that pane, one set on a window watches that window, and one set on a
+session watches the session:
+
+```python
+>>> from libtmux.common import has_gte_version
+>>> if has_gte_version("3.8"):
+...     _ = pane.set_format_monitor(
+...         "@in-mode",
+...         "#{pane_in_mode}",
+...         "display-message 'copy mode: #{hook_value}'",
+...     )
+...     monitor = pane.show_format_monitors()[0]
+...     assert (monitor.name, monitor.what) == ("@in-mode", pane.pane_id)
+...     assert monitor.fire_count == 0
+```
+
+This is sampling, not an event. tmux reads the format once a second and
+compares it with the previous reading, so a report can trail the change by up
+to a second, and a value that changes and changes back between two readings
+is never seen. The first reading only records the value.
+
+A few arguments cover the rarer cases:
+
+- `when_true=True` reports a change only when the new value is true, meaning
+  neither empty nor `0`. The monitor above would then run when the pane
+  enters copy mode and stay quiet when it leaves.
+- `what="%*"` on a session watches every pane in it, and `what="@*"` every
+  window. A pane or window ID picks one.
+- Leave the command out to get the event alone. Each report also fires an
+  event of the monitor's name, which
+  {meth}`Server.wait_for_event() <libtmux.Server.wait_for_event>` can wait for
+  (see {ref}`event-waits`).
+
+{meth}`~libtmux.hooks.HooksMixin.show_format_monitors` lists the monitors of
+one scope with how often each has reported.
+{meth}`~libtmux.hooks.HooksMixin.unset_format_monitor` stops the sampling and
+keeps the command, and {meth}`~libtmux.hooks.HooksMixin.unset_hook` removes
+both:
+
+```python
+>>> from libtmux.common import has_gte_version
+>>> if has_gte_version("3.8"):
+...     _ = window.set_format_monitor("@zoomed", "#{window_zoomed_flag}")
+...     _ = window.unset_hook("@zoomed")
+...     assert window.show_format_monitors() == []
+```
+
+(user-events)=
+
+### Firing an event of your own
+
+{meth}`~libtmux.hooks.HooksMixin.fire_event` fires an event you name, at
+once. tmux runs the hook of that name and wakes every
+{ref}`wait for it <event-waits>`. The name begins with `@`, and the event
+carries the pane, window and session it was fired on. This needs tmux 3.8:
+
+```python
+>>> from libtmux.common import has_gte_version
+>>> if has_gte_version("3.8"):
+...     _ = session.set_hook("@deployed", "set-option @last-deploy done")
+...     _ = pane.fire_event("@deployed")
+...     assert session.show_option("@last-deploy") == "done"
+```
+
 ## tmux version compatibility
 
 Options and hooks need a reasonably recent tmux, and a few specific hooks
@@ -226,6 +322,8 @@ arrived later still. The floor for everything on this page is tmux 3.3a:
 |---------|-------------|
 | All options/hooks features | 3.3a+ |
 | `pane-title-changed` hook | 3.5+ |
+| Listing templates (`format_string`) | 3.8+ |
+| Format monitors and user events | 3.8+ |
 
 :::{seealso}
 - {ref}`api` for the full API reference

@@ -535,6 +535,53 @@ later. When {attr}`~libtmux.Server.timeout` is set on the server, immediate
 and `lock=True` remain unbounded. See {ref}`automation-patterns` for combining
 channels with status capture and multi-pane workflows.
 
+(event-waits)=
+
+### Waiting for something tmux reports
+
+A channel needs the other side to signal it. On tmux 3.8 and later you can
+wait instead for an event tmux fires itself: one of its hooks, such as
+`window-renamed`, a {ref}`user event <user-events>`, or a change a
+{ref}`format monitor <format-monitors>` reports.
+{meth}`~libtmux.Server.wait_for_event` blocks until the event fires and
+returns what it carried, without installing a hook and without polling.
+
+This example waits for a user event while a second thread fires it:
+
+```python
+>>> import threading
+>>> from libtmux.common import has_gte_version
+>>> from libtmux.test.retry import retry_until
+>>> def announce() -> None:
+...     # tmux lists a wait once it is registered.
+...     listed = lambda: bool(server.cmd("wait-for", "-E", "-l", "@built").stdout)
+...     retry_until(listed)
+...     pane.fire_event("@built")
+>>> if has_gte_version("3.8"):
+...     worker = threading.Thread(target=announce)
+...     worker.start()
+...     event = server.wait_for_event("@built", timeout=5)
+...     worker.join()
+...     assert event["event"] == "@built"
+...     assert event["pane"] == pane.pane_id
+```
+
+The thread waits for the registration because tmux does not keep events. A
+channel remembers a signal sent before the wait; an event reaches only the
+waits that already exist, and one that starts later blocks until the next
+event or its `timeout`.
+
+Pass `filter` to end the wait only at the event you mean. It is a format tmux
+expands against each event's own keys, so `"#{==:#{pane},%1}"` accepts an
+event from pane `%1` and lets the others pass. `timeout` works as it does for
+a channel: expiry raises {exc}`~libtmux.exc.TmuxCommandTimeout`, kills and
+reaps only the waiting tmux client, and tmux withdraws the wait.
+
+One limit matters when you filter. tmux ends a wait the same way when the
+server exits or another client wakes the waiter, and what you get back is
+then the last event tmux reported, which the filter may have rejected. Check
+a key the filter tests when a wrong match would cost you.
+
 ## Querying pane state
 
 {meth}`~libtmux.Pane.display_message` asks tmux to evaluate a format string
