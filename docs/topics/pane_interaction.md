@@ -101,9 +101,11 @@ job cleanup:
 $ python examples/owned_program.py
 ```
 
-Pass a program and at least one argument. Arguments keep spaces, empty strings,
-shell metacharacters and literal dollar signs. To use shell syntax, pass an
-explicit shell invocation such as `["sh", "-c", "printf hello"]`.
+Pass a program and its arguments. Arguments keep spaces, empty strings,
+shell metacharacters and literal dollar signs, and a one-element list runs the
+program with no arguments. To use shell syntax, pass an explicit shell
+invocation such as `["sh", "-c", "printf hello"]`. See
+{doc}`/topics/program_arguments`.
 
 The handle's operations have separate effects:
 

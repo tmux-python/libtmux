@@ -142,6 +142,38 @@ def test_run_program_returns_final_result_and_cleans(session: Session) -> None:
 
 
 @requires_events
+def test_run_program_runs_a_lone_program_without_a_shell(
+    session: Session, tmp_path: pathlib.Path
+) -> None:
+    """A one-element argv runs that file, even when a shell would split its name."""
+    script = tmp_path / "lone $HOME;"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "print(len(sys.argv) - 1, end='')\n"
+        "raise SystemExit(7)\n"
+    )
+    script.chmod(0o755)
+    before = session.cmd("list-panes", "-s", "-F", "#{pane_id}").stdout
+
+    result = session.run_program([str(script)])
+
+    assert (result.exit.exit_status, result.exit.exit_signal) == (7, None)
+    assert result.screen.text == "0"
+    assert session.cmd("list-panes", "-s", "-F", "#{pane_id}").stdout == before
+
+
+@requires_events
+def test_program_that_exits_at_once_is_observed(session: Session) -> None:
+    """Retention and the exit observer are in place before the program starts."""
+    job = session.start_program(["/bin/sh", "-c", "exit 7"])
+    try:
+        assert job.wait(timeout=5).exit_status == 7
+    finally:
+        job.cleanup()
+
+
+@requires_events
 def test_run_program_cancellation_settles_owned_pane(
     session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -602,7 +634,7 @@ def test_invalid_program_and_custom_routing_refuse_before_client(
         for timeout in (-1, float("inf"), float("nan"), True, 10**1000):
             with pytest.raises(ValueError):
                 session.start_program(["program", "arg"], timeout=timeout)
-        for argv in (["program"], ["", "arg"], ["program", "\0"]):
+        for argv in ([], [""], ["", "arg"], ["program", "\0"]):
             with pytest.raises(ValueError):
                 session.start_program(argv)
         with pytest.raises(TypeError):

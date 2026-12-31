@@ -22,6 +22,7 @@ import uuid
 
 from libtmux import exc
 from libtmux.capabilities import ServerCapabilities
+from libtmux.common import _program_argv
 
 if t.TYPE_CHECKING:
     from libtmux.server import Server
@@ -1118,18 +1119,7 @@ def _start_program(
     from libtmux import session as session_module
 
     deadline, cancel = _budget(timeout, cancel_event)
-    if isinstance(argv, (str, bytes)) or not isinstance(argv, collections.abc.Sequence):
-        msg = "argv must be a sequence of strings"
-        raise TypeError(msg)
-    arguments = tuple(argv)
-    if (
-        len(arguments) < 2
-        or not all(map(str.__instancecheck__, arguments))
-        or any("\0" in arg for arg in arguments)
-        or not arguments[0]
-    ):
-        msg = "argv requires a program and at least one string argument without NUL"
-        raise ValueError(msg)
+    arguments = _program_argv(argv)
     launch_options: list[str] = []
     if start_directory is not None:
         directory = os.fspath(start_directory)

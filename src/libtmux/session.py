@@ -961,7 +961,7 @@ class Session(
         Parameters
         ----------
         argv : sequence of str
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Use an explicit shell invocation when shell syntax is intended.
         start_directory : path, optional
             Working directory for the program; the parent session is unchanged.
@@ -1035,7 +1035,7 @@ class Session(
         Parameters
         ----------
         argv : sequence of str
-            Program and at least one literal argument.
+            Program and its literal arguments.
         start_directory : path, optional
             Working directory for the program.
         environment : mapping of str to str, optional
