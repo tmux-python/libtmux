@@ -3331,6 +3331,19 @@ def test_kill_session_does_not_warn_when_nothing_changes(
     assert not _future_warnings(recwarn)
 
 
+@pytest.mark.parametrize("exact", [None, True, False])
+def test_kill_session_keeps_a_trailing_separator(
+    server: Server, exact: bool | None
+) -> None:
+    """``worker;`` names its own session, not the ``worker`` beside it."""
+    server.new_session("worker;")
+    server.new_session("worker")
+
+    server.kill_session("worker;", exact=exact)
+
+    assert [session.session_name for session in server.sessions] == ["worker"]
+
+
 @pytest.mark.parametrize("method", ["switch_client", "attach_session"])
 def test_client_session_target_exact(
     server: Server,
@@ -3351,10 +3364,11 @@ def test_client_session_target_exact(
         raise exc.LibTmuxException(cmd)
 
     monkeypatch.setattr(server, "cmd", fake_cmd)
-    for exact in (True, False):
-        with pytest.raises(exc.LibTmuxException):
-            getattr(server, method)("foo", exact=exact)
-    assert seen == ["=foo", "foo"]
+    for name in ("foo", "foo;"):
+        for exact in (True, False):
+            with pytest.raises(exc.LibTmuxException):
+                getattr(server, method)(name, exact=exact)
+    assert seen == ["=foo", "foo", "=foo\\;", "foo\\;"]
 
 
 @pytest.mark.parametrize("method", ["switch_client", "attach_session"])
@@ -3369,7 +3383,7 @@ def test_client_session_prefix_match_warns(server: Server, method: str) -> None:
         getattr(server, method)("foo")
 
 
-@pytest.mark.parametrize("name", ["worker", "worker;"])
+@pytest.mark.parametrize("name", ["worker", "worker;", "a,b}#{pid}", "50%d", "=a"])
 def test_new_session_replaces_the_last_session_on_the_same_daemon(
     server: Server, name: str
 ) -> None:
@@ -3389,15 +3403,67 @@ def test_new_session_kill_session_matches_name_exactly(
     """``new_session(kill_session=True)`` never kills a prefix-matching session.
 
     ``has_session`` is stubbed to report the name as taken, which is what a
-    session ending between the check and the kill looks like; the kill must
-    then fail rather than take out ``foobar``.
+    session ending right after the check looks like. Creation then proceeds
+    without touching ``foobar``.
     """
-    server.new_session(session_name="foobar")
+    foobar = server.new_session(session_name="foobar")
     monkeypatch.setattr(server, "has_session", lambda *a, **k: True)
 
-    with pytest.raises(exc.LibTmuxException):
-        server.new_session(session_name="foo", kill_session=True)
-    assert server.cmd("has-session", target="=foobar").returncode == 0
+    server.new_session(session_name="foo", kill_session=True)
+    foobar.refresh()
+    assert foobar.session_name == "foobar"
+
+
+def test_new_session_compares_an_id_shaped_name_literally(server: Server) -> None:
+    """A name such as ``$1`` never stands for the session with that ID."""
+    other = server.new_session("other")
+    name = other.session_id
+    assert name is not None
+
+    named = server.new_session(name)
+    assert named.session_name == name
+    with pytest.raises(exc.TmuxSessionExists):
+        server.new_session(name)
+
+    replacement = server.new_session(name, kill_session=True)
+    assert replacement.session_name == name
+    other.refresh()
+    assert other.session_name == "other"
+    assert {s.session_id for s in server.sessions} == {
+        other.session_id,
+        replacement.session_id,
+    }
+
+
+def test_new_session_replacement_spares_the_session_of_a_client(
+    control_mode: t.Callable[[], ControlMode], server: Server, session: Session
+) -> None:
+    """A tmux target accepts a client's name for the session it is attached to."""
+    with control_mode() as client:
+        created = server.new_session(client.client_name, kill_session=True)
+        assert created.session_name == client.client_name
+        session.refresh()
+
+
+def test_failed_replacement_names_the_failing_command(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error separates a failed creation from a failed removal."""
+    server.new_session("keep")
+    server.new_session("worker")
+
+    with pytest.raises(exc.LibTmuxException, match=r"^new-session: ") as error:
+        server.new_session("worker", kill_session=True, x=0)
+    assert error.value.subcommand == "new-session"
+    assert not server.has_session_strict("worker")
+
+    # The old session ends after its ID is read.
+    monkeypatch.setattr(server, "_session_id_named", lambda _name: "$999")
+    monkeypatch.setattr(server, "has_session", lambda *a, **k: True)
+    with pytest.raises(exc.TmuxObjectDoesNotExist) as missing:
+        server.new_session("worker", kill_session=True)
+    assert missing.value.subcommand == "kill-session"
+    assert not server.has_session_strict("worker")
 
 
 def test_wait_for_deadline_reaps_only_its_client(

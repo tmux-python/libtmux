@@ -145,9 +145,17 @@ directory contains a newline or an `after-new-session` hook prints output.
 On a bare server, duplicate checks and the returned handle use the default
 socket selected for creation. With `kill_session=True`, replacement runs in
 one tmux command sequence so removing the last session keeps its daemon
-alive for creation. An exact name ending in `;` stays intact. If tmux cuts
-a successful reply short, libtmux can recover the record by reading the
-same ID on the original daemon. It never repeats creation.
+alive for creation. An exact name ending in `;` stays intact. A name such
+as `$1` is compared with session names and never selects the session with
+that ID. If tmux cuts a successful reply short, libtmux can recover the
+record by reading the same ID on the original daemon. It never repeats
+creation.
+
+#### Session names ending in a semicolon (#980)
+
+{meth}`~libtmux.Server.kill_session`, {meth}`~libtmux.Server.switch_client`
+and {meth}`~libtmux.Server.attach_session` keep a trailing `;` in a session
+name. Before, `server.kill_session("worker;")` removed `worker`.
 
 #### Check text delivery before pressing Enter (#948)
 

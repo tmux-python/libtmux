@@ -434,7 +434,9 @@ def test_server_new_session_propagates_without_logging(
     """A propagated tmux failure remains exception data, not a log record."""
     from libtmux import exc
 
+    # The old session ends after its ID is read, so the removal fails.
     monkeypatch.setattr(server, "has_session", lambda session_name: True)
+    monkeypatch.setattr(server, "_session_id_named", lambda name: "$999")
 
     with (
         caplog.at_level(logging.ERROR, logger="libtmux.common"),

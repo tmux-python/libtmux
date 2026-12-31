@@ -53,10 +53,11 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import Forward, OptionScope
-from libtmux.formats import Format, _session_lookup_format
+from libtmux.formats import Format, _escape_format, _session_lookup_format
 from libtmux.hooks import HooksMixin
 from libtmux.neo import (
     _is_daemon_not_up_error,
+    _is_target_absent_error,
     _is_target_not_found_error,
     fetch_obj,
     fetch_objs,
@@ -1556,14 +1557,13 @@ class Server(
         ``exact=None`` behaves like ``False`` and warns only when the bare name
         has no exact match but tmux would still resolve it.
         """
-        if isinstance(target_session, int) or target_session.startswith(("$", "=")):
+        if isinstance(target_session, int):
             return target_session
-        if exact:
-            return f"={target_session}"
-        if exact is False:
-            return target_session
-        if self.has_session(target_session, exact=True):
-            return f"={target_session}"
+        as_typed = escape_trailing_separator(target_session)
+        if exact is False or target_session.startswith(("$", "=")):
+            return as_typed
+        if exact or self.has_session(target_session, exact=True):
+            return f"={as_typed}"
         if self.has_session(target_session, exact=False):
             warnings.warn(
                 f"session target {target_session!r} matches by prefix or "
@@ -1572,8 +1572,24 @@ class Server(
                 FutureWarning,
                 stacklevel=3,
             )
-            return target_session
-        return f"={target_session}"
+            return as_typed
+        return f"={as_typed}"
+
+    def _session_id_named(self, name: str) -> str | None:
+        """Return the ID of the session with this literal name.
+
+        A ``-t`` target reads ``$1`` as an ID and also accepts the name of an
+        attached client, so it cannot confirm a name.
+        """
+        proc = self.cmd(
+            "list-sessions",
+            "-F",
+            "#{session_id}",
+            "-f",
+            _format_text(f"#{{==:#{{session_name}},{_escape_format(name)}}}"),
+        )
+        reply = proc.stdout[0] if proc.stdout else ""
+        return reply if re.fullmatch(r"\$[0-9]+", reply) else None
 
     def kill_session(
         self,
@@ -3640,11 +3656,12 @@ class Server(
         replace_existing: str | None = None
         if isinstance(session_name, str):
             session_check_name(session_name)
-            if creator.has_session(session_name):
-                if not kill_session:
-                    msg = f"Session named {session_name} exists"
-                    raise exc.TmuxSessionExists(msg)
-                replace_existing = session_name
+            # tmux reads a leading "$" as an ID, so it cannot answer for a name.
+            if session_name.startswith("$") or creator.has_session(session_name):
+                replace_existing = creator._session_id_named(session_name)
+            if replace_existing is not None and not kill_session:
+                msg = f"Session named {session_name} exists"
+                raise exc.TmuxSessionExists(msg)
 
         logger.debug(
             "creating session",
@@ -3721,7 +3738,7 @@ class Server(
                 command = "kill-session"
                 tmux_args = (
                     "-t",
-                    escape_trailing_separator(f"={replace_existing}"),
+                    replace_existing,
                     ";",
                     "new-session",
                     *tmux_args,
@@ -3735,6 +3752,14 @@ class Server(
             else:
                 proc = creator.cmd(command, *tmux_args, timeout=None)
 
+            # tmux skips new-session when the old session is already gone.
+            # Any other failure belongs to the creation.
+            if not (
+                replace_existing is not None
+                and not proc.stdout
+                and _is_target_absent_error("\n".join(proc.stderr), replace_existing)
+            ):
+                command = "new-session"
             raise_if_stderr(proc, command)
 
             if proc.returncode != 0:
@@ -3752,7 +3777,8 @@ class Server(
                     extra=object_extra(
                         "kill-session",
                         socket=creator.socket_path or creator.socket_name,
-                        session=replace_existing,
+                        session=str(session_name),
+                        target=replace_existing,
                     ),
                 )
 
