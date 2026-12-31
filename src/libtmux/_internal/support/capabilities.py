@@ -261,6 +261,15 @@ CAPABILITIES: tuple[Capability, ...] = (
         commands=(Command("new-pane"),),
         error="libtmux.exc.LibTmuxException",
     ),
+    Capability(
+        id="pane-exit-event",
+        name="Pane exit events",
+        summary="Wait for a pane's exit as a tmux event, without a hook.",
+        since="3.8",
+        handling="fallback",
+        apis=("libtmux.Pane.wait",),
+        commands=(Command("wait-for", ("-E", "-F", "-l", "-v")),),
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {
