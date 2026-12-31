@@ -21,6 +21,7 @@ if t.TYPE_CHECKING:
     from collections.abc import Iterator
 
     from libtmux._internal.control_mode import ControlMode
+    from libtmux.hooks import HooksMixin
     from libtmux.pane import Pane
     from libtmux.server import Server
     from libtmux.session import Session
@@ -331,6 +332,43 @@ def test_fire_event_refuses_an_object_that_is_gone(
         target.fire_event("@probe")
 
     assert server.cmd("show-options", "-g", "-q", "-v", "@fired").stdout == []
+
+
+@needs_native
+def test_fire_event_carries_the_object_it_is_fired_on(
+    session: Session,
+    background: concurrent.futures.ThreadPoolExecutor,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A window, a session and a server each report their session, window and pane."""
+    server = session.server
+    window = session.new_window(attach=False)
+    active = window.active_pane
+    assert active is not None
+    inactive = window.split(attach=False)
+    newest = server.new_session(session_name="newest")
+
+    def carried(target: HooksMixin) -> tuple[str, str, str]:
+        waiting = background.submit(server.wait_for_event, "@probe", timeout=30)
+        retry_until(lambda: len(waiters(server, "@probe")) == 1, 15)
+        target.fire_event("@probe")
+        event = waiting.result(timeout=30)
+        return event["session"], event["window"], event["pane"]
+
+    def current(live: Session) -> tuple[str | None, str | None, str | None]:
+        return live.session_id, _window(live).window_id, _pane(live).pane_id
+
+    # The window is not the session's current one, so the two fires differ.
+    assert window.window_id != _window(session).window_id
+    assert carried(window) == (session.session_id, window.window_id, active.pane_id)
+    assert carried(session) == current(session)
+
+    # A server names no object. tmux reports the session of the pane this
+    # process runs in, and without one its most recently active session.
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    assert carried(server) == current(newest)
+    monkeypatch.setenv("TMUX_PANE", str(inactive.pane_id))
+    assert carried(server) == current(session)
 
 
 @needs_native
