@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
+import errno
 import json
 import logging
 import os
@@ -246,6 +247,40 @@ def test_send_text_passes_parser_syntax_as_input(
     finally:
         job.terminate()
         job.cleanup()
+
+
+@requires_events
+@pytest.mark.parametrize("fault", ["client-cannot-start", "server-rejects"])
+def test_launch_tmux_never_ran_leaves_no_pane(
+    session: Session, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A pane whose launch tmux never ran is still empty, and is removed."""
+    server = session.server
+    before = [pane.pane_id for pane in server.panes]
+    start = program._Client.__init__
+
+    def cannot_start(
+        client: program._Client,
+        command: tuple[str, ...],
+        env: program._Environment,
+        limit: int = 16384,
+    ) -> None:
+        if any("respawn-pane" in word for word in command):
+            raise OSError(errno.E2BIG, os.strerror(errno.E2BIG))
+        start(client, command, env, limit)
+
+    with monkeypatch.context() as patch:
+        if fault == "client-cannot-start":
+            patch.setattr(program._Client, "__init__", cannot_start)
+        else:
+            patch.setattr(program, "_command", lambda *words: "respawn-pane -Z")
+        with pytest.raises(exc.LibTmuxException) as caught:
+            session.start_program(["/bin/sh", "-c", "exit 3"])
+
+    failure = t.cast("program._FailureEvidence", caught.value)
+    assert [pane.pane_id for pane in server.panes] == before
+    assert failure.cleanup_errors == ()
+    assert failure.owner.recovery.pane_state == "removed"
 
 
 @requires_events

@@ -536,7 +536,7 @@ class Program:
             if client.closed:
                 self._retired.remove(client)
 
-    def _condition(self) -> str:
+    def _condition(self, *, unlaunched: bool | None = None) -> str:
         comparisons = [
             "#{==:#{" + key + "}," + value + "}"
             for key, value in zip(
@@ -548,16 +548,23 @@ class Program:
         result = comparisons.pop()
         for comparison in comparisons:
             result = "#{&&:" + comparison + "," + result + "}"
-        if not self._launch_submitted:
+        if unlaunched is None:
+            unlaunched = not self._launch_submitted
+        if unlaunched:
             result = (
                 "#{&&:" + result + ",#{&&:#{==:#{pane_pid},},#{==:#{pane_dead},0}}}"
             )
         return result
 
     def _guard(
-        self, commands: str, *, completed_only: bool = False, live_only: bool = False
+        self,
+        commands: str,
+        *,
+        completed_only: bool = False,
+        live_only: bool = False,
+        unlaunched: bool | None = None,
     ) -> tuple[str, ...]:
-        condition = self._condition()
+        condition = self._condition(unlaunched=unlaunched)
         if completed_only:
             condition = "#{&&:" + condition + ",#{==:#{pane_dead},1}}"
         if live_only:
@@ -960,8 +967,23 @@ class Program:
     ) -> None:
         try:
             commands = f"kill-pane -t {self.pane_id}"
+            generation = self._generation
+            if (
+                self._launch_submitted
+                and not self._launched
+                and (generation is None or b"LIBTMUX_SPAWN|" not in generation.output)
+            ):
+                # Without a spawn receipt, tmux may never have run the launch:
+                # its client can refuse to send one. The pane is then still
+                # empty, as this owner made it, and removing that needs no
+                # lifetime witness.
+                reply = self._run(
+                    self._guard(commands, unlaunched=True), deadline, cancel
+                )
+                if reply.startswith(b"LIBTMUX_PROGRAM_ADMITTED\n"):
+                    self._removed = True
+                    return
             if self._launch_submitted:
-                generation = self._generation
                 if (
                     generation is None
                     or generation.closed
