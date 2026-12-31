@@ -3156,6 +3156,10 @@ def test_bare_server_warns_on_non_default_inherited_tmux(
             inherited_server = Server()
 
         assert len(caught) == 1
+        # The filters MIGRATION documents match the message start, and miss a
+        # module filter on libtmux because the caller owns the warning.
+        assert str(caught[0].message).startswith("Server() without socket_name")
+        assert caught[0].filename == __file__
         assert socket_path in str(caught[0].message)
         assert "socket_name='default'" in str(caught[0].message)
         assert inherited_server._socket_args() == []
