@@ -261,6 +261,33 @@ CAPABILITIES: tuple[Capability, ...] = (
         commands=(Command("new-pane"),),
         error="libtmux.exc.LibTmuxException",
     ),
+    Capability(
+        id="program-argv",
+        name="Literal program arguments",
+        summary="Start a program from an executable and literal arguments.",
+        since=TMUX_MIN_VERSION,
+        handling="refuse",
+        apis=(
+            "libtmux.Server.new_session",
+            "libtmux.Session.new_window",
+            "libtmux.Window.new_window",
+            "libtmux.Window.split",
+            "libtmux.Window.new_pane",
+            "libtmux.Window.respawn",
+            "libtmux.Pane.split",
+            "libtmux.Pane.new_pane",
+            "libtmux.Pane.respawn",
+        ),
+        commands=(
+            Command("new-session"),
+            Command("new-window"),
+            Command("split-window"),
+            Command("new-pane"),
+            Command("respawn-pane"),
+            Command("respawn-window"),
+        ),
+        error="libtmux.exc.VersionTooLow",
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {
