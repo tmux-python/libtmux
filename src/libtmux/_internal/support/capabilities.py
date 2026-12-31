@@ -300,6 +300,22 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         error="libtmux.exc.VersionTooLow",
     ),
+    Capability(
+        id="show-options-format",
+        name="Formatted option and hook listing",
+        summary="Format each listed option or hook with a caller-supplied template.",
+        since="3.8",
+        handling="refuse",
+        apis=(
+            "libtmux.options.OptionsMixin.show_options",
+            "libtmux.hooks.HooksMixin.show_hooks",
+        ),
+        commands=(
+            Command("show-options", ("-F",)),
+            Command("show-hooks", ("-F",)),
+        ),
+        error="libtmux.exc.VersionTooLow",
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {

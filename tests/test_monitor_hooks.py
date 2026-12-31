@@ -1,4 +1,4 @@
-"""Tests for format monitors, user events and event waits."""
+"""Tests for format monitors, user events, listing templates and event waits."""
 
 from __future__ import annotations
 
@@ -242,6 +242,10 @@ def test_show_format_monitors_raises_for_a_missing_pane(session: Session) -> Non
 
     with pytest.raises(exc.LibTmuxException, match="no such pane"):
         pane.show_format_monitors()
+    with pytest.raises(exc.LibTmuxException, match="no such pane"):
+        pane.show_hooks(format_string="#{option_name}")
+    with pytest.raises(exc.LibTmuxException, match="no such pane"):
+        pane.show_options(format_string="#{option_name}")
 
 
 @pytest.mark.parametrize(
@@ -425,6 +429,31 @@ def test_wait_for_event_rejects_an_invalid_timeout(
         server.wait_for_event("@unused", timeout=t.cast("float", timeout))
 
 
+@needs_native
+def test_show_options_formats_each_option(session: Session) -> None:
+    """A template replaces the default line, one line for each array item."""
+    session.set_option("@owner", "ci")
+
+    assert "@owner=ci;" in session.show_options(
+        format_string="#{option_name}=#{option_value};",
+    )
+    assert "command-alias[0]" in session.server.show_options(
+        format_string=Format("#{option_name}[#{option_array_key}]"),
+    )
+    assert isinstance(session.show_options(), dict)
+
+
+@needs_native
+def test_show_hooks_formats_each_hook(session: Session) -> None:
+    """A template replaces the default line of each hook."""
+    session.set_hook("session-renamed[0]", "display-message renamed")
+
+    assert "session-renamed[0]=display-message renamed;" in session.show_hooks(
+        format_string="#{option_name}[#{option_array_key}]=#{option_value};",
+    )
+    assert isinstance(session.show_hooks(), dict)
+
+
 class Refusal(t.NamedTuple):
     """One call that needs tmux 3.8."""
 
@@ -455,6 +484,18 @@ REFUSALS: list[Refusal] = [
         "wait_for_event",
         lambda session, window, pane: session.server.wait_for_event(
             "@built", timeout=1
+        ),
+    ),
+    Refusal(
+        "show_hooks_format",
+        lambda session, window, pane: session.show_hooks(
+            format_string="#{option_name}"
+        ),
+    ),
+    Refusal(
+        "show_options_format",
+        lambda session, window, pane: session.server.show_options(
+            format_string="#{option_name}"
         ),
     ),
 ]

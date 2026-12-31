@@ -266,6 +266,18 @@ GATE_CASES: list[GateCase] = [
         lambda session: _pane(session).show_format_monitors(),
         None,
     ),
+    GateCase(
+        "show_options_format",
+        "show-options-format",
+        lambda session: session.show_options(format_string="#{option_name}"),
+        None,
+    ),
+    GateCase(
+        "show_hooks_format",
+        "show-options-format",
+        lambda session: session.show_hooks(format_string="#{option_name}"),
+        None,
+    ),
 ]
 
 

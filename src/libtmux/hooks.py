@@ -21,6 +21,7 @@ All features available in libtmux's minimum supported version (tmux 3.3a):
 **tmux 3.8+**:
 - Format monitors: :meth:`~HooksMixin.set_format_monitor`
 - User events: :meth:`~HooksMixin.fire_event`
+- Listing templates: ``format_string`` on :meth:`~HooksMixin.show_hooks`
 
 Bulk Operations API
 -------------------
@@ -287,11 +288,31 @@ class HooksMixin(CmdMixin):
 
         return self
 
+    @t.overload
+    def show_hooks(
+        self,
+        global_: bool | None = ...,
+        scope: OptionScope | _DefaultOptionScope | None = ...,
+        *,
+        format_string: None = ...,
+    ) -> HookDict: ...
+
+    @t.overload
+    def show_hooks(
+        self,
+        global_: bool | None = ...,
+        scope: OptionScope | _DefaultOptionScope | None = ...,
+        *,
+        format_string: str | Format,
+    ) -> list[str]: ...
+
     def show_hooks(
         self,
         global_: bool | None = False,
         scope: OptionScope | _DefaultOptionScope | None = DEFAULT_OPTION_SCOPE,
-    ) -> HookDict:
+        *,
+        format_string: str | Format | None = None,
+    ) -> HookDict | list[str]:
         """Return a dict of hooks for the target.
 
         Parameters
@@ -300,11 +321,27 @@ class HooksMixin(CmdMixin):
             Pass ``-g`` flag for global hooks, default False.
         scope : OptionScope | _DefaultOptionScope | None, optional
             Hook scope (Server/Session/Window/Pane), defaults to object's scope.
+        format_string : str or Format, optional
+            Template tmux expands once for each hook (``-F`` flag), with
+            ``#{option_name}``, ``#{option_value}``, ``#{option_array_key}``
+            and ``#{hook_fire_count}`` among its variables. The lines are
+            returned as tmux printed them instead of a dict. Requires tmux
+            3.8.
+
+            .. versionadded:: 0.71
 
         Returns
         -------
-        HookDict
-            Dictionary mapping hook names to their values.
+        HookDict or list[str]
+            Dictionary mapping hook names to their values, or the formatted
+            lines when *format_string* is given.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            *format_string* is given and the tmux server is older than 3.8.
+        :exc:`~libtmux.exc.LibTmuxException`
+            *format_string* is given and tmux cannot list the hooks.
 
         Examples
         --------
@@ -317,6 +354,15 @@ class HooksMixin(CmdMixin):
 
         >>> 'session-renamed[0]' in hooks
         True
+
+        Choose the fields with a template on tmux 3.8 and later:
+
+        >>> from libtmux.common import has_gte_version
+        >>> if has_gte_version("3.8"):
+        ...     lines = session.show_hooks(
+        ...         format_string="#{option_name}[#{option_array_key}]"
+        ...     )
+        ...     assert "session-renamed[0]" in lines
 
         >>> session.unset_hook('session-renamed')
         Session($...)
@@ -333,6 +379,13 @@ class HooksMixin(CmdMixin):
             assert scope in HOOK_SCOPE_FLAG_MAP
 
             flags += (HOOK_SCOPE_FLAG_MAP[scope],)
+
+        if format_string is not None:
+            capabilities.require(self, "show-options-format")
+            template = escape_trailing_separator(_format_text(format_string))
+            proc = self.cmd("show-hooks", *flags, "-F", template)
+            raise_if_stderr(proc, "show-hooks")
+            return proc.stdout
 
         cmd = self.cmd("show-hooks", *flags)
         output = cmd.stdout

@@ -313,6 +313,32 @@
           ]
         }
       ]
+    },
+    {
+      "id": "show-options-format",
+      "name": "Formatted option and hook listing",
+      "summary": "Format each listed option or hook with a caller-supplied template.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.options.OptionsMixin.show_options",
+        "libtmux.hooks.HooksMixin.show_hooks"
+      ],
+      "commands": [
+        {
+          "command": "show-options",
+          "flags": [
+            "-F"
+          ]
+        },
+        {
+          "command": "show-hooks",
+          "flags": [
+            "-F"
+          ]
+        }
+      ]
     }
   ],
   "workarounds": []

@@ -72,7 +72,13 @@ import warnings
 
 from libtmux._internal.constants import TerminalFeatures
 from libtmux._internal.sparse_array import SparseArray
-from libtmux.common import CmdMixin, escape_trailing_separator
+from libtmux._internal.support import capabilities
+from libtmux.common import (
+    CmdMixin,
+    _format_text,
+    escape_trailing_separator,
+    raise_if_stderr,
+)
 from libtmux.constants import (
     DEFAULT_OPTION_SCOPE,
     OPTION_SCOPE_FLAG_MAP,
@@ -86,6 +92,7 @@ if t.TYPE_CHECKING:
     from typing import Self, TypeAlias
 
     from libtmux.common import tmux_cmd
+    from libtmux.formats import Format
 
     _IntOptionName: TypeAlias = t.Literal[
         "assume-paste-time",
@@ -1144,6 +1151,7 @@ class OptionsMixin(CmdMixin):
         include_inherited: bool | None = None,
         quiet: bool | None = None,
         values_only: bool | None = None,
+        format_string: str | Format | None = None,
     ) -> tmux_cmd:
         """Return a dict of options for the target.
 
@@ -1160,6 +1168,11 @@ class OptionsMixin(CmdMixin):
             Return only option values without names (``-v`` flag).
 
             .. versionadded:: 0.56
+        format_string : str or Format, optional
+            Template for each option (``-F`` flag). The caller checks that
+            tmux is 3.8 or newer.
+
+            .. versionadded:: 0.71
 
         Examples
         --------
@@ -1217,6 +1230,9 @@ class OptionsMixin(CmdMixin):
 
         if values_only is not None and values_only:
             flags += ("-v",)
+
+        if format_string is not None:
+            flags += ("-F", escape_trailing_separator(_format_text(format_string)))
 
         return self.cmd("show-options", *flags)
 
@@ -1325,6 +1341,30 @@ class OptionsMixin(CmdMixin):
 
         return t.cast("ExplodedComplexUntypedOptionsDict", output_exploded)
 
+    @t.overload
+    def show_options(
+        self,
+        global_: bool = ...,
+        scope: OptionScope | _DefaultOptionScope | None = ...,
+        include_hooks: bool | None = ...,
+        include_inherited: bool | None = ...,
+        quiet: bool | None = ...,
+        *,
+        format_string: None = ...,
+    ) -> ExplodedComplexUntypedOptionsDict: ...
+
+    @t.overload
+    def show_options(
+        self,
+        global_: bool = ...,
+        scope: OptionScope | _DefaultOptionScope | None = ...,
+        include_hooks: bool | None = ...,
+        include_inherited: bool | None = ...,
+        quiet: bool | None = ...,
+        *,
+        format_string: str | Format,
+    ) -> list[str]: ...
+
     def show_options(
         self,
         global_: bool = False,
@@ -1332,7 +1372,9 @@ class OptionsMixin(CmdMixin):
         include_hooks: bool | None = None,
         include_inherited: bool | None = None,
         quiet: bool | None = None,
-    ) -> ExplodedComplexUntypedOptionsDict:
+        *,
+        format_string: str | Format | None = None,
+    ) -> ExplodedComplexUntypedOptionsDict | list[str]:
         """Return all options for the target.
 
         Parameters
@@ -1351,17 +1393,30 @@ class OptionsMixin(CmdMixin):
             Suppress errors silently (``-q`` flag).
 
             .. versionadded:: 0.56
+        format_string : str or Format, optional
+            Template tmux expands once for each option (``-F`` flag), with
+            ``#{option_name}``, ``#{option_value}``, ``#{option_is_user}``
+            and ``#{option_array_key}`` among its variables. An array option
+            gives one line for each item. The lines are returned as tmux
+            printed them instead of a dict. Requires tmux 3.8.
+
+            .. versionadded:: 0.71
 
         Returns
         -------
-        ExplodedComplexUntypedOptionsDict
+        ExplodedComplexUntypedOptionsDict or list[str]
             Dictionary with all options, arrays exploded and built-in values
             converted. User options (names beginning with ``@``) remain strings.
+            With *format_string*, the formatted lines.
 
         Raises
         ------
         :exc:`exc.OptionError`, :exc:`exc.UnknownOption`,
         :exc:`exc.InvalidOption`, :exc:`exc.AmbiguousOption`
+        :exc:`exc.VersionTooLow`
+            *format_string* is given and the tmux server is older than 3.8.
+        :exc:`exc.LibTmuxException`
+            *format_string* is given and tmux cannot list the options.
 
         Examples
         --------
@@ -1371,7 +1426,29 @@ class OptionsMixin(CmdMixin):
 
         >>> 'buffer-limit' in options
         True
+
+        Choose the fields with a template on tmux 3.8 and later:
+
+        >>> from libtmux.common import has_gte_version
+        >>> if has_gte_version("3.8"):
+        ...     _ = session.set_option("@owner", "ci")
+        ...     lines = session.show_options(
+        ...         format_string="#{option_name}=#{option_value}"
+        ...     )
+        ...     assert "@owner=ci" in lines
         """
+        if format_string is not None:
+            capabilities.require(self, "show-options-format")
+            proc = self._show_options_raw(
+                global_=global_,
+                scope=scope,
+                include_hooks=include_hooks,
+                include_inherited=include_inherited,
+                quiet=quiet,
+                format_string=format_string,
+            )
+            raise_if_stderr(proc, "show-options")
+            return proc.stdout
         return self._show_options(
             global_=global_,
             scope=scope,
