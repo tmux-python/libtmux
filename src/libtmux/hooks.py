@@ -884,10 +884,15 @@ class HooksMixin(CmdMixin):
 
         tmux runs the hook *name*, when one is set, and wakes each
         :meth:`Server.wait_for_event() <libtmux.Server.wait_for_event>` call
-        waiting for *name*. The event carries the object it was fired on: a
-        pane reports itself with its window and session as ``pane``,
-        ``window`` and ``session``; a window or session reports its active
-        pane. An event nobody is waiting for is not kept.
+        waiting for *name*. An event nobody is waiting for is not kept.
+
+        The event carries the object it was fired on as ``pane``, ``window``
+        and ``session``: a pane reports itself with its window and session,
+        a window reports its active pane, and a session its current window
+        and that window's active pane. A :class:`~libtmux.Server` names no
+        object, so tmux fires for its current session instead: the session
+        of the pane this process runs in, or else the most recently active
+        one. On a server with no session the event carries no object.
 
         Wraps ``$ tmux set-hook -E <name>``. On a pane, window or session,
         ``has-session`` runs first in the same tmux command, because

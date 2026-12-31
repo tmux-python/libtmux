@@ -313,6 +313,11 @@ carries the pane, window and session it was fired on. This needs tmux 3.8:
 ...     assert session.show_option("@last-deploy") == "done"
 ```
 
+Firing on a pane, window or session that no longer exists raises
+{exc}`~libtmux.exc.TmuxObjectDoesNotExist`, and nothing fires. A
+{class}`~libtmux.Server` names no object, so an event fired on one goes to
+the session tmux treats as current.
+
 ## tmux version compatibility
 
 Options and hooks need a reasonably recent tmux, and a few specific hooks
