@@ -23,6 +23,7 @@ import uuid
 from libtmux import exc
 from libtmux.capabilities import ServerCapabilities
 from libtmux.common import _program_argv
+from libtmux.server import _quote_command_arg
 
 if t.TYPE_CHECKING:
     from libtmux.server import Server
@@ -35,6 +36,19 @@ _STATE = _FIELDS + "|#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}"
 # announces itself first and replies at once on every release.
 _ANNOUNCE = ("display-message", "-p", "LIBTMUX_OBSERVING", ";")
 _FORMAT_ESCAPES = b"|&;<>(){}$`\\\"'*?[# =%\n\t"
+
+
+def _command(*words: str) -> str:
+    """Join *words* into one tmux command that tmux parses back to *words*.
+
+    tmux's command parser is not a shell. It reads a leading ``%`` as a
+    condition, and inside quotes it drops the indentation or comment after
+    a newline. Shell quoting protects neither.
+    """
+    command = " ".join(map(_quote_command_arg, words))
+    # With signed char, tmux reads a raw 0xff as EOF. The parser decodes
+    # the octal escape after reading the input.
+    return os.fsdecode(os.fsencode(command).replace(b"\xff", rb"\377"))
 
 
 def _capture_bytes(output: bytes, marker: str) -> bytes:
@@ -865,15 +879,13 @@ class Program:
                 self._await_waiter(successor, "pane-created", deadline, cancel)
                 command = (
                     f"wait-for -E -w client-{previous.process.pid} pane-created ; "
-                    + shlex.join(
-                        (
-                            "send-keys",
-                            "-l",
-                            "-t",
-                            self.pane_id,
-                            "--",
-                            text + ("\r" if enter else ""),
-                        )
+                    + _command(
+                        "send-keys",
+                        "-l",
+                        "-t",
+                        self.pane_id,
+                        "--",
+                        text + ("\r" if enter else ""),
                     )
                 )
                 self._guarded(command, deadline, cancel, live_only=True)
@@ -1275,8 +1287,8 @@ def _start_program(
         observer.until(lambda: bool(observer.frames()), deadline, cancel)
         job._await_waiter(observer, "pane-died", deadline, cancel)
         _check(deadline, cancel)
-        launch = shlex.join(
-            ("respawn-pane", "-t", job.pane_id, *launch_options, "--", *arguments)
+        launch = _command(
+            "respawn-pane", "-t", job.pane_id, *launch_options, "--", *arguments
         )
         launch += " ; " + shlex.join(
             ("display-message", "-p", "-t", job.pane_id, "LIBTMUX_SPAWN|#{pane_pid}")

@@ -20,6 +20,7 @@ import pytest
 from libtmux import exc, program
 from libtmux._internal.support.capabilities import capability_since
 from libtmux.common import has_gte_version
+from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -164,6 +165,85 @@ def test_run_program_runs_a_lone_program_without_a_shell(
     assert (result.exit.exit_status, result.exit.exit_signal) == (7, None)
     assert result.screen.text == "0"
     assert session.cmd("list-panes", "-s", "-F", "#{pane_id}").stdout == before
+
+
+# Words tmux's command parser reads as syntax, grouped by the rule they meet.
+PARSER_WORDS: dict[str, tuple[str, ...]] = {
+    # A leading % opens a condition unless the word is all % and digits.
+    "condition": ("%s", "%if", "%endif", "%hidden", "%1", "%%", "100%"),
+    # Characters a shell quoter leaves bare.
+    "shell-safe": ("@a", "+b", "=c", "A=1", ":d", ",e", ".f", "/g", "-h", "--"),
+    # A comment, a tilde, a brace or a separator at the start of a word.
+    "word-start": (
+        "#c",
+        "#{pane_id}",
+        "~",
+        "~root",
+        "{",
+        "}",
+        "{a}",
+        ";",
+        "a;",
+        r"\;",
+    ),
+    # Variables, quotes and escapes inside a word.
+    "expansion": (
+        "$HOME",
+        "${HOME}",
+        "it's",
+        'say "hi"',
+        r"back\slash",
+        "\\",
+        "two words",
+        "tab\there",
+        "",
+    ),
+    # A quoted newline drops the indentation, comment or backslash beside it.
+    "newline": ("line\n  indented", "a\n#comment\nb", "a\\\nb", "\n"),
+    # A raw 0xff byte reads as the end of the command.
+    "byte-0xff": (os.fsdecode(b"a\xffb"),),
+}
+
+
+@requires_events
+@pytest.mark.parametrize("words", PARSER_WORDS.values(), ids=PARSER_WORDS.keys())
+def test_run_program_passes_parser_syntax_as_arguments(
+    session: Session, tmp_path: pathlib.Path, words: tuple[str, ...]
+) -> None:
+    """Each argument reaches the program byte for byte through tmux's parser."""
+    received = tmp_path / "argv"
+    record = (
+        "import os, sys; "
+        "open(sys.argv[1], 'wb').write(b'\\0'.join(map(os.fsencode, sys.argv[2:])))"
+    )
+
+    result = session.run_program([sys.executable, "-c", record, str(received), *words])
+
+    assert result.exit.exit_status == 0
+    assert received.read_bytes().split(b"\0") == [os.fsencode(word) for word in words]
+
+
+@requires_events
+@pytest.mark.parametrize("words", PARSER_WORDS.values(), ids=PARSER_WORDS.keys())
+def test_send_text_passes_parser_syntax_as_input(
+    session: Session, tmp_path: pathlib.Path, words: tuple[str, ...]
+) -> None:
+    """Each text reaches the terminal byte for byte through tmux's parser."""
+    received = tmp_path / "received"
+    expected = os.fsencode("".join(words)) + b"\r"
+    job = session.start_program(
+        ["/bin/sh", "-c", 'stty raw -echo && exec cat > "$1"', "sh", str(received)]
+    )
+    try:
+        retry_until(received.exists)
+        for word in words:
+            job.send_text(word)
+        job.send_text("", enter=True)
+        retry_until(lambda: len(received.read_bytes()) >= len(expected), raises=False)
+        assert received.read_bytes() == expected
+    finally:
+        job.terminate()
+        job.cleanup()
 
 
 @requires_events
