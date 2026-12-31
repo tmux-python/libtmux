@@ -85,6 +85,14 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### Context cleanup after a socket change or server restart (#995)
+
+Changing sockets or restarting tmux during a `with` block no longer
+risks closing an unrelated session, window or pane. If the block and
+its cleanup both fail, the caller receives the original exception.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
