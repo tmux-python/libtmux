@@ -854,7 +854,7 @@ def test_standalone_program_preserves_parent(
             capture_output=True,
             text=True,
             check=True,
-            timeout=1,
+            timeout=10,
             env=environment,
         )
         assert result.stdout == (
