@@ -105,8 +105,14 @@ $ python examples/owned_program.py
 Pass a program and its arguments. Arguments keep spaces, empty strings,
 shell metacharacters and literal dollar signs, and a one-element list runs the
 program with no arguments. To use shell syntax, pass an explicit shell
-invocation such as `["sh", "-c", "printf hello"]`. See
-{doc}`/topics/program_arguments`.
+invocation such as `["sh", "-c", "printf hello"]`. tmux's client sends a
+command in one message of at most 16384 bytes
+([3.3a](https://github.com/tmux/tmux/blob/3.3a/client.c#L367-L375),
+[3.8](https://github.com/tmux/tmux/blob/3.8/client.c#L369-L377)), so arguments
+or `send_text` input too large for it raise
+{exc}`~libtmux.exc.LibTmuxException` ending in tmux's own words, such as
+`command too long`, with no pane left behind and a running program untouched.
+See {doc}`/topics/program_arguments`.
 
 The handle's operations have separate effects:
 
