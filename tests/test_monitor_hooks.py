@@ -271,9 +271,11 @@ def test_set_format_monitor_rejects_a_malformed_name_or_target(
         msg = "a malformed monitor reached subprocess.Popen"
         raise AssertionError(msg)
 
-    monkeypatch.setattr(subprocess, "Popen", refuse_spawn)
-    with pytest.raises(ValueError, match=message):
-        pane.set_format_monitor(name, "#{pane_in_mode}", what=what)
+    # Undo the patch before teardown: the fixture needs a client to stop the server.
+    with monkeypatch.context() as patched:
+        patched.setattr(subprocess, "Popen", refuse_spawn)
+        with pytest.raises(ValueError, match=message):
+            pane.set_format_monitor(name, "#{pane_in_mode}", what=what)
 
 
 @needs_native
