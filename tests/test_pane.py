@@ -1754,8 +1754,8 @@ DISPLAY_POPUP_CASES: list[DisplayPopupCase] = [
     DisplayPopupCase(
         test_id="no_keys_v36",
         kwargs={"no_keys": True},
-        min_tmux_version="3.6",
-        removed_tmux_version="3.9",
+        min_tmux_version=capabilities.capability_since("display-popup-no-keys"),
+        removed_tmux_version=capabilities.capability_until("display-popup-no-keys"),
     ),
 ]
 
