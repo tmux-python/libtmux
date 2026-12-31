@@ -236,18 +236,45 @@ def test_unset_format_monitor_keeps_the_hook_command(session: Session) -> None:
     assert "@watch" not in pane.show_options()
 
 
-@needs_native
-def test_show_format_monitors_raises_for_a_missing_pane(session: Session) -> None:
-    """A scope tmux cannot list raises instead of reading as no monitors."""
-    pane = _window(session).split(attach=False)
-    pane.kill()
+def removed(kind: str, session: Session) -> Pane | Window | Session:
+    """Return a pane or window of *session*, or *session* itself, after killing it."""
+    if kind == "pane":
+        pane = _window(session).split(attach=False)
+        pane.kill()
+        return pane
+    if kind == "window":
+        window = session.new_window(attach=False)
+        window.kill()
+        return window
+    session.kill()
+    return session
 
-    with pytest.raises(exc.LibTmuxException, match="no such pane"):
-        pane.show_format_monitors()
-    with pytest.raises(exc.LibTmuxException, match="no such pane"):
-        pane.show_hooks(format_string="#{option_name}")
-    with pytest.raises(exc.LibTmuxException, match="no such pane"):
-        pane.show_options(format_string="#{option_name}")
+
+@needs_native
+@pytest.mark.parametrize("kind", ["pane", "window", "session"])
+def test_monitors_and_listings_raise_for_an_object_that_is_gone(
+    kind: str,
+    session: Session,
+    control_mode: t.Callable[[], ControlMode],
+) -> None:
+    """A scope tmux cannot find raises, and no live scope is changed or read."""
+    server = session.server
+    target = removed(kind, server.new_session(session_name="owned"))
+    calls: list[t.Callable[[], object]] = [
+        lambda: target.set_format_monitor("@watch", "#{pane_id}", "display-message x"),
+        lambda: target.unset_format_monitor("@watch"),
+        target.show_format_monitors,
+        lambda: target.show_hooks(format_string="#{option_name}"),
+        lambda: target.show_options(format_string="#{option_name}"),
+    ]
+    before = [hooks_and_options(live) for live in server.sessions]
+
+    with control_mode():
+        for call in calls:
+            with pytest.raises(exc.LibTmuxException, match=f"no such {kind}: "):
+                call()
+
+    assert [hooks_and_options(live) for live in server.sessions] == before
 
 
 @pytest.mark.parametrize(
@@ -295,20 +322,6 @@ def test_fire_event_rejects_a_name_without_at(session: Session) -> None:
     """A user event needs an ``@`` name, and tmux says so."""
     with pytest.raises(exc.LibTmuxException, match="event name must start with @"):
         session.fire_event("deployed")
-
-
-def removed(kind: str, session: Session) -> Pane | Window | Session:
-    """Return a pane or window of *session*, or *session* itself, after killing it."""
-    if kind == "pane":
-        pane = _window(session).split(attach=False)
-        pane.kill()
-        return pane
-    if kind == "window":
-        window = session.new_window(attach=False)
-        window.kill()
-        return window
-    session.kill()
-    return session
 
 
 @needs_native
