@@ -68,6 +68,25 @@ client as a native `send-keys` command from the calling terminal.
 A {ref}`mouse binding <forward-binding-events>` can forward a click to the
 pane under the pointer without moving keyboard focus.
 
+#### Format monitors, user events and event waits (#1035)
+
+On tmux 3.8 and later,
+{meth}`~libtmux.hooks.HooksMixin.set_format_monitor` has tmux run a hook when
+a format such as `#{pane_in_mode}` changes. tmux samples the format once a
+second, so a change that reverts between two samples is missed (see
+{ref}`format-monitors`). {meth}`~libtmux.hooks.HooksMixin.fire_event` fires
+an event you name, and {meth}`~libtmux.Server.wait_for_event` blocks until an
+event fires, with an optional `filter` and `timeout`, and returns the event's
+keys (see {ref}`event-waits`). An older tmux server raises
+{exc}`~libtmux.exc.VersionTooLow` before the command is sent.
+
+#### Templates for option and hook listings (#1035)
+
+{meth}`~libtmux.options.OptionsMixin.show_options` and
+{meth}`~libtmux.hooks.HooksMixin.show_hooks` accept `format_string` on tmux
+3.8 and later and return {ref}`the lines tmux formats <listing-templates>`
+instead of a dict.
+
 ### Fixes
 
 #### Failed sends skip Enter (#948)
