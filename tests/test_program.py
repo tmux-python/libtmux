@@ -249,6 +249,55 @@ def test_send_text_passes_parser_syntax_as_input(
         job.cleanup()
 
 
+#: One argument of this size is more than tmux's client sends in a command.
+MAX_IMSGSIZE = 16384
+
+
+@requires_events
+@pytest.mark.parametrize("entrypoint", ["start_program", "run_program"])
+def test_oversized_argv_names_the_cause_and_leaves_no_pane(
+    session: Session, entrypoint: str
+) -> None:
+    """Arguments tmux's client refuses raise its words and leave no pane.
+
+    The client refuses a command whose arguments, each with its terminator,
+    exceed ``MAX_IMSGSIZE`` less the command's header:
+
+    - https://github.com/tmux/tmux/blob/3.3a/client.c#L367-L375
+    - https://github.com/tmux/tmux/blob/3.3a/compat/imsg.h#L28
+    - https://github.com/tmux/tmux/blob/3.8/client.c#L369-L377
+    - https://github.com/tmux/tmux/blob/3.8/compat/imsg.h#L30
+    """
+    server = session.server
+    before = [pane.pane_id for pane in server.panes]
+
+    with pytest.raises(exc.LibTmuxException, match="command too long") as caught:
+        getattr(session, entrypoint)(["/bin/sh", "-c", "exit 3", "a" * MAX_IMSGSIZE])
+
+    failure = t.cast("program._FailureEvidence", caught.value)
+    recovery = failure.owner.recovery
+    assert [pane.pane_id for pane in server.panes] == before
+    assert failure.cleanup_errors == ()
+    assert (recovery.pane_state, recovery.cleanup_pending) == ("removed", False)
+
+
+@requires_events
+def test_oversized_input_names_the_cause_and_keeps_the_program(
+    session: Session,
+) -> None:
+    """Input tmux's client refuses raises its words; the program runs on."""
+    job = session.start_program(["/bin/sh", "-c", "read line; exit 5"])
+    try:
+        with pytest.raises(exc.LibTmuxException, match="command too long"):
+            job.send_text("y" * MAX_IMSGSIZE)
+
+        job.send_text("", enter=True)
+        assert job.wait().exit_status == 5
+    finally:
+        job.terminate()
+        job.cleanup()
+
+
 @requires_events
 @pytest.mark.parametrize("fault", ["client-cannot-start", "server-rejects"])
 def test_launch_tmux_never_ran_leaves_no_pane(

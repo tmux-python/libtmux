@@ -243,6 +243,20 @@ class _Command(tuple[str, ...]):
         return "<program client command>"
 
 
+def _reason(error: BaseException) -> str:
+    """Return *error* as text, with what tmux wrote to its stderr.
+
+    A client's exit status does not say why tmux refused a command.
+    """
+    reason = str(error)
+    stderr = getattr(error, "stderr", None)
+    if isinstance(error, subprocess.CalledProcessError) and isinstance(stderr, bytes):
+        said = stderr.decode(errors="backslashreplace").strip()
+        if said:
+            reason = f"{reason.rstrip('.')}: {exc._escape_control_chars(said)}"
+    return reason
+
+
 def _read_cleanup_errors(error: BaseException) -> tuple[BaseException, ...]:
     raw = error.__dict__.get("cleanup_errors")
     if isinstance(raw, tuple):
@@ -670,7 +684,7 @@ class Program:
         elif isinstance(error, concurrent.futures.CancelledError):
             failure = ProgramCancelled(str(error))
         else:
-            failure = ProgramFailure(str(error))
+            failure = ProgramFailure(_reason(error))
         failure.__dict__.update(
             {
                 "last_observation": self._result,
