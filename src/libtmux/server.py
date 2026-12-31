@@ -1102,12 +1102,8 @@ class Server(
         ):
             return
 
-        server = self
-        if not self.socket_path or self._resolved_socket_address() != path:
-            # A named socket follows TMUX_TMPDIR. An existing handle must not.
-            server = copy.copy(self)
-            server.socket_name = None
-            server.socket_path = path
+        # A named socket follows TMUX_TMPDIR. An existing handle must not.
+        server = self._at_socket(path)
         condition = (
             f"#{{==:#{{pid}}:#{{start_time}}:#{{{kind}_id}},{pid}:{start}:{target}}}"
         )

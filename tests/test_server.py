@@ -4099,6 +4099,36 @@ def test_context_exit_keeps_creation_socket(
     assert not owner.has_session("temporary")
 
 
+@pytest.mark.parametrize("kind", ["session", "window", "pane"])
+def test_context_exit_follows_the_client_to_its_socket(
+    tmp_path: pathlib.Path, kind: str
+) -> None:
+    """A tmux wrapper can keep its sockets where libtmux does not look."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    client = tmp_path / "tmux"
+    client.write_text(
+        f'#!/bin/sh\nTMUX_TMPDIR={shlex.quote(str(tmp_path))} exec {binary} "$@"\n',
+        encoding="utf-8",
+    )
+    client.chmod(0o700)
+    server = Server(socket_name="wrapped", config_file=os.devnull, tmux_bin=str(client))
+    seed = server.new_session("seed")
+    try:
+        created: Session | Window | Pane
+        if kind == "session":
+            created = server.new_session("temporary")
+        elif kind == "window":
+            created = seed.new_window(window_name="temporary")
+        else:
+            created = seed.active_window.split()
+        with created:
+            pass
+        assert len(server.sessions) == len(server.windows) == len(server.panes) == 1
+    finally:
+        server.kill()
+
+
 def test_context_exit_ignores_unrelated_listing_fields(
     server: Server,
     tmp_path: pathlib.Path,
