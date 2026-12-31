@@ -213,6 +213,10 @@ class Session(
     default_hook_scope: OptionScope | None = None
     server: Server
 
+    def _event_target(self) -> str | None:
+        """Return this session: an event fired on it carries it."""
+        return self.session_id
+
     def __enter__(self) -> Self:
         """Enter the context, returning self.
 

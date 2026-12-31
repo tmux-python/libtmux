@@ -875,6 +875,10 @@ class HooksMixin(CmdMixin):
                 monitors.append(FormatMonitor(name, what, monitored, int(fire_count)))
         return monitors
 
+    def _event_target(self) -> str | None:
+        """Return the ID of the object an event is fired on, or None for no target."""
+        return None
+
     def fire_event(self, name: str) -> Self:
         """Fire a user event, which tmux delivers at once.
 
@@ -885,7 +889,10 @@ class HooksMixin(CmdMixin):
         ``window`` and ``session``; a window or session reports its active
         pane. An event nobody is waiting for is not kept.
 
-        Wraps ``$ tmux set-hook -E <name>``.
+        Wraps ``$ tmux set-hook -E <name>``. On a pane, window or session,
+        ``has-session`` runs first in the same tmux command, because
+        ``set-hook -E`` accepts a target that is gone and then fires for
+        another session.
 
         Parameters
         ----------
@@ -897,6 +904,8 @@ class HooksMixin(CmdMixin):
         ------
         :exc:`~libtmux.exc.VersionTooLow`
             The tmux server is older than 3.8. Nothing is fired.
+        :exc:`~libtmux.exc.TmuxObjectDoesNotExist`
+            The pane, window or session no longer exists. Nothing is fired.
         :exc:`~libtmux.exc.LibTmuxException`
             tmux rejects the event, as it does a name without ``@``.
 
@@ -911,6 +920,15 @@ class HooksMixin(CmdMixin):
         .. versionadded:: 0.71
         """
         capabilities.require(self, "native-events")
-        proc = self.cmd("set-hook", "-E", escape_trailing_separator(_literal(name)))
+        event = escape_trailing_separator(_literal(name))
+        target = self._event_target()
+        if target is None:
+            proc = self.cmd("set-hook", "-E", event)
+        else:
+            # set-hook accepts a target that is gone. has-session fails on
+            # one, and tmux then drops the rest of the sequence.
+            proc = self.cmd(
+                "has-session", ";", "set-hook", "-t", target, "-E", event, target=target
+            )
         raise_if_stderr(proc, "set-hook")
         return self

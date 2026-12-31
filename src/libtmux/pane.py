@@ -239,6 +239,10 @@ class Pane(
         """Return this pane: a format monitor set on it samples it by default."""
         return self.pane_id or ""
 
+    def _event_target(self) -> str | None:
+        """Return this pane: an event fired on it carries it."""
+        return self.pane_id
+
     def __enter__(self) -> Self:
         """Enter the context, returning self.
 
