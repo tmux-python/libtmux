@@ -30,6 +30,9 @@ if t.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _FIELDS = "#{pid}|#{start_time}|#{window_id}|#{pane_id}|#{window_name}"
 _STATE = _FIELDS + "|#{pane_dead}|#{pane_dead_status}|#{pane_dead_signal}"
+# tmux 3.9 holds a waiting command's reply until the wait ends, so an observer
+# announces itself first and replies at once on every release.
+_ANNOUNCE = ("display-message", "-p", "LIBTMUX_OBSERVING", ";")
 _FORMAT_ESCAPES = b"|&;<>(){}$`\\\"'*?[# =%\n\t"
 
 
@@ -591,6 +594,22 @@ class Program:
             raise ValueError(msg)
         return fields
 
+    def _await_waiter(
+        self, client: _Client, event: str, deadline: float, cancel: threading.Event
+    ) -> None:
+        """Block until tmux lists *client* among the waiters for *event*."""
+        name = f"client-{client.process.pid}".encode()
+        client.until(
+            lambda: (
+                name
+                in self._run(
+                    ("wait-for", "-E", "-l", event), deadline, cancel
+                ).splitlines()
+            ),
+            deadline,
+            cancel,
+        )
+
     def _generation_alive(self, deadline: float, cancel: threading.Event) -> None:
         generation = self._generation
         if generation is None or generation.closed:
@@ -826,6 +845,7 @@ class Program:
                 (
                     *self._prefix,
                     "-C",
+                    *_ANNOUNCE,
                     "wait-for",
                     "-E",
                     "-F",
@@ -840,6 +860,7 @@ class Program:
             )
             try:
                 successor.until(lambda: bool(successor.frames()), deadline, cancel)
+                self._await_waiter(successor, "pane-created", deadline, cancel)
                 command = (
                     f"wait-for -E -w client-{previous.process.pid} pane-created ; "
                     + shlex.join(
@@ -1243,6 +1264,7 @@ def _start_program(
         job._guarded(settings, deadline, cancel)
         predicate = "#{==:#{pane}," + job.pane_id + "}"
         exit_args = (
+            *_ANNOUNCE,
             "wait-for",
             "-E",
             "-F",
@@ -1259,6 +1281,7 @@ def _start_program(
         observer = _Client((*job._prefix, "-C", *exit_args), client_environment)
         job._exit = observer
         observer.until(lambda: bool(observer.frames()), deadline, cancel)
+        job._await_waiter(observer, "pane-died", deadline, cancel)
         _check(deadline, cancel)
         launch = shlex.join(
             ("respawn-pane", "-t", job.pane_id, *launch_options, "--", *arguments)
@@ -1276,14 +1299,23 @@ def _start_program(
             (*job._prefix, "-C", *launch_arguments), client_environment
         )
         job._generation = generation
-        # Admission, respawn, PID receipt and registration follow the if-shell frame.
-        generation.until(lambda: len(generation.frames()) >= 5, deadline, cancel)
+        # The PID receipt follows admission and respawn; a refusal ends the reply.
+        generation.until(
+            lambda: any(
+                line.startswith((b"LIBTMUX_SPAWN|", b"LIBTMUX_PROGRAM_REFUSED"))
+                for frame in generation.frames()
+                for line in frame
+            ),
+            deadline,
+            cancel,
+        )
         if (
             b"LIBTMUX_PROGRAM_REFUSED" in job._generation.output
             or b"LIBTMUX_SPAWN|" not in job._generation.output
         ):
             msg = "program launch ownership was refused"
             raise ValueError(msg)  # noqa: TRY301
+        job._await_waiter(generation, "pane-created", deadline, cancel)
         job._launched = True
         job._generation_alive(deadline, cancel)
     except BaseException as error:  # noqa: BLE001
