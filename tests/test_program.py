@@ -18,6 +18,7 @@ import uuid
 import pytest
 
 from libtmux import exc, program
+from libtmux._internal.support.capabilities import capability_since
 from libtmux.common import has_gte_version
 
 if t.TYPE_CHECKING:
@@ -28,8 +29,10 @@ if t.TYPE_CHECKING:
     from libtmux.session import Session
 
 
+OWNED_SINCE = capability_since("program-owned")
 requires_events = pytest.mark.skipif(
-    not has_gte_version("3.8"), reason="native program observers require tmux 3.8"
+    not has_gte_version(OWNED_SINCE),
+    reason="native program observers require tmux 3.8",
 )
 
 
@@ -867,13 +870,18 @@ def test_standalone_program_preserves_parent(
         )
 
 
-@pytest.mark.skipif(has_gte_version("3.8"), reason="exercise the older-daemon refusal")
-def test_program_version_gate_precedes_creation(session: Session) -> None:
+@pytest.mark.skipif(
+    has_gte_version(OWNED_SINCE), reason="exercise the older-daemon refusal"
+)
+@pytest.mark.parametrize("entrypoint", ["start_program", "run_program"])
+def test_program_version_gate_precedes_creation(
+    session: Session, entrypoint: str
+) -> None:
     """Refuse unsupported jobs before changing the older daemon."""
-    before = session.cmd("list-windows", "-F", "#{window_id}").stdout
-    with pytest.raises(exc.LibTmuxException, match=r"tmux 3\.8"):
-        session.start_program([sys.executable, "-c", "raise SystemExit(7)"])
-    assert session.cmd("list-windows", "-F", "#{window_id}").stdout == before
+    before = session.server.cmd("list-panes", "-a", "-F", "#{pane_id}").stdout
+    with pytest.raises(exc.VersionTooLow, match=r"requires tmux 3\.8 or newer"):
+        getattr(session, entrypoint)([sys.executable, "-c", "raise SystemExit(7)"])
+    assert session.server.cmd("list-panes", "-a", "-F", "#{pane_id}").stdout == before
 
 
 @requires_events

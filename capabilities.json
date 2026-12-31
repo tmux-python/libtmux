@@ -294,6 +294,38 @@
           "command": "respawn-window"
         }
       ]
+    },
+    {
+      "id": "program-owned",
+      "name": "Owned programs",
+      "summary": "Start a program in a new pane, wait for its exit status or signal, capture bounded output and remove the pane.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.Session.start_program",
+        "libtmux.Session.run_program"
+      ],
+      "commands": [
+        {
+          "command": "wait-for",
+          "flags": [
+            "-E",
+            "-F",
+            "-l",
+            "-w"
+          ]
+        },
+        {
+          "command": "new-window",
+          "flags": [
+            "-E"
+          ]
+        },
+        {
+          "command": "respawn-pane"
+        }
+      ]
     }
   ],
   "workarounds": []

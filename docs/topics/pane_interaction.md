@@ -86,9 +86,10 @@ This example cancels observation, then sends input and waits again:
 {meth}`~libtmux.Server.capabilities` reads the connected daemon's version and
 identity. Its {class}`~libtmux.capabilities.ServerCapabilities` report exposes
 `features` and `feature("program-owned")`, including the minimum release,
-supported/unsupported/unknown status and reason. Unknown version spellings and
-tmux 3.8 release candidates refuse program creation. A newer client executable
-does not make an older daemon capable. Discovery is synchronous and creates no
+supported/unsupported/unknown status and reason. Below tmux 3.8, and for
+unknown version spellings and 3.8 release candidates, program creation raises
+{exc}`~libtmux.exc.VersionTooLow` before it creates a pane. A newer client
+executable does not make an older daemon capable. Discovery is synchronous and creates no
 session or pane; reports are not cached or accepted as mutation authority.
 
 The [standalone program example](https://github.com/tmux-python/libtmux/blob/master/examples/owned_program.py)

@@ -635,7 +635,8 @@ class Program:
         self, error: BaseException, cleanup_errors: tuple[BaseException, ...] = ()
     ) -> t.NoReturn:
         self._retain_failed_client(error)
-        if isinstance(error, (ProgramFailure, ProgramTimeout, ProgramCancelled)):
+        refusals = (ProgramFailure, ProgramTimeout, ProgramCancelled, exc.VersionTooLow)
+        if isinstance(error, refusals):
             raise error
         cleanup_errors = (*cleanup_errors, *_read_cleanup_errors(error))
         transport_cleanup = error.__dict__.get("cleanup_error")
@@ -1189,7 +1190,8 @@ def _start_program(
         capabilities = ServerCapabilities(int(parent[0]), int(parent[1]), parent[3])
         feature = capabilities.feature("program-owned")
         if feature.status != "supported":
-            raise NotImplementedError(feature.reason)  # noqa: TRY301
+            msg = f"An owned program {feature.reason}"
+            raise exc.VersionTooLow(msg)  # noqa: TRY301
         name = "libtmux-program-" + uuid.uuid4().hex
         parent_guard = (
             "#{&&:#{&&:#{==:#{pid},"

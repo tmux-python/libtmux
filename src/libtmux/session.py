@@ -992,6 +992,9 @@ class Session(
             Invalid arguments or deadline.
         NotImplementedError
             The selected dispatcher cannot provide bounded native observation.
+        libtmux.exc.VersionTooLow
+            The connected tmux is older than 3.8, or its version is not
+            recognized. No pane is created.
         libtmux.exc.LibTmuxException
             Setup, observation or ownership fails; original causes and the
             cleanup owner remain available on the exception.

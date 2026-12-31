@@ -79,6 +79,6 @@ def test_unsupported_version_refuses_before_creation(
 
     before = session.cmd("list-windows", "-F", "#{window_id}").stdout
     monkeypatch.setattr(program.Program, "_run", version_reply)
-    with pytest.raises(exc.LibTmuxException):
+    with pytest.raises(exc.VersionTooLow):
         session.start_program(["/bin/echo", "not admitted"])
     assert session.cmd("list-windows", "-F", "#{window_id}").stdout == before

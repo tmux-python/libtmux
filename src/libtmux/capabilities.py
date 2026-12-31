@@ -3,24 +3,17 @@
 from __future__ import annotations
 
 import dataclasses
-import re
 import typing as t
 
-_FEATURES = {"program-owned": "3.8"}
+from libtmux._internal.support import capabilities as _table
+from libtmux.common import _tmux_version_key
 
 
-def _release(raw: str) -> tuple[int, int, int, int] | None:
-    next_release = re.fullmatch(r"next-(\d+)\.(\d+)", raw)
-    if next_release is not None:
-        next_major, next_minor = map(int, next_release.groups())
-        return next_major, next_minor, 0, 0
-    release = re.fullmatch(r"(\d+)\.(\d+)(?:([a-z])|-rc(\d*))?", raw)
-    if release is None:
+def _release(raw: str) -> tuple[int, ...] | None:
+    try:
+        return _tmux_version_key(raw)
+    except ValueError:
         return None
-    major, minor, patch, candidate = release.groups()
-    if candidate is not None:
-        return int(major), int(minor), 1, int(candidate or 0)
-    return int(major), int(minor), 2, ord(patch) - ord("a") + 1 if patch else 0
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -69,21 +62,23 @@ class ServerCapabilities:
 
     @property
     def features(self) -> tuple[Capability, ...]:
-        """Return immutable decisions for each library feature in the registry."""
-        return tuple(self.feature(name) for name in _FEATURES)
+        """Return immutable decisions for each capability libtmux publishes."""
+        return tuple(self.feature(entry.id) for entry in _table.CAPABILITIES)
 
     def feature(self, name: str) -> Capability:
         """Return a decision, raising ``KeyError`` for an unregistered feature."""
-        since = _FEATURES[name]
-        have, minimum = _release(self.version), _release(since)
-        assert minimum is not None
+        since = _table.capability_since(name)
+        have, minimum = _release(self.version), _tmux_version_key(since)
         if have is None:
             return Capability(
                 name, since, "unknown", f"unrecognized daemon version {self.version!r}"
             )
         if have < minimum:
             return Capability(
-                name, since, "unsupported", f"requires connected tmux {since} or newer"
+                name,
+                since,
+                "unsupported",
+                f"requires tmux {since} or newer (daemon {self.version})",
             )
         return Capability(name, since, "supported", f"available on tmux {self.version}")
 
