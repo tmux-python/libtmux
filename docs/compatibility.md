@@ -39,6 +39,12 @@ checks the daemon. Through 3.5a, tmux expects the term directly. From 3.6
 it needs `--` before that term. Both forms preserve the search, so choosing
 the older syntax needs no warning.
 
+{ref}`Format monitors <format-monitors>`, {ref}`user events <user-events>`,
+{ref}`event waits <event-waits>` and {ref}`listing templates
+<listing-templates>` need tmux 3.8 and check the connected daemon the same
+way, at the cost of one round trip for each call. An older daemon raises
+{exc}`~libtmux.exc.VersionTooLow` before the command is sent.
+
 These checks use the portable tmux release in `#{version}`. If a daemon
 reports an operating system version such as `openbsd-8.0` instead, the
 checked calls raise {exc}`~libtmux.exc.VersionTooLow`. Use a portable

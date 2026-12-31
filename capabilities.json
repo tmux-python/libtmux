@@ -255,6 +255,90 @@
           "command": "new-pane"
         }
       ]
+    },
+    {
+      "id": "native-events",
+      "name": "Native event waits",
+      "summary": "Wait for a tmux event, with a filter and the event's payload, and fire user events.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.Server.wait_for_event",
+        "libtmux.hooks.HooksMixin.fire_event"
+      ],
+      "commands": [
+        {
+          "command": "wait-for",
+          "flags": [
+            "-E",
+            "-F",
+            "-v"
+          ]
+        },
+        {
+          "command": "set-hook",
+          "flags": [
+            "-E"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "format-monitor",
+      "name": "Format monitors",
+      "summary": "Sample a tmux format once a second and run a hook or fire an event when it changes.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.hooks.HooksMixin.set_format_monitor",
+        "libtmux.hooks.HooksMixin.unset_format_monitor",
+        "libtmux.hooks.HooksMixin.show_format_monitors"
+      ],
+      "commands": [
+        {
+          "command": "set-hook",
+          "flags": [
+            "-B",
+            "-T",
+            "-u"
+          ]
+        },
+        {
+          "command": "show-hooks",
+          "flags": [
+            "-B",
+            "-F"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "show-options-format",
+      "name": "Formatted option and hook listing",
+      "summary": "Format each listed option or hook with a caller-supplied template.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.options.OptionsMixin.show_options",
+        "libtmux.hooks.HooksMixin.show_hooks"
+      ],
+      "commands": [
+        {
+          "command": "show-options",
+          "flags": [
+            "-F"
+          ]
+        },
+        {
+          "command": "show-hooks",
+          "flags": [
+            "-F"
+          ]
+        }
+      ]
     }
   ],
   "workarounds": []

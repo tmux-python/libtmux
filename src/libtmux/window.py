@@ -226,6 +226,14 @@ class Window(
     default_hook_scope: OptionScope | None = OptionScope.Window
     server: Server
 
+    def _format_monitor_what(self) -> str:
+        """Return this window: a format monitor set on it samples it by default."""
+        return self.window_id or ""
+
+    def _event_target(self) -> str | None:
+        """Return this window: an event fired on it carries it."""
+        return self.window_id
+
     def __enter__(self) -> Self:
         """Enter the context, returning self.
 

@@ -1640,18 +1640,144 @@ class Server(
             if lock or unlock or set_flag:
                 msg = "timeout bounds only an ordinary signal wait"
                 raise ValueError(msg)
-            _ensure_server_cmd_supports_timeout(self)
-            proc = self.cmd("wait-for", *tmux_args, timeout=timeout)
+            proc = self._wait_for(*tmux_args, timeout=timeout)
         elif (set_flag or unlock) and not lock:
             if self._timeout is not None:
                 _ensure_server_cmd_supports_timeout(self)
             proc = self.cmd("wait-for", *tmux_args)
-        elif _should_omit_unbounded_timeout(self):
-            proc = self.cmd("wait-for", *tmux_args)
         else:
-            proc = self.cmd("wait-for", *tmux_args, timeout=None)
+            proc = self._wait_for(*tmux_args, timeout=None)
 
         raise_if_stderr(proc, "wait-for")
+
+    def _wait_for(self, *tmux_args: str, timeout: float | None) -> tmux_cmd:
+        """Run a blocking ``wait-for`` that only an explicit *timeout* bounds.
+
+        :attr:`Server.timeout` does not apply. On expiry the waiting client
+        is killed and reaped, and tmux withdraws its wait.
+        """
+        if timeout is not None:
+            _ensure_server_cmd_supports_timeout(self)
+            return self.cmd("wait-for", *tmux_args, timeout=timeout)
+        if _should_omit_unbounded_timeout(self):
+            return self.cmd("wait-for", *tmux_args)
+        return self.cmd("wait-for", *tmux_args, timeout=None)
+
+    def wait_for_event(
+        self,
+        name: str,
+        *,
+        filter: str | Format | None = None,  # noqa: A002
+        timeout: float | None = None,
+    ) -> dict[str, str]:
+        """Wait for a tmux event and return what it carried.
+
+        tmux fires an event for each of its hooks, such as ``pane-died`` or
+        ``window-renamed``, for each user event from
+        :meth:`~libtmux.hooks.HooksMixin.fire_event`, and for each change a
+        format monitor reports. The wait installs no hook and does not poll.
+
+        An event reaches only the waits that are already registered. Unlike
+        a :meth:`wait_for` channel, tmux does not keep an event for a wait
+        that starts later, so start the wait before the event can fire.
+
+        Wraps ``$ tmux wait-for -E -v [-F filter] <name>``.
+
+        Parameters
+        ----------
+        name : str
+            Hook name, or the ``@`` name of a user event or format monitor.
+        filter : str or Format, optional
+            Format tmux expands for each event of that name; the wait ends at
+            the first event for which it is true (``-F`` flag). It reads the
+            event's own keys: ``"#{==:#{pane},%1}"`` accepts only pane
+            ``%1``. Without it the first event ends the wait.
+        timeout : float, optional
+            Positive finite seconds to wait, or ``None`` (the default) to
+            wait indefinitely, even when :attr:`Server.timeout` is set.
+
+        Returns
+        -------
+        dict[str, str]
+            The event's keys. ``event`` holds its name. An event with a
+            target adds ``session``, ``window`` and ``pane`` as IDs and
+            ``window_index``; one a client caused adds ``client``; a format
+            monitor adds ``value`` and ``last``.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            The tmux server is older than 3.8. No wait is started.
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            No accepted event arrived within *timeout*. The waiting client
+            is killed and reaped, and tmux withdraws the wait.
+        :exc:`~libtmux.exc.LibTmuxException`
+            tmux rejects *name*, or ends the wait before any event of that
+            name.
+        TypeError
+            When *timeout* is neither ``int``, ``float``, nor ``None``.
+        ValueError
+            When *timeout* is non-positive, ``NaN`` or infinite.
+        NotImplementedError
+            When a custom :meth:`Server.cmd` lacks an explicit ``timeout``
+            keyword parameter.
+
+        Notes
+        -----
+        tmux ends a wait the same way when the server exits or another
+        client wakes the waiter. With a *filter* the mapping returned is then
+        the last event tmux reported, which the filter may have rejected:
+        check a key the filter tests when that matters.
+
+        Examples
+        --------
+        >>> import threading
+        >>> from libtmux.common import has_gte_version
+        >>> from libtmux.test.retry import retry_until
+        >>> def announce() -> None:
+        ...     # tmux lists a wait once it is registered.
+        ...     listed = lambda: bool(
+        ...         server.cmd("wait-for", "-E", "-l", "@built").stdout
+        ...     )
+        ...     retry_until(listed)
+        ...     pane.fire_event("@built")
+        >>> if has_gte_version("3.8"):
+        ...     worker = threading.Thread(target=announce)
+        ...     worker.start()
+        ...     event = server.wait_for_event("@built", timeout=5)
+        ...     worker.join()
+        ...     assert event["event"] == "@built"
+        ...     assert event["pane"] == pane.pane_id
+
+        .. versionadded:: 0.71
+        """
+        _validate_timeout(timeout)
+        self._get_daemon().require("native-events")
+
+        tmux_args: tuple[str, ...] = ("-E", "-v")
+        if filter is not None:
+            tmux_args += ("-F", escape_trailing_separator(_format_text(filter)))
+        tmux_args += (escape_trailing_separator(name),)
+
+        proc = self._wait_for(*tmux_args, timeout=timeout)
+        raise_if_stderr(proc, "wait-for")
+
+        # tmux prints every event of that name, the accepted one last. Keys
+        # are in order within an event, so a lower key begins the next one.
+        event: dict[str, str] = {}
+        previous = ""
+        for line in proc.stdout:
+            key, separator, value = line.partition("=")
+            if not separator:
+                continue
+            if key <= previous:
+                event = {}
+            event[key] = value
+            previous = key
+        if not event:
+            msg = f"the wait for {name} ended without an event"
+            raise exc.LibTmuxException(msg, subcommand="wait-for")
+        return event
 
     def bind_key(
         self,
