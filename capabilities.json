@@ -283,6 +283,36 @@
           ]
         }
       ]
+    },
+    {
+      "id": "format-monitor",
+      "name": "Format monitors",
+      "summary": "Sample a tmux format once a second and run a hook or fire an event when it changes.",
+      "since": "3.8",
+      "handling": "refuse",
+      "error": "libtmux.exc.VersionTooLow",
+      "apis": [
+        "libtmux.hooks.HooksMixin.set_format_monitor",
+        "libtmux.hooks.HooksMixin.unset_format_monitor",
+        "libtmux.hooks.HooksMixin.show_format_monitors"
+      ],
+      "commands": [
+        {
+          "command": "set-hook",
+          "flags": [
+            "-B",
+            "-T",
+            "-u"
+          ]
+        },
+        {
+          "command": "show-hooks",
+          "flags": [
+            "-B",
+            "-F"
+          ]
+        }
+      ]
     }
   ],
   "workarounds": []

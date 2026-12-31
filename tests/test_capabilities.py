@@ -248,6 +248,24 @@ GATE_CASES: list[GateCase] = [
         lambda session: _pane(session).fire_event("@built"),
         None,
     ),
+    GateCase(
+        "set_format_monitor",
+        "format-monitor",
+        lambda session: _pane(session).set_format_monitor("@mode", "#{pane_in_mode}"),
+        None,
+    ),
+    GateCase(
+        "unset_format_monitor",
+        "format-monitor",
+        lambda session: _pane(session).unset_format_monitor("@mode"),
+        None,
+    ),
+    GateCase(
+        "show_format_monitors",
+        "format-monitor",
+        lambda session: _pane(session).show_format_monitors(),
+        None,
+    ),
 ]
 
 

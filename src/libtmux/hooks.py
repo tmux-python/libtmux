@@ -19,6 +19,7 @@ All features available in libtmux's minimum supported version (tmux 3.3a):
 - ``command-error`` hook
 
 **tmux 3.8+**:
+- Format monitors: :meth:`~HooksMixin.set_format_monitor`
 - User events: :meth:`~HooksMixin.fire_event`
 
 Bulk Operations API
@@ -34,6 +35,7 @@ import logging
 import re
 import typing as t
 import warnings
+from dataclasses import dataclass
 
 from libtmux._internal.constants import (
     Hooks,
@@ -42,6 +44,7 @@ from libtmux._internal.sparse_array import SparseArray
 from libtmux._internal.support import capabilities
 from libtmux.common import (
     CmdMixin,
+    _format_text,
     _literal,
     escape_trailing_separator,
     raise_if_stderr,
@@ -52,15 +55,60 @@ from libtmux.constants import (
     OptionScope,
     _DefaultOptionScope,
 )
+from libtmux.formats import FORMAT_SEPARATOR
 from libtmux.options import handle_option_error
 
 if t.TYPE_CHECKING:
     from typing import Self
 
+    from libtmux.formats import Format
+
 HookDict = dict[str, str | int]
 HookValues = dict[int, str] | SparseArray[str] | list[str]
 
 logger = logging.getLogger(__name__)
+
+#: What a format monitor samples: the session, one pane or window, or all of them.
+_MONITOR_WHAT = re.compile(r"(?:[%@](?:\*|\d+))?")
+_MONITOR_FIELDS = (
+    "option_name",
+    "hook_monitor_target",
+    "hook_fire_count",
+    "hook_monitor_format",
+)
+
+
+@dataclass(frozen=True)
+class FormatMonitor:
+    """A format monitor, as :meth:`HooksMixin.show_format_monitors` lists it.
+
+    Attributes
+    ----------
+    name : str
+        Name of the hook the monitor runs and of the event it fires. It
+        begins with ``@``.
+    what : str
+        What tmux samples the format for: ``""`` for the session, a pane ID
+        such as ``"%1"``, ``"%*"`` for every pane in the session, a window ID
+        such as ``"@1"``, or ``"@*"`` for every window in the session.
+    format_string : str
+        The format tmux samples.
+    fire_count : int
+        How many changes the monitor has reported since it was set.
+
+    Examples
+    --------
+    >>> FormatMonitor("@in-mode", "%1", "#{pane_in_mode}", 0)
+    FormatMonitor(name='@in-mode', what='%1', format_string='#{pane_in_mode}',
+    fire_count=0)
+
+    .. versionadded:: 0.71
+    """
+
+    name: str
+    what: str
+    format_string: str
+    fire_count: int
 
 
 def _coerce_hook_value(val: object) -> str | int | SparseArray[str] | None:
@@ -511,6 +559,268 @@ class HooksMixin(CmdMixin):
             )
 
         return self
+
+    def _hook_scope_flags(
+        self,
+        global_: bool | None,
+        scope: OptionScope | _DefaultOptionScope | None,
+    ) -> tuple[str, ...]:
+        """Return the ``-g`` and scope flags for a hook command."""
+        if scope is DEFAULT_OPTION_SCOPE:
+            scope = self.default_hook_scope
+        flags: tuple[str, ...] = ("-g",) if global_ else ()
+        if scope is not None and not isinstance(scope, _DefaultOptionScope):
+            flag = HOOK_SCOPE_FLAG_MAP[scope]
+            if flag and flag not in flags:
+                flags += (flag,)
+        return flags
+
+    def _format_monitor_what(self) -> str:
+        """Return what a format monitor set on this object samples by default."""
+        return ""
+
+    def set_format_monitor(
+        self,
+        name: str,
+        format_string: str | Format,
+        command: str | None = None,
+        *,
+        what: str | None = None,
+        when_true: bool = False,
+        global_: bool | None = None,
+        scope: OptionScope | _DefaultOptionScope | None = DEFAULT_OPTION_SCOPE,
+    ) -> Self:
+        """Set a format monitor: tmux samples a format and reports its changes.
+
+        tmux expands *format_string* once a second. When the value differs
+        from the previous sample, it runs the hook *name* and fires the event
+        *name*, which :meth:`Server.wait_for_event() <libtmux.Server.wait_for_event>`
+        can wait for. The first sample only records the value. A change that
+        reverts between two samples is not seen.
+
+        Wraps ``$ tmux set-hook -B <name>:<what>:<format> [command]``.
+
+        Parameters
+        ----------
+        name : str
+            Name of the monitor, beginning with ``@`` and holding no ``:``.
+            Setting a name again replaces its monitor.
+        format_string : str or Format
+            Format tmux samples, such as ``"#{pane_in_mode}"``.
+        command : str, optional
+            tmux command the monitor runs on a change, stored as the hook
+            *name*. A command that expands formats, such as
+            ``display-message``, reads the new and previous value as
+            ``#{hook_value}`` and ``#{hook_last}``. Without a command the
+            hook already stored under *name* is kept, and with none stored
+            the monitor only fires the event.
+        what : str, optional
+            What the format is sampled for: ``""`` for the session, a pane ID
+            such as ``"%1"``, ``"%*"`` for every pane in the session, a
+            window ID such as ``"@1"``, or ``"@*"`` for every window in the
+            session. Defaults to this pane on a :class:`~libtmux.Pane`, this
+            window on a :class:`~libtmux.Window`, and the session otherwise.
+        when_true : bool
+            Report a change only when the new value is true, that is neither
+            empty nor ``0`` (``-T`` flag).
+        global_ : bool, optional
+            Store the monitor with the global hooks (``-g`` flag), as a
+            :class:`~libtmux.Server` does by default. A global monitor
+            samples the server's first session.
+        scope : OptionScope, optional
+            Where the monitor is stored. Defaults to the object's hook scope.
+            A monitor is listed and removed in the scope that holds it.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            The tmux server is older than 3.8. Nothing is set.
+        ValueError
+            *name* or *what* is not in the form above.
+        :exc:`~libtmux.exc.LibTmuxException`
+            tmux rejects the monitor.
+
+        Examples
+        --------
+        >>> from libtmux.common import has_gte_version
+        >>> if has_gte_version("3.8"):
+        ...     _ = pane.set_format_monitor(
+        ...         "@in-mode",
+        ...         "#{pane_in_mode}",
+        ...         "display-message 'mode: #{hook_value}'",
+        ...     )
+        ...     monitor = pane.show_format_monitors()[0]
+        ...     assert monitor.name == "@in-mode"
+        ...     assert monitor.what == pane.pane_id
+        ...     assert monitor.format_string == "#{pane_in_mode}"
+        ...     _ = pane.unset_hook("@in-mode")
+
+        .. versionadded:: 0.71
+        """
+        if what is None:
+            what = self._format_monitor_what()
+        if not name.startswith("@") or ":" in name:
+            msg = "a format monitor name begins with @ and holds no colon"
+            raise ValueError(msg)
+        if _MONITOR_WHAT.fullmatch(what) is None:
+            msg = 'what must be "", a pane ID, "%*", a window ID or "@*"'
+            raise ValueError(msg)
+        capabilities.require(self, "format-monitor")
+
+        flags = self._hook_scope_flags(global_, scope)
+        if when_true:
+            flags += ("-T",)
+        spec = f"{name}:{what}:{_format_text(format_string)}"
+        flags += ("-B", escape_trailing_separator(spec))
+        if command is not None:
+            flags += (escape_trailing_separator(command),)
+
+        raise_if_stderr(self.cmd("set-hook", *flags), "set-hook")
+        return self
+
+    def unset_format_monitor(
+        self,
+        name: str,
+        *,
+        global_: bool | None = None,
+        scope: OptionScope | _DefaultOptionScope | None = DEFAULT_OPTION_SCOPE,
+    ) -> Self:
+        """Remove a format monitor, so tmux stops sampling its format.
+
+        tmux keeps the ``@`` option of that name, which holds the hook
+        command, and a later :meth:`set_format_monitor` without a command
+        runs it again. :meth:`unset_hook` removes the option and the monitor
+        together. Removing a monitor that is not set does nothing.
+
+        Wraps ``$ tmux set-hook -u -B <name>``.
+
+        Parameters
+        ----------
+        name : str
+            Name the monitor was set with.
+        global_ : bool, optional
+            Remove it from the global hooks (``-g`` flag).
+        scope : OptionScope, optional
+            Scope the monitor was set in. Defaults to the object's hook scope.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            The tmux server is older than 3.8. Nothing is removed.
+        :exc:`~libtmux.exc.LibTmuxException`
+            tmux rejects the removal.
+
+        Examples
+        --------
+        >>> from libtmux.common import has_gte_version
+        >>> if has_gte_version("3.8"):
+        ...     _ = window.set_format_monitor("@zoomed", "#{window_zoomed_flag}")
+        ...     _ = window.unset_format_monitor("@zoomed")
+        ...     assert window.show_format_monitors() == []
+
+        .. versionadded:: 0.71
+        """
+        capabilities.require(self, "format-monitor")
+        flags = self._hook_scope_flags(global_, scope)
+        proc = self.cmd("set-hook", *flags, "-u", "-B", escape_trailing_separator(name))
+        raise_if_stderr(proc, "set-hook")
+        return self
+
+    @t.overload
+    def show_format_monitors(
+        self,
+        *,
+        format_string: None = ...,
+        global_: bool | None = ...,
+        scope: OptionScope | _DefaultOptionScope | None = ...,
+    ) -> list[FormatMonitor]: ...
+
+    @t.overload
+    def show_format_monitors(
+        self,
+        *,
+        format_string: str | Format,
+        global_: bool | None = ...,
+        scope: OptionScope | _DefaultOptionScope | None = ...,
+    ) -> list[str]: ...
+
+    def show_format_monitors(
+        self,
+        *,
+        format_string: str | Format | None = None,
+        global_: bool | None = None,
+        scope: OptionScope | _DefaultOptionScope | None = DEFAULT_OPTION_SCOPE,
+    ) -> list[FormatMonitor] | list[str]:
+        """Return the format monitors set in one scope.
+
+        Only the monitors stored in the listed scope are returned: a pane does
+        not list its window's or session's monitors.
+
+        Wraps ``$ tmux show-hooks -B``.
+
+        Parameters
+        ----------
+        format_string : str or Format, optional
+            Template tmux expands once for each monitor (``-F`` flag), with
+            ``#{option_name}``, ``#{hook_monitor_target}``,
+            ``#{hook_monitor_format}``, ``#{hook_fire_count}`` and
+            ``#{hook_fire_time}`` among its variables. The lines are returned
+            as tmux printed them.
+        global_ : bool, optional
+            List the global hooks' monitors (``-g`` flag).
+        scope : OptionScope, optional
+            Scope to list. Defaults to the object's hook scope.
+
+        Returns
+        -------
+        list[FormatMonitor] or list[str]
+            The monitors in name order, or the formatted lines when
+            *format_string* is given.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.VersionTooLow`
+            The tmux server is older than 3.8.
+        :exc:`~libtmux.exc.LibTmuxException`
+            tmux cannot list the scope, as when its pane is gone.
+
+        Examples
+        --------
+        >>> from libtmux.common import has_gte_version
+        >>> if has_gte_version("3.8"):
+        ...     _ = session.set_format_monitor("@windows", "#{session_windows}")
+        ...     assert session.show_format_monitors() == [
+        ...         FormatMonitor("@windows", "", "#{session_windows}", 0)
+        ...     ]
+        ...     assert session.show_format_monitors(
+        ...         format_string="#{option_name} fired #{hook_fire_count}"
+        ...     ) == ["@windows fired 0"]
+        ...     _ = session.unset_hook("@windows")
+
+        .. versionadded:: 0.71
+        """
+        capabilities.require(self, "format-monitor")
+        template = (
+            FORMAT_SEPARATOR.join(f"#{{{field}}}" for field in _MONITOR_FIELDS)
+            if format_string is None
+            else _format_text(format_string)
+        )
+        flags = self._hook_scope_flags(global_, scope)
+        proc = self.cmd(
+            "show-hooks", *flags, "-B", "-F", escape_trailing_separator(template)
+        )
+        raise_if_stderr(proc, "show-hooks")
+        if format_string is not None:
+            return proc.stdout
+
+        monitors: list[FormatMonitor] = []
+        for line in proc.stdout:
+            # The format comes last: it is the one field that can hold anything.
+            fields = line.split(FORMAT_SEPARATOR, len(_MONITOR_FIELDS) - 1)
+            if len(fields) == len(_MONITOR_FIELDS) and fields[2].isdecimal():
+                name, what, fire_count, monitored = fields
+                monitors.append(FormatMonitor(name, what, monitored, int(fire_count)))
+        return monitors
 
     def fire_event(self, name: str) -> Self:
         """Fire a user event, which tmux delivers at once.

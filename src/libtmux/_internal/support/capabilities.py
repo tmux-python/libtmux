@@ -280,6 +280,26 @@ CAPABILITIES: tuple[Capability, ...] = (
         ),
         error="libtmux.exc.VersionTooLow",
     ),
+    Capability(
+        id="format-monitor",
+        name="Format monitors",
+        summary=(
+            "Sample a tmux format once a second and run a hook or fire an "
+            "event when it changes."
+        ),
+        since="3.8",
+        handling="refuse",
+        apis=(
+            "libtmux.hooks.HooksMixin.set_format_monitor",
+            "libtmux.hooks.HooksMixin.unset_format_monitor",
+            "libtmux.hooks.HooksMixin.show_format_monitors",
+        ),
+        commands=(
+            Command("set-hook", ("-B", "-T", "-u")),
+            Command("show-hooks", ("-B", "-F")),
+        ),
+        error="libtmux.exc.VersionTooLow",
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {

@@ -1,4 +1,4 @@
-"""Tests for user events and event waits."""
+"""Tests for format monitors, user events and event waits."""
 
 from __future__ import annotations
 
@@ -7,12 +7,14 @@ import os
 import signal
 import subprocess
 import typing as t
+import uuid
 
 import pytest
 
-from libtmux import exc
+from libtmux import Format, exc
 from libtmux._internal.support.capabilities import capability_since
 from libtmux.common import has_gte_version
+from libtmux.hooks import FormatMonitor
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
@@ -26,12 +28,15 @@ if t.TYPE_CHECKING:
 NATIVE = has_gte_version(capability_since("native-events"))
 needs_native = pytest.mark.skipif(
     not NATIVE,
-    reason="tmux 3.8 adds user events and event waits",
+    reason="tmux 3.8 adds format monitors, user events and event waits",
 )
 needs_older = pytest.mark.skipif(
     NATIVE,
     reason="tmux 3.8 and later run the call",
 )
+
+#: Appends ``value<last,`` to ``@log`` each time a monitor reports a change.
+LOG_CHANGE = 'set-option -g -a -F @log "#{hook_value}<#{hook_last},"'
 
 
 def _window(session: Session) -> Window:
@@ -42,6 +47,37 @@ def _pane(session: Session) -> Pane:
     pane = session.active_pane
     assert pane is not None
     return pane
+
+
+def fire_count(session: Session, name: str) -> int:
+    """Return how many changes the session's monitor *name* has reported."""
+    return next(
+        monitor.fire_count
+        for monitor in session.show_format_monitors()
+        if monitor.name == name
+    )
+
+
+def log(session: Session) -> list[str]:
+    """Return the changes ``LOG_CHANGE`` has recorded, oldest first."""
+    shown = session.server.cmd("show-options", "-g", "-q", "-v", "@log").stdout
+    return "".join(shown).split(",")[:-1]
+
+
+def pass_samples(session: Session, count: int = 2) -> None:
+    """Wait until tmux has sampled every monitor once more.
+
+    tmux samples a monitor once a second and offers no signal for it. The
+    ``@clock`` monitor reports each change of ``@tick``, so two of its reports
+    are a whole period apart.
+    """
+
+    def tick() -> int:
+        session.set_option("@tick", uuid.uuid4().hex)
+        return fire_count(session, "@clock")
+
+    start = tick()
+    retry_until(lambda: tick() >= start + count, 15, interval=0.1)
 
 
 def waiters(server: Server, name: str) -> list[str]:
@@ -89,6 +125,151 @@ def background() -> Iterator[concurrent.futures.ThreadPoolExecutor]:
     """Run a blocking wait beside the test that ends it."""
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         yield executor
+
+
+@needs_native
+def test_format_monitor_runs_its_hook_until_removed(session: Session) -> None:
+    """A monitor is listed, reports a change through its hook, and stops."""
+    session.set_option("@probe", "start")
+    session.set_format_monitor("@watch", "#{@probe}", LOG_CHANGE)
+    session.set_format_monitor("@clock", "#{@tick}")
+
+    assert session.show_format_monitors() == [
+        FormatMonitor("@clock", "", "#{@tick}", 0),
+        FormatMonitor("@watch", "", "#{@probe}", 0),
+    ]
+    assert log(session) == []
+
+    # The first sample only records a value, so wait for it before changing.
+    pass_samples(session)
+    session.set_option("@probe", "changed")
+    retry_until(lambda: log(session) == ["changed<start"], 15)
+
+    assert fire_count(session, "@watch") == 1
+
+    session.unset_format_monitor("@watch")
+    session.set_option("@probe", "after-removal")
+    pass_samples(session)
+
+    assert [monitor.name for monitor in session.show_format_monitors()] == ["@clock"]
+    assert log(session) == ["changed<start"]
+
+
+@needs_native
+def test_format_monitor_when_true_skips_a_false_value(session: Session) -> None:
+    """``when_true`` reports a change to a true value and no other."""
+    session.set_option("@probe", "1")
+    session.set_format_monitor("@truthy", "#{@probe}", LOG_CHANGE, when_true=True)
+    session.set_format_monitor("@clock", "#{@tick}")
+    pass_samples(session)
+
+    session.set_option("@probe", "0")
+    pass_samples(session)
+
+    assert fire_count(session, "@truthy") == 0
+    assert log(session) == []
+
+    session.set_option("@probe", "2")
+    # The previous value is the false one: tmux sampled it and stayed silent.
+    retry_until(lambda: log(session) == ["2<0"], 15)
+
+    assert fire_count(session, "@truthy") == 1
+
+
+@needs_native
+def test_format_monitor_samples_the_object_it_is_set_on(session: Session) -> None:
+    """A monitor defaults to its pane, window or session and stays in that scope."""
+    server = session.server
+    window = _window(session)
+    pane = _pane(session)
+
+    pane.set_format_monitor("@in-mode", "#{pane_in_mode}")
+    window.set_format_monitor("@zoomed", "#{window_zoomed_flag}")
+    session.set_format_monitor("@windows", "#{session_windows}")
+    session.set_format_monitor("@any-mode", Format("#{pane_in_mode}"), what="%*")
+    server.set_format_monitor("@sessions", "#{server_sessions}")
+
+    assert pane.show_format_monitors() == [
+        FormatMonitor("@in-mode", str(pane.pane_id), "#{pane_in_mode}", 0),
+    ]
+    assert window.show_format_monitors() == [
+        FormatMonitor("@zoomed", str(window.window_id), "#{window_zoomed_flag}", 0),
+    ]
+    assert session.show_format_monitors() == [
+        FormatMonitor("@any-mode", "%*", "#{pane_in_mode}", 0),
+        FormatMonitor("@windows", "", "#{session_windows}", 0),
+    ]
+    assert server.show_format_monitors() == [
+        FormatMonitor("@sessions", "", "#{server_sessions}", 0),
+    ]
+    assert session.show_format_monitors(
+        format_string="#{option_name} #{hook_monitor_target} #{hook_fire_count};",
+    ) == ["@any-mode %* 0;", "@windows  0;"]
+
+
+@needs_native
+def test_unset_format_monitor_keeps_the_hook_command(session: Session) -> None:
+    """Removing a monitor keeps its command; setting it again replaces it."""
+    pane = _pane(session)
+    command = "display-message changed"
+
+    pane.set_format_monitor("@watch", "#{pane_in_mode}", command)
+    pane.set_format_monitor("@watch", "#{pane_dead}")
+
+    assert pane.show_format_monitors() == [
+        FormatMonitor("@watch", str(pane.pane_id), "#{pane_dead}", 0),
+    ]
+    assert pane.show_option("@watch") == command
+
+    pane.unset_format_monitor("@watch")
+    pane.unset_format_monitor("@watch")
+
+    assert pane.show_format_monitors() == []
+    assert pane.show_option("@watch") == command
+
+    pane.set_format_monitor("@watch", "#{pane_dead}")
+    pane.unset_hook("@watch")
+
+    assert pane.show_format_monitors() == []
+    assert "@watch" not in pane.show_options()
+
+
+@needs_native
+def test_show_format_monitors_raises_for_a_missing_pane(session: Session) -> None:
+    """A scope tmux cannot list raises instead of reading as no monitors."""
+    pane = _window(session).split(attach=False)
+    pane.kill()
+
+    with pytest.raises(exc.LibTmuxException, match="no such pane"):
+        pane.show_format_monitors()
+
+
+@pytest.mark.parametrize(
+    ("name", "what", "message"),
+    [
+        ("in-mode", "", "name begins with @"),
+        ("@in:mode", "", "name begins with @"),
+        ("@in-mode", "pane", "what must be"),
+        ("@in-mode", "%1:#{pane_id}", "what must be"),
+    ],
+)
+def test_set_format_monitor_rejects_a_malformed_name_or_target(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    what: str,
+    message: str,
+) -> None:
+    """A name or target tmux would split differently raises before any command."""
+    pane = _pane(session)
+
+    def refuse_spawn(*_args: object, **_kwargs: object) -> t.NoReturn:
+        msg = "a malformed monitor reached subprocess.Popen"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(subprocess, "Popen", refuse_spawn)
+    with pytest.raises(ValueError, match=message):
+        pane.set_format_monitor(name, "#{pane_in_mode}", what=what)
 
 
 @needs_native
@@ -145,6 +326,31 @@ def test_wait_for_event_returns_the_matching_event(
         "window_index": window.window_index,
     }
     assert waiters(server, name) == []
+
+
+@needs_native
+def test_wait_for_event_reports_a_format_monitor_change(
+    session: Session,
+    background: concurrent.futures.ThreadPoolExecutor,
+) -> None:
+    """A monitor without a hook still fires its event, with both values."""
+    server = session.server
+    session.set_option("@probe", "start")
+    session.set_format_monitor("@watch", "#{@probe}")
+    session.set_format_monitor("@clock", "#{@tick}")
+    pass_samples(session)
+
+    waiting = background.submit(server.wait_for_event, "@watch", timeout=30)
+    retry_until(lambda: len(waiters(server, "@watch")) == 1, 15)
+    session.set_option("@probe", "changed")
+    event = waiting.result(timeout=30)
+
+    assert event == {
+        "event": "@watch",
+        "last": "start",
+        "session": session.session_id,
+        "value": "changed",
+    }
 
 
 @needs_native
@@ -227,6 +433,20 @@ class Refusal(t.NamedTuple):
 
 
 REFUSALS: list[Refusal] = [
+    Refusal(
+        "set_format_monitor",
+        lambda session, window, pane: pane.set_format_monitor(
+            "@in-mode", "#{pane_in_mode}", "display-message changed"
+        ),
+    ),
+    Refusal(
+        "unset_format_monitor",
+        lambda session, window, pane: pane.unset_format_monitor("@in-mode"),
+    ),
+    Refusal(
+        "show_format_monitors",
+        lambda session, window, pane: window.show_format_monitors(),
+    ),
     Refusal(
         "fire_event",
         lambda session, window, pane: pane.fire_event("@built"),

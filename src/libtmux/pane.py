@@ -235,6 +235,10 @@ class Pane(
     default_hook_scope: OptionScope | None = OptionScope.Pane
     server: Server
 
+    def _format_monitor_what(self) -> str:
+        """Return this pane: a format monitor set on it samples it by default."""
+        return self.pane_id or ""
+
     def __enter__(self) -> Self:
         """Enter the context, returning self.
 
