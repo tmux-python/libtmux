@@ -101,9 +101,10 @@ or size and expand a search term in copy mode.
 {meth}`~libtmux.Session.new_window` documents that tmux 3.9 stores a
 backslash in a window name as written, so `select_existing=True` finds such
 a window; through tmux 3.8 the name reads back doubled and is not found.
-{meth}`~libtmux.hooks.HooksMixin.run_hook` documents that it takes a hook
-name without an index: tmux 3.9 rejects an indexed name, and earlier
-releases run nothing for one.
+{meth}`~libtmux.hooks.HooksMixin.run_hook` and
+{meth}`~libtmux.hooks.HooksMixin.set_hook` with `run=True` document that
+they take a hook name without an index: tmux 3.9 rejects an indexed name,
+and earlier releases run nothing for one.
 
 ### Development
 

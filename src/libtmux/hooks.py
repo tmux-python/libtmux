@@ -142,6 +142,12 @@ class HooksMixin(CmdMixin):
             hook to set, e.g. 'aggressive-resize'
         value : int | str
             hook command.
+        run : bool, optional
+            Run the hook's commands now instead of setting it (``-R`` flag);
+            tmux ignores *value*. Pass the hook name without an index: an
+            indexed name such as ``session-renamed[0]`` raises
+            :exc:`~libtmux.exc.OptionError` from tmux 3.9, and runs nothing
+            on earlier releases.
 
         Raises
         ------
