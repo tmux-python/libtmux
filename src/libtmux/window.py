@@ -689,9 +689,9 @@ class Window(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         attach : bool, optional
             Make new window the current window after creating it, default
             True.
@@ -793,9 +793,9 @@ class Window(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         target : int or str, optional
             Custom *target-pane*.
         start_directory : str, PathLike or Format, optional
@@ -1271,9 +1271,9 @@ class Window(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         shell : str, optional
             Shell command to run in the respawned window.
         start_directory : str, PathLike or Format, optional
@@ -1726,8 +1726,8 @@ class Window(
     ) -> Window:
         """Create new window respective of current window's position.
 
-        ``argv`` accepts a program and at least one argument, without shell
-        expansion. See :doc:`/topics/program_arguments`.
+        ``argv`` accepts a program and its arguments, without shell expansion.
+        See :doc:`/topics/program_arguments`.
 
         See Also
         --------

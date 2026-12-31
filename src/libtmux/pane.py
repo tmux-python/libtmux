@@ -1507,9 +1507,9 @@ class Pane(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         target : optional
             Optional, custom *target-pane*, used by :meth:`Window.split`.
         attach : bool, optional
@@ -1745,9 +1745,9 @@ class Pane(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         target : int or str, optional
             Custom *target-pane*, used by :meth:`Window.new_pane`.
         start_directory : str, PathLike or Format, optional
@@ -2537,9 +2537,9 @@ class Pane(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         shell : str, optional
             Shell command to run in the respawned pane.
         start_directory : str, PathLike or Format, optional

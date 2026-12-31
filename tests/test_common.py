@@ -23,6 +23,7 @@ import libtmux
 import libtmux.common
 from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
+from libtmux._internal.support.capabilities import capability_since
 from libtmux.common import (
     TMUX_MAX_VERSION,
     TMUX_MIN_VERSION,
@@ -530,10 +531,9 @@ def test_program_argv_reaches_client_and_program(
 ) -> None:
     """Preserve argv at both boundaries across every creation/respawn facade."""
     server = session.server
-    connected = server.cmd("display-message", "-p", "#{version}")
-    if entrypoint.startswith("floating") and LooseVersion(
-        connected.stdout[0]
-    ) < LooseVersion("3.7"):
+    if entrypoint.startswith("floating") and not has_gte_version(
+        capability_since("floating-pane")
+    ):
         pytest.skip("floating panes require tmux 3.7")
     binary = shutil.which("tmux")
     assert binary is not None
@@ -631,6 +631,64 @@ def test_program_argv_reaches_client_and_program(
     assert launches[0][launches[0].index("--") :] == ["--", *encoded]
 
 
+@pytest.mark.parametrize("spelling", ["absolute", "path", "leading_dash"])
+@pytest.mark.parametrize("entrypoint", ["window", "respawn_pane"])
+def test_program_argv_lone_program_runs_without_a_shell(
+    entrypoint: str,
+    spelling: str,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A one-element argv becomes the pane's process and gets no arguments."""
+    server = session.server
+    binary = shutil.which("tmux")
+    assert binary is not None
+    assert server.socket_name is not None
+    prefix = [binary, "-L", server.socket_name]
+    child_env = os.environ.copy()
+    child_env.pop("TMUX", None)
+    child_env.pop("TMUX_PANE", None)
+    received = tmp_path / "received.json"
+    # A name the default shell would split, expand and end a command at.
+    name = ("-" if spelling == "leading_dash" else "") + "lone $HOME;"
+    program = tmp_path / name
+    program.write_text(
+        f"#!{sys.executable}\n"
+        "import json,os,pathlib,subprocess,sys\n"
+        f"pathlib.Path({str(received)!r}).write_text("
+        "json.dumps([os.getpid(), sys.argv[1:]]))\n"
+        f"subprocess.run({[*prefix, 'wait-for', '-S', 'lone-ready']!r}, check=True)\n"
+        "sys.stdin.readline()\n",
+    )
+    program.chmod(0o755)
+    argv = [str(program) if spelling == "absolute" else name]
+    # tmux takes a new pane's PATH from the client that asks for it.
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
+    if entrypoint == "window":
+        target = session.new_window(argv=argv).active_pane
+    else:
+        target = session.active_window.active_pane
+        assert target is not None
+        target.respawn(argv=argv, kill=True)
+
+    subprocess.run(
+        [*prefix, "wait-for", "lone-ready"],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
+    pid, arguments = json.loads(received.read_text())
+    assert arguments == []
+    assert target is not None
+    target.refresh()
+    assert target.pane_pid == str(pid)
+    assert target.pane_dead == "0"
+
+
 def test_program_argv_invalid_inputs_preserve_existing_program(
     session: Session,
     monkeypatch: pytest.MonkeyPatch,
@@ -699,7 +757,7 @@ def test_program_argv_invalid_inputs_preserve_existing_program(
     ]
     invalid_sequences: list[list[str]] = [
         [],
-        ["cat"],
+        [""],
         ["", "x"],
         ["cat", "\0"],
     ]

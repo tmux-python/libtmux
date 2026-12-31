@@ -1126,9 +1126,9 @@ class Session(
         Parameters
         ----------
         argv : Sequence[str], optional
-            Program and at least one argument, passed without shell expansion.
+            Program and its arguments, passed without shell expansion.
             Mutually exclusive with the shell-command string. See
-            :doc:`/topics/program_arguments` for single-argument and escaping rules.
+            :doc:`/topics/program_arguments` for the one-element and escaping rules.
         window_name : str or Format, optional
             A :class:`~libtmux.Format` is expanded by tmux; a ``str`` is used as typed.
         start_directory : str, PathLike or Format, optional
