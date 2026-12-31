@@ -962,7 +962,8 @@ def test_new_session_path_matches_listing_when_not_utf8(
 
     created_path = worker.session_path
     assert created_path is not None
-    assert created_path.encode("utf-8").endswith(rb"/caf\xe9")
+    # tmux 3.4 and 3.5 print the byte as an octal escape themselves.
+    assert created_path.encode("utf-8").endswith((rb"/caf\xe9", rb"/caf\351"))
     worker.refresh()
     assert worker.session_path == created_path
 
