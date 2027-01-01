@@ -93,11 +93,11 @@ The above will assure the libtmux session launches with `-x 800 -y 600`.
 If you need multiple independent tmux servers in your tests, the {fixture}`TestServer <libtmux.pytest_plugin.TestServer>` provides a factory that creates servers with unique socket names. Each server is automatically cleaned up when the test completes.
 
 ```python
->>> temp_server = Server()
+>>> TestServer = request.getfixturevalue("TestServer")
+>>> temp_server = TestServer()
 >>> temp_session = temp_server.new_session()
 >>> temp_server.is_alive()
 True
->>> temp_server.kill()
 ```
 
 You can also use it with custom configurations, similar to the {ref}`server fixture <setting_a_tmux_configuration>`:
@@ -105,11 +105,11 @@ You can also use it with custom configurations, similar to the {ref}`server fixt
 ```python
 >>> config_path = request.getfixturevalue("tmp_path") / "tmux.conf"
 >>> _ = config_path.write_text("set -g status off")
->>> configured_server = Server(config_file=str(config_path))
+>>> TestServer = request.getfixturevalue("TestServer")
+>>> configured_server = TestServer(config_file=str(config_path))
 >>> _ = configured_server.new_session()
 >>> configured_server.is_alive()
 True
->>> configured_server.kill()
 ```
 
 This is particularly useful when testing interactions between multiple tmux servers or when you need to verify behavior across server restarts.
@@ -138,13 +138,14 @@ tmux report `File name too long` with only the path to go on:
 130
 ```
 
-A `socket_name` is different: tmux resolves it against `$TMUX_TMPDIR` when it
-runs, so the length is only knowable at dispatch. Building the object is safe,
+A `socket_name` is different: the server resolves it against the
+`$TMUX_TMPDIR` it captured when it was built, and measures it when it is first
+used. Building the object is safe,
 and a test that only asks whether a server is there gets an answer instead of an
 exception — an unbindable address is one more way of not being alive:
 
-The directory has to exist for that to be the socket tmux would bind: tmux takes
-the first of `$TMUX_TMPDIR` and `/tmp` that resolves.
+The directory has to exist: a server never swaps a missing root for `/tmp`, so a
+handle meant for a private root cannot reach the shared default server.
 
 ```python
 >>> from libtmux.server import Server as TmuxServer

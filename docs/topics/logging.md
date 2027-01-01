@@ -79,7 +79,7 @@ True
 >>> dispatched, completed = command_records[-2:]
 >>> dispatched.tmux_subcommand
 'list-sessions'
->>> dispatched.tmux_socket == session.server.socket_name
+>>> dispatched.tmux_socket == session.server.socket_path
 True
 >>> dispatched.tmux_cmd.endswith("list-sessions -F caller-payload")
 True
@@ -233,7 +233,7 @@ rendered text:
 ... ]
 >>> len(records) >= 1
 True
->>> records[-1].tmux_socket == session.server.socket_name
+>>> records[-1].tmux_socket == session.server.socket_path
 True
 >>> logged_window.kill()
 ```
