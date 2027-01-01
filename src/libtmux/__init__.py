@@ -15,6 +15,7 @@ from .__about__ import (
     __version__,
 )
 from .client import Client
+from .common import ResourceIdentity
 from .formats import Format
 from .pane import Pane
 from .server import Server
@@ -27,6 +28,7 @@ __all__ = (
     "Client",
     "Format",
     "Pane",
+    "ResourceIdentity",
     "Server",
     "Session",
     "Window",
