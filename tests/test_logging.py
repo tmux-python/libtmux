@@ -102,21 +102,32 @@ def test_fetch_objs_emits_one_command_record_pair(
 
 def test_tmux_cmd_debug_logging_bounds_large_output(
     caplog: pytest.LogCaptureFixture,
+    tmp_path: pathlib.Path,
 ) -> None:
     """Completion records retain 100 lines and report the full stream lengths."""
     from libtmux.common import tmux_cmd
 
     stdout_lines = [f"stdout-{index}-π-\x1b[31m" for index in range(150)]
     stderr_lines = [f"stderr-{index}-π-\x1b[31m" for index in range(150)]
-    script = (
+    fake_tmux = tmp_path / "tmux"
+    fake_tmux.write_text(
+        f"#!{sys.executable} -S\n"
         "import sys\n"
+        "if sys.argv[1:2] == ['-V']:\n"
+        "    sys.stdout.write('tmux 3.7\\n')\n"
+        "    raise SystemExit(0)\n"
+        "if '-N' in sys.argv:\n"
+        "    sys.stderr.write('no server running\\n')\n"
+        "    raise SystemExit(1)\n"
         "for index in range(150):\n"
-        " print(f'stdout-{index}-π-\\x1b[31m')\n"
-        " print(f'stderr-{index}-π-\\x1b[31m', file=sys.stderr)\n"
+        "    print(f'stdout-{index}-π-\\x1b[31m')\n"
+        "    print(f'stderr-{index}-π-\\x1b[31m', file=sys.stderr)\n",
+        encoding="utf-8",
     )
+    fake_tmux.chmod(0o755)
 
     with caplog.at_level(logging.DEBUG, logger="libtmux.common"):
-        proc = tmux_cmd("-c", script, tmux_bin=sys.executable)
+        proc = tmux_cmd("list-sessions", tmux_bin=str(fake_tmux))
 
     completed = t.cast(
         t.Any,
@@ -632,7 +643,7 @@ def test_raise_if_dead_unrelated_launch_failure_stays_os_error() -> None:
     from libtmux.server import Server
 
     server = Server(
-        tmux_bin=sys.executable,
+        socket_name="raise-if-dead-e2big",
         config_file="x" * os.sysconf("SC_ARG_MAX"),
     )
     with pytest.raises(OSError) as exc_info:
