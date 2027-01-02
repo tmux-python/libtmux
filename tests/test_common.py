@@ -483,6 +483,40 @@ def test_invalid_deadline_refuses_before_effects(
         fetch_obj(server, "pane_id", "%0", timeout=timeout)
 
 
+class _TextPopen(t.Protocol):
+    def __call__(
+        self,
+        args: list[str],
+        *,
+        stdout: int,
+        stderr: int,
+        text: t.Literal[True],
+    ) -> subprocess.Popen[str]: ...
+
+
+def _run_tmux_control(
+    spawn: _TextPopen,
+    server: Server,
+    *args: str,
+    timeout: float,
+) -> None:
+    """Run a helper tmux client command and always close its pipes."""
+    with spawn(
+        [server.tmux_bin or "tmux", f"-L{server.socket_name}", *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as child:
+        try:
+            _, error = child.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            child.kill()
+            child.wait()
+            msg = f"helper tmux command timed out after {timeout}s: {args}"
+            raise AssertionError(msg) from error
+        assert child.returncode == 0, error
+
+
 def test_deadline_does_not_undo_an_accepted_mutation(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
@@ -492,21 +526,6 @@ def test_deadline_does_not_undo_an_accepted_mutation(
     channel = f"accepted-mutation-{os.getpid()}"
     spawn = subprocess.Popen
     waited = False
-
-    def control(*args: str) -> None:
-        child = spawn(
-            ["tmux", f"-L{server.socket_name}", *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        try:
-            _, error = child.communicate(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
-            raise
-        assert child.returncode == 0, error
 
     def record(
         command: list[str],
@@ -535,8 +554,8 @@ def test_deadline_does_not_undo_an_accepted_mutation(
         ) -> tuple[str, str]:
             nonlocal waited
             if not waited:
+                _run_tmux_control(spawn, server, "wait-for", channel, timeout=5.0)
                 waited = True
-                control("wait-for", channel)
             return communicate(input, timeout=timeout)
 
         monkeypatch.setattr(process, "communicate", sync_first)
@@ -588,16 +607,6 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
     calls = 0
     clients: list[subprocess.Popen[str]] = []
 
-    def control(*args: str) -> None:
-        child = spawn(
-            ["tmux", f"-L{server.socket_name}", *args],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        _, error = child.communicate(timeout=0.5)
-        assert child.returncode == 0, error
-
     def record(
         command: list[str],
         *,
@@ -625,11 +634,13 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
             nonlocal calls
             calls += 1
             if calls == 1:
-                control("wait-for", "slice-ready")
+                _run_tmux_control(spawn, server, "wait-for", "slice-ready", timeout=0.5)
                 try:
                     return communicate(input, timeout=0)
                 except subprocess.TimeoutExpired:
-                    control("wait-for", "-S", "slice-release")
+                    _run_tmux_control(
+                        spawn, server, "wait-for", "-S", "slice-release", timeout=0.5
+                    )
                     raise
             return communicate(input, timeout=timeout)
 
@@ -653,6 +664,7 @@ def test_deadline_wait_slices_keep_one_client_and_its_output(
         "display-message",
         "-p",
         "late",
+        tmux_bin=server.tmux_bin,
         timeout=0.5,
     )
     assert result.stdout == ["early", "late"]
