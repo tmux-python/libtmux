@@ -454,11 +454,11 @@ def test_linked_sessions_returns_empty_after_server_kill(
     assert list(window.linked_sessions) == []
 
 
-def test_linked_sessions_returns_empty_when_session_snapshot_fails(
+def test_linked_sessions_propagates_when_session_snapshot_fails(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The second listing shares the accessor's lenient error boundary.
+    """Non-daemon failures in the second listing propagate to the caller.
 
     A live server cannot naturally fail only its second back-to-back listing,
     so this exceptional boundary needs a narrow wrapper around the real first
@@ -486,7 +486,8 @@ def test_linked_sessions_returns_empty_when_session_snapshot_fails(
 
     monkeypatch.setattr(window_module, "fetch_objs", fail_session_snapshot)
 
-    assert list(window.linked_sessions) == []
+    with pytest.raises(exc.LibTmuxException, match="session snapshot failed"):
+        _ = window.linked_sessions
 
 
 def test_linked_sessions_skips_holder_lost_between_snapshots(

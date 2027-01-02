@@ -29,6 +29,7 @@ from libtmux.neo import (
 from libtmux.pane import Pane
 
 if t.TYPE_CHECKING:
+    from libtmux.server import Server
     from libtmux.session import Session
 
 
@@ -243,6 +244,37 @@ def test_error_classifiers_reject_non_allowlisted_libtmux_subclasses() -> None:
             assert exc.is_transport_error(instance) is False, cls
 
     assert exc.TmuxTransportError in transport_classes
+
+
+def test_server_kill_preserves_multiline_stderr_lines(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``Server.kill`` joins stderr lines with newlines for prefix matching."""
+    from libtmux.common import tmux_cmd
+
+    def fake_cmd(cmd: str, *args: object, **kwargs: object) -> tmux_cmd:
+        proc = tmux_cmd.__new__(tmux_cmd)
+        proc.cmd = ["tmux", cmd]
+        proc.returncode = 1
+        proc.stdout = []
+        proc.stderr = ["prefix: note", "can't find pane: %1"]
+        return proc
+
+    monkeypatch.setattr(server, "cmd", fake_cmd)
+    with pytest.raises(exc.LibTmuxException):
+        server.kill()
+
+    def fake_dead_multiline(cmd: str, *args: object, **kwargs: object) -> tmux_cmd:
+        proc = tmux_cmd.__new__(tmux_cmd)
+        proc.cmd = ["tmux", cmd]
+        proc.returncode = 1
+        proc.stdout = []
+        proc.stderr = ["prefix: note", "no server running on /tmp/sock"]
+        return proc
+
+    monkeypatch.setattr(server, "cmd", fake_dead_multiline)
+    server.kill()
 
 
 def test_exit_tokens_are_listed_at_the_minimum_tmux() -> None:

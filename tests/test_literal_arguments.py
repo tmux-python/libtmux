@@ -165,9 +165,25 @@ def test_set_environment_value(
 
 def test_set_environment_name_is_data(server: Server, session: Session) -> None:
     """A name ending in ``;`` does not run the value as a command."""
-    with contextlib.suppress(ValueError):
+    with contextlib.suppress(exc.LibTmuxException):
         server.set_environment("X;", "kill-server")
     assert server.is_alive()
+
+
+def test_unset_and_remove_environment_name_is_data(
+    server: Server,
+    session: Session,
+) -> None:
+    """Trailing ``;`` in unset/remove names does not split into a second command."""
+    for name, action in (
+        ("X;", server.unset_environment),
+        ("Y;", server.remove_environment),
+    ):
+        server.set_environment(name, "v")
+        assert server.show_environment()[name] == "v"
+        action(name)
+        assert name not in server.show_environment()
+        assert server.is_alive()
 
 
 @pytest.mark.parametrize("value", VALUES)

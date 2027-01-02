@@ -29,7 +29,7 @@ from libtmux._internal.env import (
     resolve_socket_path,
     socket_path_from_env,
 )
-from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
+from libtmux._internal.log_context import object_extra
 from libtmux._internal.query_list import QueryList
 from libtmux._internal.support.capabilities import Daemon, capability_since
 from libtmux._internal.types import StrPath
@@ -110,19 +110,6 @@ def _guard_repeat(args: tuple[str, ...], condition: str) -> tuple[str, ...] | No
     return None
 
 
-def _is_daemon_not_up_error(stderr_text: str) -> bool:
-    """Return True if the error indicates the tmux server is not running.
-
-    tmux signals this in two ways:
-    1. "no server running" (socket exists but no daemon is listening)
-    2. "error connecting to ... (No such file or directory)" (socket file is missing)
-    """
-    return "no server running" in stderr_text or (
-        "error connecting to" in stderr_text
-        and "No such file or directory" in stderr_text
-    )
-
-
 def _fetch_or_empty(
     server: Server,
     list_cmd: ListCmd,
@@ -144,33 +131,10 @@ def _fetch_or_empty(
             list_extra_args=list_extra_args,
             filter=filter,
         )
-    except exc.TmuxCommandTimeout:
-        raise
     except exc.LibTmuxException as e:
-        if e.args and _is_daemon_not_up_error(str(e.args[0])):
+        if exc.is_daemon_not_up_error(e):
             return []
         raise
-
-
-def _log_swallowed_list_error(
-    server: Server,
-    list_cmd: str,
-    error: Exception,
-) -> None:
-    """Record a list failure at the boundary that converts it to empty."""
-    stderr = str(error).splitlines()
-    logger.error(
-        "tmux command failed",
-        extra={
-            **object_extra(
-                list_cmd,
-                socket=server.socket_path or server.socket_name,
-            ),
-            "tmux_stderr": stderr[:LOG_OUTPUT_LINE_LIMIT],
-            "tmux_stderr_len": len(stderr),
-        },
-        stacklevel=2,
-    )
 
 
 def _server_cmd_is_overridden(server: Server) -> bool:
@@ -288,11 +252,9 @@ class Server(
     :meth:`Server.list_clients` returns tmux's raw lines for the same clients.
 
     An empty list can mean "nothing there" or "no server". When nothing is
-    listening, all five lists read as empty, and :attr:`Server.sessions`,
-    :attr:`Server.clients`, and :attr:`Server.attached_sessions` also read as
-    empty on any other tmux failure instead of raising.
-    :meth:`Server.list_clients` raises :exc:`~libtmux.exc.LibTmuxException`
-    instead. Check :meth:`Server.is_alive`, or call
+    listening, all five lists read as empty. Other tmux failures, such as
+    socket permission errors or timeouts, propagate on all five lists and on
+    :meth:`Server.list_clients`. Check :meth:`Server.is_alive`, or call
     :meth:`Server.raise_if_dead` to get an exception.
 
     **Querying things and getting around.**
@@ -410,13 +372,11 @@ class Server(
 
     **Listing everything.** Each access reads tmux again and returns a
     :class:`~libtmux._internal.query_list.QueryList`, so a list you keep is a
-    snapshot. :attr:`~libtmux.Server.sessions` and :attr:`~libtmux.Server.clients`
-    answer an empty list when the tmux command fails — except on
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout is
-    configured — so tell "no sessions" from "tmux unreachable" with
-    :meth:`~libtmux.Server.is_alive`. :attr:`~libtmux.Server.windows` and
-    :attr:`~libtmux.Server.panes` answer empty only while the daemon is not up and
-    raise on other tmux errors. Windows and panes span every session.
+    snapshot. All list accessors answer an empty list only when no daemon is
+    listening; other tmux failures, such as permission errors, launch errors,
+    and :exc:`~libtmux.exc.TmuxCommandTimeout`, propagate. Tell "no sessions"
+    from "tmux unreachable" with :meth:`~libtmux.Server.is_alive`. Windows and
+    panes span every session.
 
     - Listings: :attr:`~libtmux.Server.sessions`, :attr:`~libtmux.Server.windows`,
       :attr:`~libtmux.Server.panes`, :attr:`~libtmux.Server.clients`
@@ -465,7 +425,7 @@ class Server(
     calls chain, and an unknown or invalid option or hook name raises
     :exc:`~libtmux.exc.OptionError` or one of its subclasses. The environment
     calls act on the server's global environment, and the setters raise
-    :exc:`ValueError` when tmux reports an error.
+    :exc:`~libtmux.exc.LibTmuxException` when tmux reports an error.
 
     - Options: :meth:`~libtmux.Server.show_options`,
       :meth:`~libtmux.Server.show_option`, :meth:`~libtmux.Server.set_option`,
@@ -1262,6 +1222,9 @@ class Server(
     def attached_sessions(self) -> list[Session]:
         """Return active :class:`Session` instances.
 
+        Inherits :attr:`Server.sessions` error handling: returns ``[]`` only
+        when no daemon is listening on the socket; other failures propagate.
+
         Examples
         --------
         >>> server.attached_sessions
@@ -1322,8 +1285,8 @@ class Server(
         """
         proc = self.cmd("kill-server")
         if proc.stderr:
-            stderr_text = " ".join(str(line) for line in proc.stderr)
-            if _is_daemon_not_up_error(stderr_text):
+            stderr_text = "\n".join(str(line) for line in proc.stderr)
+            if exc.is_daemon_not_up_error(stderr_text):
                 return
             raise exc.LibTmuxException(proc.stderr)
         logger.info(
@@ -3540,24 +3503,16 @@ class Server(
         :meth:`.sessions.filter() <libtmux._internal.query_list.QueryList.filter()>`
 
         Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
-        tmux's ``list-sessions`` fails — no running daemon, a missing socket, a
-        permission error, or a subprocess failure — except on
-        :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no sessions" from "tmux unreachable",
-        call :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A
-        swallowed failure is logged once at ``ERROR`` on ``libtmux.server``; see
-        :ref:`logging`.
+        no daemon is listening on the socket. Other failures, including socket
+        permission errors, launch failures, and
+        :exc:`~libtmux.exc.TmuxCommandTimeout`, propagate. To distinguish "no
+        sessions" from "tmux unreachable", call :meth:`Server.is_alive` or
+        :meth:`Server.raise_if_dead`.
         """
-        try:
-            sessions: list[Session] = [
-                Session(server=self, **obj)
-                for obj in fetch_objs(server=self, list_cmd="list-sessions")
-            ]
-        except exc.TmuxCommandTimeout:
-            raise
-        except (exc.LibTmuxException, OSError) as error:
-            _log_swallowed_list_error(self, "list-sessions", error)
-            return QueryList([])
+        sessions: list[Session] = [
+            Session(server=self, **obj)
+            for obj in _fetch_or_empty(server=self, list_cmd="list-sessions")
+        ]
         return QueryList(sessions)
 
     @property
@@ -3567,6 +3522,9 @@ class Server(
         Can be accessed via
         :meth:`.windows.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.windows.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
+        no daemon is listening on the socket. Other failures propagate.
         """
         windows: list[Window] = [
             Window(server=self, **obj)
@@ -3586,6 +3544,9 @@ class Server(
         Can be accessed via
         :meth:`.panes.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.panes.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
+        no daemon is listening on the socket. Other failures propagate.
         """
         panes: list[Pane] = [
             Pane(server=self, **obj)
@@ -3607,13 +3568,11 @@ class Server(
         ``client.client_session`` etc. read tmux's ``client_*`` format tokens.
 
         Returns an empty :class:`~libtmux._internal.query_list.QueryList` when
-        tmux's ``list-clients`` fails — no running daemon, a missing socket, a
-        permission error, or a subprocess failure — except on
-        :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no clients attached" from "tmux
-        unreachable", call :meth:`Server.is_alive` or
-        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
-        ``ERROR`` on ``libtmux.server``.
+        no daemon is listening on the socket. Other failures, including socket
+        permission errors, launch failures, and
+        :exc:`~libtmux.exc.TmuxCommandTimeout`, propagate. To distinguish "no
+        clients attached" from "tmux unreachable", call :meth:`Server.is_alive`
+        or :meth:`Server.raise_if_dead`.
 
         Returns
         -------
@@ -3626,16 +3585,10 @@ class Server(
         ...     ctl.client_name in names
         True
         """
-        try:
-            clients: list[Client] = [
-                Client(server=self, **obj)
-                for obj in fetch_objs(server=self, list_cmd="list-clients")
-            ]
-        except exc.TmuxCommandTimeout:
-            raise
-        except (exc.LibTmuxException, OSError) as error:
-            _log_swallowed_list_error(self, "list-clients", error)
-            return QueryList([])
+        clients: list[Client] = [
+            Client(server=self, **obj)
+            for obj in _fetch_or_empty(server=self, list_cmd="list-clients")
+        ]
         return QueryList(clients)
 
     def search_sessions(
