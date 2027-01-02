@@ -11,6 +11,7 @@ from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux.common import (
     _resolve_timeout,
+    _tmux_needs_utf8_flag,
     get_version,
     raise_if_stderr,
     tmux_cmd,
@@ -1179,6 +1180,7 @@ def fetch_objs(
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
     tmux_cmds: list[str | int] = [
+        *(["-u"] if _tmux_needs_utf8_flag() else []),
         *server._socket_args(),
         list_cmd,
     ]
@@ -1249,7 +1251,7 @@ def _is_target_not_found_error(stderr_text: str) -> bool:
     ... )
     False
     """
-    return "can't find " in stderr_text
+    return exc.is_target_not_found_error(stderr_text)
 
 
 def _best_winlink(rows: OutputsRaw) -> OutputRaw:

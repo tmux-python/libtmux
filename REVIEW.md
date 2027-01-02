@@ -10,7 +10,7 @@ Review the complete change against `<base>`, including untracked files. Report a
 
 | Layer | Modules | Owns | Must not own |
 | --- | --- | --- | --- |
-| Domain hierarchy | `server.py`, `session.py`, `window.py`, `pane.py`, `client.py`, `options.py`, `hooks.py`, `neo.py` | Object identity, target formatting, tmux option/hook/pane operations, lenient list accessors (`Server.sessions`), and refresh invariants | CLI presentation (`tmuxp` config schemas) or MCP tool schemas (`libtmux-mcp`) |
+| Domain hierarchy | `server.py`, `session.py`, `session_creation.py`, `window.py`, `pane.py`, `client.py`, `options.py`, `hooks.py`, `neo.py` | Object identity, target formatting, session acquisition receipts, tmux option/hook/pane operations, lenient list accessors (`Server.sessions`), and refresh invariants | CLI presentation (`tmuxp` config schemas) or MCP tool schemas (`libtmux-mcp`) |
 | Query and format schema | `formats.py`, `_internal/query_list.py`, `_internal/dataclasses.py` | Format-string constants, `QueryList` filtering, and lookup predicates (`filter`, `get`) | Subprocess spawning or tmux daemon lifecycle |
 | Transport and wire | `common.py`, `_internal/env.py`, `_internal/control_mode.py` | `cmd()` execution, environment scrubbing, tmux version parsing, and `-C` control-mode client lifecycle | Hardcoded caller workflows or silent `sleep()` retries |
 | Test fixtures and helpers | `pytest_plugin.py`, `test/*` | Isolated `tmux -L <socket> -f /dev/null` server, session, window, and pane lifecycles | Leaking sockets or mutating the user's live tmux server |
