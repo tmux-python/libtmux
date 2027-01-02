@@ -995,6 +995,15 @@ VERSION_PARSING_FIXTURES: list[VersionParsingFixture] = [
         exc_msg_regex=None,
     ),
     VersionParsingFixture(
+        test_id="next_major_version",
+        mock_stdout=["tmux next-4.0"],
+        mock_stderr=None,
+        mock_platform=None,
+        expected_version="4.0",
+        raises=False,
+        exc_msg_regex=None,
+    ),
+    VersionParsingFixture(
         test_id="openbsd_version",
         mock_stdout=None,
         mock_stderr=["tmux: unknown option -- V"],
