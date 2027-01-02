@@ -20,11 +20,16 @@ facts specific to this package.
 
 `Server.sessions`, `Server.clients`, and `Server.attached_sessions`
 return an empty `QueryList` when tmux's underlying list command fails
-for any reason. Callers that need to distinguish an empty server from
-an unreachable one use `Server.is_alive()` or `Server.raise_if_dead()`.
+(except `VersionTooLow` or `TmuxCommandTimeout`). Callers that need to
+distinguish an empty server from an unreachable one use
+`Server.is_alive()` or `Server.raise_if_dead()`.
 
 Keep list-shaped accessors lenient by default. Add an explicit opt-in
 for loud failure rather than changing an existing accessor's contract.
+
+Unsupported-version refusals raise `VersionTooLow` before a listing is
+dispatched. Do not convert those refusals into empty results or missing
+attributes.
 
 ## Logging
 

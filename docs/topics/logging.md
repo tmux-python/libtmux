@@ -122,8 +122,11 @@ errors:
 
 They return an empty collection and emit one `ERROR` record on
 `libtmux.server`. The record carries the subcommand, socket, the first 100 lines
-of exception text, and the total line count. Use {meth}`Server.raise_if_dead()
-<libtmux.Server.raise_if_dead>` when an unreachable server must be loud.
+of exception text, and the total line count. Unsupported tmux servers or
+clients raise {exc}`~libtmux.exc.VersionTooLow` without emitting an
+`ERROR` record. Use
+{meth}`Server.raise_if_dead() <libtmux.Server.raise_if_dead>` when an
+unreachable server must be loud.
 
 A non-zero exit code alone does not produce an `ERROR`; tmux also uses
 non-zero status to answer probes with “no.”

@@ -198,31 +198,12 @@ def _guard_repeat(args: tuple[str, ...], condition: str) -> tuple[str, ...] | No
     return None
 
 
-def _warn_unsupported_daemon_read(
-    accessor: str,
-    error: exc.VersionTooLow,
-    *,
-    stacklevel: int = 3,
-) -> None:
-    """Emit ``FutureWarning`` when a lenient read reaches a ``< 3.3a`` daemon."""
-    warnings.warn(
-        f"{accessor} connected to an unsupported tmux server ({error}) and "
-        "currently returns an empty result or False. libtmux 0.73 will raise "
-        "VersionTooLow. Check the socket and daemon release or call "
-        "Server.raise_if_dead() to surface VersionTooLow now.",
-        FutureWarning,
-        stacklevel=stacklevel,
-    )
-
-
 def _fetch_or_empty(
     server: Server,
     list_cmd: ListCmd,
     list_extra_args: ListExtraArgs = None,
     # Match `fetch_objs(filter=...)` keyword name — https://docs.astral.sh/ruff/rules/builtin-argument-shadowing/
     filter: str | Format | None = None,  # noqa: A002
-    *,
-    accessor: str = "Server",
 ) -> OutputsRaw:
     """Wrap :func:`fetch_objs`: treat a not-yet-started server as empty.
 
@@ -238,11 +219,8 @@ def _fetch_or_empty(
             list_extra_args=list_extra_args,
             filter=filter,
         )
-    except exc.TmuxCommandTimeout:
+    except (exc.TmuxCommandTimeout, exc.VersionTooLow):
         raise
-    except exc.VersionTooLow as error:
-        _warn_unsupported_daemon_read(accessor, error, stacklevel=4)
-        return []
     except exc.LibTmuxException as e:
         if e.args and _is_daemon_not_up_error(str(e.args[0])):
             return []
@@ -395,7 +373,8 @@ class Server(
     An empty list can mean "nothing there" or "no server". When nothing is
     listening, all five lists read as empty, and :attr:`Server.sessions`,
     :attr:`Server.clients`, and :attr:`Server.attached_sessions` also read as
-    empty on any other tmux failure instead of raising.
+    empty on any other tmux failure (except :exc:`~libtmux.exc.VersionTooLow`
+    for an unsupported tmux server or client, which raises).
     :meth:`Server.list_clients` raises :exc:`~libtmux.exc.LibTmuxException`
     instead. Check :meth:`Server.is_alive`, or call
     :meth:`Server.raise_if_dead` to get an exception.
@@ -487,11 +466,12 @@ class Server(
     of its own; it records the socket and settings every later call uses.
     :meth:`~libtmux.Server.from_env` reads ``$TMUX`` without a subprocess, raises
     :exc:`~libtmux.exc.NotInsideTmux` when it is unset, and does not check that the
-    server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and never
-    raises, where :meth:`~libtmux.Server.raise_if_dead` raises
+    server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and raises
+    :exc:`~libtmux.exc.VersionTooLow` for an unsupported tmux server or client,
+    where :meth:`~libtmux.Server.raise_if_dead` raises
+    :exc:`~libtmux.exc.VersionTooLow`,
     :exc:`~libtmux.exc.TmuxCommandNotFound`,
-    :exc:`~libtmux.exc.TmuxCommandTimeout`,
-    :exc:`~libtmux.exc.VersionTooLow`, or
+    :exc:`~libtmux.exc.TmuxCommandTimeout`, or
     :class:`subprocess.CalledProcessError`.
 
     - Name a server: :class:`~libtmux.Server`, :meth:`~libtmux.Server.from_env`
@@ -518,8 +498,9 @@ class Server(
     :class:`~libtmux._internal.query_list.QueryList`, so a list you keep is a
     snapshot. :attr:`~libtmux.Server.sessions` and :attr:`~libtmux.Server.clients`
     answer an empty list when the tmux command fails — except on
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout is
-    configured — so tell "no sessions" from "tmux unreachable" with
+    :exc:`~libtmux.exc.VersionTooLow` (for an unsupported tmux server or client)
+    or :exc:`~libtmux.exc.TmuxCommandTimeout` (when a timeout is configured) — so
+    tell "no sessions" from "tmux unreachable" with
     :meth:`~libtmux.Server.is_alive`. :attr:`~libtmux.Server.windows` and
     :attr:`~libtmux.Server.panes` answer empty only while the daemon is not up and
     raise on other tmux errors. Windows and panes span every session.
@@ -1008,18 +989,31 @@ class Server(
 
            Previously killed any live server on the way out, including one the
            block did not start. Pass ``kill_on_exit=True`` for that.
+
+        .. versionchanged:: 0.73
+
+           With ``kill_on_exit=True``, clean exit calls :meth:`kill` directly
+           (raising :exc:`~libtmux.exc.VersionTooLow` for an unsupported tmux
+           daemon); when the block raises, cleanup failures are attached via
+           :meth:`BaseException.add_note`.
         """
-        if self.kill_on_exit and self.is_alive():
+        if not self.kill_on_exit:
+            return
+        try:
             self.kill()
+        except (exc.LibTmuxException, OSError) as error:
+            if exc_value is None:
+                raise
+            exc_value.add_note(f"tmux server cleanup failed: {error}")
 
     def is_alive(self) -> bool:
-        """Return True if tmux server alive.
+        """Return True if a supported tmux server answers.
 
-        Every way of failing to reach the server — including exceeding
-        :attr:`timeout` (:exc:`~libtmux.exc.TmuxCommandTimeout`) — returns
-        ``False`` here without logging an error, so this stays answerable for
-        any :class:`Server` that exists. Callers who need to distinguish a
-        stopped server from a wedged one use :meth:`raise_if_dead`.
+        An unsupported tmux server or client raises
+        :exc:`~libtmux.exc.VersionTooLow`.
+        An unreachable server or a timeout returns ``False`` without logging
+        an error. Use :meth:`raise_if_dead` to distinguish a stopped server
+        from a timeout.
 
         >>> tmux = Server(socket_name="no_exist")
         >>> assert not tmux.is_alive()
@@ -1038,9 +1032,8 @@ class Server(
         """
         try:
             res = self.cmd("list-sessions")
-        except exc.VersionTooLow as error:
-            _warn_unsupported_daemon_read("Server.is_alive()", error)
-            return False
+        except exc.VersionTooLow:
+            raise
         except Exception:
             return False
         return res.returncode == 0
@@ -3957,23 +3950,19 @@ class Server(
         tmux's ``list-sessions`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. Unsupported tmux reports emit :exc:`FutureWarning` and
-        return an empty list ahead of raising :exc:`~libtmux.exc.VersionTooLow`.
-        To distinguish "no sessions" from "tmux unreachable", call
-        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A swallowed
-        failure is logged once at ``ERROR`` on ``libtmux.server``; see
-        :ref:`logging`.
+        is configured. Unsupported tmux reports raise
+        :exc:`~libtmux.exc.VersionTooLow`. To distinguish "no sessions" from
+        "tmux unreachable", call :meth:`Server.is_alive` or
+        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
+        ``ERROR`` on ``libtmux.server``; see :ref:`logging`.
         """
         try:
             sessions: list[Session] = [
                 Session(server=self, **obj)
                 for obj in fetch_objs(server=self, list_cmd="list-sessions")
             ]
-        except exc.TmuxCommandTimeout:
+        except (exc.TmuxCommandTimeout, exc.VersionTooLow):
             raise
-        except exc.VersionTooLow as error:
-            _warn_unsupported_daemon_read("Server.sessions", error)
-            return QueryList([])
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-sessions", error)
             return QueryList([])
@@ -3993,7 +3982,6 @@ class Server(
                 server=self,
                 list_cmd="list-windows",
                 list_extra_args=("-a",),
-                accessor="Server.windows",
             )
         ]
 
@@ -4013,7 +4001,6 @@ class Server(
                 server=self,
                 list_cmd="list-panes",
                 list_extra_args=("-a",),
-                accessor="Server.panes",
             )
         ]
 
@@ -4031,11 +4018,11 @@ class Server(
         tmux's ``list-clients`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. Unsupported tmux reports emit :exc:`FutureWarning` and
-        return an empty list ahead of raising :exc:`~libtmux.exc.VersionTooLow`.
-        To distinguish "no clients attached" from "tmux unreachable", call
-        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A swallowed
-        failure is logged once at ``ERROR`` on ``libtmux.server``.
+        is configured. Unsupported tmux reports raise
+        :exc:`~libtmux.exc.VersionTooLow`. To distinguish "no clients attached"
+        from "tmux unreachable", call :meth:`Server.is_alive` or
+        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
+        ``ERROR`` on ``libtmux.server``.
 
         Returns
         -------
@@ -4053,11 +4040,8 @@ class Server(
                 Client(server=self, **obj)
                 for obj in fetch_objs(server=self, list_cmd="list-clients")
             ]
-        except exc.TmuxCommandTimeout:
+        except (exc.TmuxCommandTimeout, exc.VersionTooLow):
             raise
-        except exc.VersionTooLow as error:
-            _warn_unsupported_daemon_read("Server.clients", error)
-            return QueryList([])
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-clients", error)
             return QueryList([])
@@ -4118,7 +4102,6 @@ class Server(
                 server=self,
                 list_cmd="list-sessions",
                 filter=filter,
-                accessor="Server.search_sessions()",
             )
         ]
         return QueryList(sessions)
@@ -4176,7 +4159,6 @@ class Server(
                 list_cmd="list-windows",
                 list_extra_args=("-a",),
                 filter=filter,
-                accessor="Server.search_windows()",
             )
         ]
 
@@ -4238,7 +4220,6 @@ class Server(
                 list_cmd="list-panes",
                 list_extra_args=("-a",),
                 filter=filter,
-                accessor="Server.search_panes()",
             )
         ]
 
