@@ -21,7 +21,6 @@ from libtmux.neo import (
     FIELD_VERSION,
     SCOPES_BY_LIST_CMD,
     Obj,
-    _is_target_not_found_error,
     _normalize_tmux_version,
     _split_records,
     _token_scope,
@@ -55,6 +54,11 @@ TARGET_NOT_FOUND_FIXTURES: list[TargetNotFoundFixture] = [
     TargetNotFoundFixture(
         test_id="missing-session",
         stderr_text="can't find session: $99",
+        expected=True,
+    ),
+    TargetNotFoundFixture(
+        test_id="missing-client",
+        stderr_text="can't find client: /dev/pts/1",
         expected=True,
     ),
     TargetNotFoundFixture(
@@ -93,7 +97,152 @@ def test_is_target_not_found_error(
     permission error -- leaves the object's existence unknown, and must keep
     surfacing as a :exc:`~libtmux.exc.LibTmuxException`.
     """
-    assert _is_target_not_found_error(stderr_text) is expected
+    assert exc.is_target_not_found_error(stderr_text) is expected
+
+
+def test_public_error_classifiers_accept_exceptions_and_strip_subcommand() -> None:
+    """Public classifiers strip subcommand and reject non-stderr exceptions."""
+    timeout_err = exc.TmuxCommandTimeout(
+        ["tmux", "display-message", "no server running can't find pane: %9"],
+        1.0,
+    )
+    not_found_bin = exc.TmuxCommandNotFound("no server running")
+    too_long = exc.SocketPathTooLong("/tmp/no server running", 10)
+    os_err = OSError("error connecting to /tmp/sock (No such file or directory)")
+    value_err = ValueError("no server running")
+
+    for err in (timeout_err, not_found_bin, too_long, os_err, value_err):
+        assert exc.is_daemon_not_up_error(err) is False
+        assert exc.is_target_not_found_error(err) is False
+        assert exc.is_target_absent_error(err, "%9") is False
+
+    assert exc.is_transport_error(timeout_err) is True
+    assert exc.is_transport_error(exc.TmuxTransportError("lost")) is True
+    assert exc.is_transport_error(not_found_bin) is False
+    assert exc.is_transport_error(too_long) is False
+    assert exc.is_transport_error(os_err) is False
+    assert exc.is_transport_error(value_err) is False
+
+    assert exc.is_target_absent_error(exc.LibTmuxException(["no current target"]), "%9")
+
+    no_daemon = exc.LibTmuxException(
+        "no server running on /tmp/tmux-1000/default",
+        subcommand="list-sessions",
+    )
+    assert exc.is_daemon_not_up_error(no_daemon) is True
+    assert exc.is_transport_error(no_daemon) is True
+
+    no_current = exc.LibTmuxException("no current target", subcommand="list-panes")
+    assert exc.is_target_absent_error(no_current, "%9") is True
+
+    wrong_target = exc.LibTmuxException("can't find pane: %99", subcommand="list-panes")
+    assert exc.is_target_not_found_error(wrong_target) is True
+    assert exc.is_target_absent_error(wrong_target, "%9") is False
+    assert exc.is_target_absent_error(wrong_target, "%99") is True
+
+    spoofed_messages = (
+        "can't find session: no server running",
+        "can't find session: error connecting to /tmp/x (No such file or directory)",
+        "can't find session: server exited unexpectedly",
+        "error connecting to /tmp/(No such file or directory)/sock (Permission denied)",
+    )
+    for spoofed in spoofed_messages:
+        assert exc.is_daemon_not_up_error(spoofed) is False
+        assert exc.is_transport_error(spoofed) is (
+            spoofed.startswith("error connecting to ")
+        )
+
+    assert exc.is_target_not_found_error("can't find terminfo database") is False
+    assert (
+        exc.is_target_not_found_error(
+            "error connecting to /tmp/can't find pane: %1 (Permission denied)"
+        )
+        is False
+    )
+    assert exc.is_target_absent_error("can't find pane: %9\n", "%9") is True
+    assert exc.is_target_absent_error("no current target\n", "%9") is True
+    assert exc.is_target_absent_error("can't find pane: %1\nfoo: %2", "%2") is False
+    assert (
+        exc.is_target_absent_error("can't find pane: %1\ncan't find pane: %2", "%2")
+        is True
+    )
+    assert (
+        exc.is_daemon_not_up_error(
+            exc.LibTmuxException(["warning: note", "no server running on /tmp/s"])
+        )
+        is True
+    )
+    assert (
+        exc.is_target_not_found_error(
+            exc.LibTmuxException(
+                "can't find session: worker", subcommand="list-windows"
+            )
+        )
+        is True
+    )
+    assert exc.is_target_not_found_error(exc.OptionError("can't find pane: %1")) is True
+    assert (
+        exc.is_target_not_found_error(
+            exc.TmuxObjectDoesNotExist(
+                list_cmd="list-panes", obj_key="pane_id", obj_id="%1"
+            )
+        )
+        is False
+    )
+    assert (
+        exc.is_target_absent_error("can't find client: /dev/pts/1", "/dev/pts/1")
+        is True
+    )
+    assert exc.is_target_not_found_error("no such session: $9") is False
+    assert exc.is_target_absent_error("no such session: $9", "$9") is False
+    from_stderr = exc.TmuxObjectDoesNotExist._from_stderr(
+        "can't find pane: %9", "kill-pane"
+    )
+    assert exc.is_target_not_found_error(from_stderr) is True
+    assert exc.is_target_absent_error(from_stderr, "%9") is True
+    synthetic = exc.TmuxObjectDoesNotExist(
+        obj_key="pane_id",
+        obj_id="x\nno server running\ny",
+        list_cmd="list-panes",
+        list_extra_args=("-t", "x"),
+    )
+    assert exc.is_daemon_not_up_error(synthetic) is False
+    assert exc.is_transport_error(synthetic) is False
+    assert exc.is_target_not_found_error(synthetic) is False
+
+
+def test_error_classifiers_reject_non_allowlisted_libtmux_subclasses() -> None:
+    """Only raw-stderr exception classes match tmux stderr strings."""
+    allowlisted = (
+        exc.LibTmuxException,
+        exc.TmuxObjectDoesNotExist,
+        exc.OptionError,
+        exc.UnknownOption,
+        exc.InvalidOption,
+        exc.AmbiguousOption,
+    )
+    transport_classes: list[type[BaseException]] = []
+
+    def walk(cls: type[BaseException]) -> list[type[BaseException]]:
+        found = [cls]
+        for sub in cls.__subclasses__():
+            found.extend(walk(sub))
+        return found
+
+    for cls in walk(exc.LibTmuxException):
+        if issubclass(cls, exc.TmuxTransportError):
+            transport_classes.append(cls)
+        if cls in allowlisted:
+            continue
+        instance = cls.__new__(cls)
+        BaseException.__init__(instance, "no server running\ncan't find pane: %1")
+        assert exc.is_daemon_not_up_error(instance) is False, cls
+        assert exc.is_target_not_found_error(instance) is False, cls
+        assert exc.is_target_absent_error(instance, "%1") is False, cls
+        if not issubclass(cls, exc.TmuxTransportError):
+            assert exc.is_transport_error(instance) is False, cls
+
+    assert exc.TmuxTransportError in transport_classes
 
 
 def test_exit_tokens_are_listed_at_the_minimum_tmux() -> None:

@@ -366,10 +366,8 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
     .. versionadded:: 0.57
     """
     if proc.stderr:
-        from libtmux.neo import _is_target_not_found_error
-
         stderr = "\n".join(proc.stderr)
-        if _is_target_not_found_error(stderr):
+        if exc.is_target_not_found_error(stderr):
             raise exc.TmuxObjectDoesNotExist._from_stderr(stderr, subcommand)
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 

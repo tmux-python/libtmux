@@ -38,7 +38,7 @@ from libtmux.constants import (
 )
 from libtmux.formats import FORMAT_SEPARATOR, Format
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _is_target_not_found_error, fetch_obj
+from libtmux.neo import Obj, fetch_obj
 from libtmux.options import OptionsMixin
 
 if t.TYPE_CHECKING:
@@ -855,7 +855,7 @@ class Pane(
         proc = self.cmd(*cmd)
         # Only a missing pane raises here: other stderr, such as "no alternate
         # screen", has always returned an empty capture.
-        if _is_target_not_found_error("\n".join(proc.stderr)):
+        if exc.is_target_not_found_error("\n".join(proc.stderr)):
             raise_if_stderr(proc, "capture-pane")
         if to_buffer is not None:
             return None
