@@ -1492,6 +1492,46 @@ def test_environment_mixin_dispatches_through_cmd_protocol(
     assert server.getenv("CHAR_TEST_REMOVE") is None
 
 
+def test_environment_mixin_raises_libtmux_exception_with_subcommand(
+    server: Server,
+) -> None:
+    """EnvironmentMixin errors raise LibTmuxException tagged with set-environment."""
+    from libtmux import exc
+
+    server.new_session(session_name="env_err_keeper")
+    dead = server.new_session(session_name="env_err_dead")
+    dead.kill()
+    for action in (
+        lambda: dead.set_environment("K", "V"),
+        lambda: dead.unset_environment("K"),
+        lambda: dead.remove_environment("K"),
+    ):
+        with pytest.raises(exc.LibTmuxException, match="no such session:") as exc_info:
+            action()
+        assert type(exc_info.value) is exc.LibTmuxException
+        assert exc_info.value.subcommand == "set-environment"
+
+
+def test_environment_mixin_unset_remove_escape_trailing_separator(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``unset_environment`` and ``remove_environment`` escape trailing ``;``."""
+    import types
+
+    calls: list[tuple[object, ...]] = []
+
+    def record(*args: object, **kwargs: object) -> types.SimpleNamespace:
+        calls.append(args)
+        return types.SimpleNamespace(stdout=[], stderr=[], returncode=0)
+
+    monkeypatch.setattr(server, "cmd", record)
+    server.unset_environment("FOO;")
+    server.remove_environment("BAR;")
+    assert calls[0][-1] == "FOO\\;"
+    assert calls[1][-1] == "BAR\\;"
+
+
 def test_skip_default_fields_repr_mixin_omits_defaults() -> None:
     """``SkipDefaultFieldsReprMixin`` renders only non-default dataclass fields."""
     from libtmux._internal.dataclasses import SkipDefaultFieldsReprMixin

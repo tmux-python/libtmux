@@ -91,8 +91,8 @@ class Window(
     **Finding its neighbours.** A window can sit in several sessions.
     :attr:`~libtmux.Window.session` is the session recorded on this instance, and
     :attr:`~libtmux.Window.linked_sessions` lists every one that holds the window,
-    each once, and is empty when either listing it needs fails (except on
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates).
+    each once, and is empty when no daemon is listening. Other failures
+    propagate.
     :attr:`~libtmux.Window.active_pane` is ``None`` when no pane is active.
 
     - Parent: :attr:`~libtmux.Window.session`
@@ -412,8 +412,9 @@ class Window(
         at, and they come back in the order tmux lists them. Fetching the
         holders takes two list commands total, independent of how many there
         are.
-        If either listing fails, the result is empty, except when a configured
-        timeout raises :exc:`~libtmux.exc.TmuxCommandTimeout`.
+        If no daemon is listening, the result is empty. Other tmux failures,
+        including permission errors and :exc:`~libtmux.exc.TmuxCommandTimeout`,
+        propagate.
 
         Returns
         -------
@@ -460,10 +461,10 @@ class Window(
                 server=self.server,
                 list_cmd="list-sessions",
             )
-        except exc.TmuxCommandTimeout:
+        except exc.LibTmuxException as error:
+            if exc.is_daemon_not_up_error(error):
+                return QueryList([])
             raise
-        except exc.LibTmuxException:
-            return QueryList([])
 
         sessions_by_id = {
             row["session_id"]: row for row in session_rows if row.get("session_id")

@@ -118,6 +118,56 @@ sections below for detailed migration examples and code samples.
 _Detailed migration steps for the next version will be posted here._
 <!-- END PLACEHOLDER - ADD NEW MIGRATION ENTRIES BELOW THIS LINE -->
 
+(migrate-list-and-env-errors)=
+
+### List accessors and environment errors (#704)
+
+{attr}`~libtmux.Server.sessions`, {attr}`~libtmux.Server.clients`,
+{attr}`~libtmux.Server.attached_sessions`, and
+{attr}`~libtmux.Window.linked_sessions` now return an empty
+{class}`~libtmux._internal.query_list.QueryList` only when no tmux daemon is
+listening ({func}`~libtmux.exc.is_daemon_not_up_error`), matching
+{attr}`~libtmux.Server.windows`, {attr}`~libtmux.Server.panes`, and
+`Server.search_*`. Socket permission errors, launch failures, and other tmux
+errors now propagate instead of returning `[]` and logging an `ERROR` record on
+`libtmux.server`.
+
+```python
+from libtmux import exc
+
+# Before: an empty list could hide permission or launch failures
+sessions = server.sessions
+
+# After: empty means no daemon is listening; other failures raise
+try:
+    sessions = server.sessions
+except (exc.LibTmuxException, OSError):
+    ...
+```
+
+{meth}`~libtmux.common.EnvironmentMixin.set_environment`,
+{meth}`~libtmux.common.EnvironmentMixin.unset_environment`, and
+{meth}`~libtmux.common.EnvironmentMixin.remove_environment` now raise
+{exc}`~libtmux.exc.LibTmuxException` with `subcommand="set-environment"`
+instead of bare `ValueError`. Update callers that caught `ValueError` to catch
+{exc}`~libtmux.exc.LibTmuxException`.
+
+```python
+from libtmux import exc
+
+# Before
+try:
+    session.set_environment("KEY", "value")
+except ValueError:
+    ...
+
+# After
+try:
+    session.set_environment("KEY", "value")
+except exc.LibTmuxException:
+    ...
+```
+
 (migrate-send-keys)=
 
 ### Choose where keys and Enter go (#997, #1000)

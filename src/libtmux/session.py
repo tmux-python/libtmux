@@ -133,8 +133,8 @@ class Session(
     flag off by default, which tmux resolves as session scope. The setters return
     the session, so calls chain, and an unknown or invalid name raises
     :exc:`~libtmux.exc.OptionError` or one of its subclasses. The environment
-    calls act on this session and raise :exc:`ValueError` when tmux reports an
-    error.
+    calls act on this session and raise :exc:`~libtmux.exc.LibTmuxException`
+    when tmux reports an error.
 
     - Options: :meth:`~libtmux.Session.show_options`,
       :meth:`~libtmux.Session.show_option`, :meth:`~libtmux.Session.set_option`,

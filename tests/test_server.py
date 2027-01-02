@@ -2062,39 +2062,36 @@ def test_server_search_panes_filter_by_id(server: Server) -> None:
 
 
 @pytest.mark.parametrize(
-    ("accessor", "list_cmd"),
+    "accessor",
     [
-        ("sessions", "list-sessions"),
-        ("attached_sessions", "list-sessions"),
-        ("clients", "list-clients"),
+        "sessions",
+        "windows",
+        "panes",
+        "clients",
+        "attached_sessions",
     ],
 )
-def test_lenient_list_accessors_log_and_return_empty(
+def test_list_accessors_propagate_errors_without_logging(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     accessor: str,
-    list_cmd: str,
 ) -> None:
-    """Lenient list accessors log once where they swallow a tmux failure."""
-    stderr = [f"simulated list failure {index}" for index in range(125)]
+    """List accessors propagate non-daemon tmux failures without ERROR logs."""
+    stderr = [f"simulated list failure {index}" for index in range(5)]
     sentinel = exc.LibTmuxException("\n".join(stderr))
 
     def _boom(**_: object) -> list[dict[str, str]]:
         raise sentinel
 
     monkeypatch.setattr("libtmux.server.fetch_objs", _boom)
-    with caplog.at_level(logging.ERROR, logger="libtmux.server"):
-        assert list(getattr(server, accessor)) == []
+    with (
+        caplog.at_level(logging.ERROR, logger="libtmux"),
+        pytest.raises(exc.LibTmuxException, match="simulated list failure 0"),
+    ):
+        _ = getattr(server, accessor)
 
-    records = [record for record in caplog.records if record.levelno == logging.ERROR]
-    assert len(records) == 1
-    record = t.cast(t.Any, records[0])
-    assert record.tmux_subcommand == list_cmd
-    assert record.tmux_socket == server.socket_name
-    assert record.tmux_stderr_len == len(stderr)
-    assert record.tmux_stderr == stderr[:100]
-    assert record.funcName == ("clients" if accessor == "clients" else "sessions")
+    assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
 
 
 def test_server_search_sessions_propagates_errors(
@@ -2117,18 +2114,42 @@ def test_server_search_sessions_propagates_errors(
         server.search_sessions(filter="#{m:keep_*,#{session_name}}")
 
 
-def test_server_sessions_missing_socket_returns_empty(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize(
+    "accessor",
+    [
+        "sessions",
+        "windows",
+        "panes",
+        "clients",
+        "attached_sessions",
+    ],
+)
+def test_list_accessors_missing_socket_returns_empty(
+    tmp_path: pathlib.Path,
+    accessor: str,
+) -> None:
     """A not-yet-created tmux socket preserves the empty-list contract."""
     missing_server = Server(socket_path=tmp_path / "missing.sock")
 
-    assert list(missing_server.sessions) == []
+    assert list(getattr(missing_server, accessor)) == []
 
 
-def test_server_sessions_permission_error_returns_empty(
+@pytest.mark.parametrize(
+    "accessor",
+    [
+        "sessions",
+        "windows",
+        "panes",
+        "clients",
+        "attached_sessions",
+    ],
+)
+def test_list_accessors_propagate_permission_error(
     server: Server,
     monkeypatch: pytest.MonkeyPatch,
+    accessor: str,
 ) -> None:
-    """Connection errors are absorbed into the empty-list contract too."""
+    """Connection permission errors propagate on every Server list accessor."""
     sentinel = exc.LibTmuxException(
         "error connecting to /root/libtmux-review.sock (Permission denied)"
     )
@@ -2137,7 +2158,8 @@ def test_server_sessions_permission_error_returns_empty(
         raise sentinel
 
     monkeypatch.setattr("libtmux.server.fetch_objs", _boom)
-    assert list(server.sessions) == []
+    with pytest.raises(exc.LibTmuxException, match="Permission denied"):
+        _ = getattr(server, accessor)
 
 
 def test_if_shell_true(server: Server) -> None:

@@ -452,15 +452,18 @@ def test_environment_failure_propagates_without_logging(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """A translated environment failure remains exception data only."""
+    from libtmux import exc
+
     dead = server.new_session(session_name="logging_dead_environment")
     dead.kill()
 
     with (
         caplog.at_level(logging.ERROR, logger="libtmux.common"),
-        pytest.raises(ValueError),
+        pytest.raises(exc.LibTmuxException) as exc_info,
     ):
         dead.set_environment("KEY", "value")
 
+    assert exc_info.value.subcommand == "set-environment"
     assert [
         record for record in caplog.records if record.levelno == logging.ERROR
     ] == []
@@ -539,24 +542,26 @@ def test_loud_apis_preserve_unusable_tmux_diagnostics_without_logging(
 
 
 @pytest.mark.parametrize(
-    ("accessor", "list_cmd"),
+    "accessor",
     [
-        ("sessions", "list-sessions"),
-        ("attached_sessions", "list-sessions"),
-        ("clients", "list-clients"),
+        "sessions",
+        "windows",
+        "panes",
+        "clients",
+        "attached_sessions",
     ],
 )
 @pytest.mark.parametrize(("binary_case", "expected_errno"), _UNUSABLE_TMUX_CASES)
-def test_lenient_accessors_log_unusable_tmux_diagnostics(
+def test_list_accessors_propagate_unusable_tmux_without_logging(
     accessor: str,
-    list_cmd: str,
     binary_case: str,
     expected_errno: int | None,
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A swallowed launch failure keeps its diagnostic in the boundary record."""
+    """Unusable tmux launch errors propagate without ERROR boundary logs."""
+    from libtmux import exc
     from libtmux.server import Server
 
     tmux_bin, tmux_path = _prepare_unusable_tmux_binary(
@@ -564,21 +569,21 @@ def test_lenient_accessors_log_unusable_tmux_diagnostics(
     )
     server = Server(tmux_bin=tmux_bin)
 
-    with caplog.at_level(logging.ERROR, logger="libtmux.server"):
-        assert list(getattr(server, accessor)) == []
+    with (
+        caplog.at_level(logging.ERROR, logger="libtmux.server"),
+        pytest.raises(exc.TmuxCommandNotFound) as exc_info,
+    ):
+        _ = getattr(server, accessor)
 
-    records = [record for record in caplog.records if record.levelno == logging.ERROR]
-    assert len(records) == 1
-    record = t.cast(t.Any, records[0])
-    assert record.tmux_subcommand == list_cmd
-    assert record.tmux_stderr_len == 1
-    assert len(record.tmux_stderr) == 1
-    diagnostic = record.tmux_stderr[0]
+    diagnostic = str(exc_info.value)
     if expected_errno is None:
         assert diagnostic == "tmux executable not found on PATH"
     else:
         assert os.strerror(expected_errno) in diagnostic
         assert str(tmux_path) in diagnostic
+    assert [
+        record for record in caplog.records if record.levelno == logging.ERROR
+    ] == []
 
 
 def test_tmux_cmd_unrelated_launch_failure_stays_os_error() -> None:
@@ -594,20 +599,21 @@ def test_tmux_cmd_unrelated_launch_failure_stays_os_error() -> None:
 
 
 @pytest.mark.parametrize(
-    ("accessor", "list_cmd"),
+    "accessor",
     [
-        ("sessions", "list-sessions"),
-        ("attached_sessions", "list-sessions"),
-        ("clients", "list-clients"),
+        "sessions",
+        "windows",
+        "panes",
+        "clients",
+        "attached_sessions",
     ],
 )
-def test_lenient_accessors_log_unrelated_launch_failure(
+def test_list_accessors_propagate_unrelated_launch_failure(
     accessor: str,
-    list_cmd: str,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Lenient list boundaries still swallow a raw launch resource error."""
+    """List accessors propagate raw launch resource errors without ERROR logs."""
     from libtmux.server import Server
 
     def raise_e2big(*args: object, **kwargs: object) -> None:
@@ -615,15 +621,16 @@ def test_lenient_accessors_log_unrelated_launch_failure(
 
     monkeypatch.setattr("libtmux.common.subprocess.Popen", raise_e2big)
     server = Server(tmux_bin="/configured/tmux")
-    with caplog.at_level(logging.ERROR, logger="libtmux.server"):
-        assert list(getattr(server, accessor)) == []
+    with (
+        caplog.at_level(logging.ERROR, logger="libtmux.server"),
+        pytest.raises(OSError) as exc_info,
+    ):
+        _ = getattr(server, accessor)
 
-    records = [record for record in caplog.records if record.levelno == logging.ERROR]
-    assert len(records) == 1
-    record = t.cast(t.Any, records[0])
-    assert record.tmux_subcommand == list_cmd
-    assert record.tmux_stderr_len == 1
-    assert os.strerror(errno.E2BIG) in record.tmux_stderr[0]
+    assert exc_info.value.errno == errno.E2BIG
+    assert [
+        record for record in caplog.records if record.levelno == logging.ERROR
+    ] == []
 
 
 def test_raise_if_dead_unrelated_launch_failure_stays_os_error() -> None:

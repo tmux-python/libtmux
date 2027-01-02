@@ -123,7 +123,7 @@ class EnvironmentMixin(CmdMixin):
 
         Raises
         ------
-        ValueError
+        :exc:`~libtmux.exc.LibTmuxException`
             If tmux returns an error.
         """
         args = ["set-environment"]
@@ -151,10 +151,7 @@ class EnvironmentMixin(CmdMixin):
         ]
 
         cmd = self.cmd(*args)
-
-        if cmd.stderr:
-            msg = f"tmux set-environment stderr: {cmd.stderr}"
-            raise ValueError(msg)
+        raise_if_stderr(cmd, "set-environment")
 
     def unset_environment(self, name: str) -> None:
         """Unset environment variable ``$ tmux set-environment -u <name>``.
@@ -166,19 +163,16 @@ class EnvironmentMixin(CmdMixin):
 
         Raises
         ------
-        ValueError
+        :exc:`~libtmux.exc.LibTmuxException`
             If tmux returns an error.
         """
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
-        args += ["-u", "--", name]
+        args += ["-u", "--", escape_trailing_separator(name)]
 
         cmd = self.cmd(*args)
-
-        if cmd.stderr:
-            msg = f"tmux set-environment stderr: {cmd.stderr}"
-            raise ValueError(msg)
+        raise_if_stderr(cmd, "set-environment")
 
     def remove_environment(self, name: str) -> None:
         """Remove environment variable ``$ tmux set-environment -r <name>``.
@@ -190,19 +184,16 @@ class EnvironmentMixin(CmdMixin):
 
         Raises
         ------
-        ValueError
+        :exc:`~libtmux.exc.LibTmuxException`
             If tmux returns an error.
         """
         args = ["set-environment"]
         if self._add_option:
             args += [self._add_option]
-        args += ["-r", "--", name]
+        args += ["-r", "--", escape_trailing_separator(name)]
 
         cmd = self.cmd(*args)
-
-        if cmd.stderr:
-            msg = f"tmux set-environment stderr: {cmd.stderr}"
-            raise ValueError(msg)
+        raise_if_stderr(cmd, "set-environment")
 
     def show_environment(self) -> dict[str, bool | str]:
         """Show environment ``$ tmux show-environment -t [session]``.
@@ -366,10 +357,8 @@ def raise_if_stderr(proc: tmux_cmd, subcommand: str) -> None:
     .. versionadded:: 0.57
     """
     if proc.stderr:
-        from libtmux.neo import _is_target_not_found_error
-
         stderr = "\n".join(proc.stderr)
-        if _is_target_not_found_error(stderr):
+        if exc.is_target_not_found_error(stderr):
             raise exc.TmuxObjectDoesNotExist._from_stderr(stderr, subcommand)
         raise exc.LibTmuxException(stderr, subcommand=subcommand)
 

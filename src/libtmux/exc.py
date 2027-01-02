@@ -793,3 +793,228 @@ class RequiresDigitOrPercentage(LibTmuxException, ValueError):
 
     def __init__(self) -> None:
         super().__init__("Requires digit (int or str digit) or a percentage.")
+
+
+_TARGET_NOT_FOUND_PREFIXES = (
+    "can't find session: ",
+    "can't find window: ",
+    "can't find pane: ",
+    "can't find client: ",
+)
+
+
+def _extract_tmux_error_text(error: str | BaseException) -> str | None:
+    """Return raw tmux diagnostic text, or ``None`` for non-tmux exceptions."""
+    if isinstance(error, str):
+        return error
+    is_raw_tmux_error = (
+        type(error) is LibTmuxException
+        or (isinstance(error, TmuxObjectDoesNotExist) and error.subcommand is not None)
+        or (
+            isinstance(error, OptionError) and not isinstance(error, UnknownColorOption)
+        )
+    )
+    if not is_raw_tmux_error:
+        return None
+    if len(error.args) == 1 and isinstance(error.args[0], list):
+        return "\n".join(str(line) for line in error.args[0])
+    return Exception.__str__(error)
+
+
+def is_daemon_not_up_error(error: str | BaseException) -> bool:
+    """Return True if *error* indicates the tmux server is not running.
+
+    tmux signals this in two ways:
+
+    1. ``no server running`` (socket exists, no daemon is listening)
+    2. ``error connecting to ... (No such file or directory)`` (socket file is
+       missing)
+
+    Non-tmux exceptions and client-side errors such as
+    :exc:`TmuxCommandTimeout`, :exc:`TmuxCommandNotFound`,
+    :exc:`SocketPathTooLong`, and :exc:`ValueError` always return ``False``.
+
+    Parameters
+    ----------
+    error : str or BaseException
+        tmux stderr text or an exception raised by libtmux.
+
+    Returns
+    -------
+    bool
+        ``True`` when tmux reported that no server daemon is listening.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> exc.is_daemon_not_up_error("no server running on /tmp/tmux-1000/default")
+    True
+    >>> exc.is_daemon_not_up_error(
+    ...     exc.LibTmuxException(
+    ...         "error connecting to /tmp/nope (No such file or directory)",
+    ...         subcommand="list-sessions",
+    ...     )
+    ... )
+    True
+    >>> exc.is_daemon_not_up_error(
+    ...     "error connecting to /tmp/other (Permission denied)"
+    ... )
+    False
+    >>> exc.is_daemon_not_up_error(
+    ...     exc.TmuxCommandTimeout(
+    ...         ["tmux", "display-message", "no server running"],
+    ...         1.0,
+    ...     )
+    ... )
+    False
+
+    .. versionadded:: 0.71.0
+    """
+    text = _extract_tmux_error_text(error)
+    if text is None:
+        return False
+    for line in text.splitlines():
+        if line == "no server running" or line.startswith("no server running on "):
+            return True
+        if line.startswith("error connecting to ") and line.endswith(
+            " (No such file or directory)"
+        ):
+            return True
+    return False
+
+
+def is_target_not_found_error(error: str | BaseException) -> bool:
+    """Return True if tmux failed because the ``-t`` target does not exist.
+
+    A live tmux server rejects an unknown target with ``can't find <kind>:
+    <target>`` on stderr (``cmd_find_target`` in tmux's ``cmd-find.c``), for
+    sessions, windows, panes, and clients across supported tmux versions.
+    Every other failure -- a stopped daemon, a missing socket, a permission
+    error -- returns ``False``.
+
+    ``CMD_FIND_CANFAIL`` commands (such as ``set-environment``,
+    ``show-environment``, and option commands) emit ``no such <kind>: <target>``
+    instead of ``can't find <kind>: <target>`` and are not matched here.
+
+    This is the mirror image of :func:`is_daemon_not_up_error`: together they
+    answer whether the object is gone or the server is gone.
+
+    Parameters
+    ----------
+    error : str or BaseException
+        tmux stderr text or an exception raised by libtmux.
+
+    Returns
+    -------
+    bool
+        ``True`` when the target named by ``-t`` does not exist on a reachable
+        server.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> exc.is_target_not_found_error("can't find pane: %99")
+    True
+    >>> exc.is_target_not_found_error(
+    ...     exc.LibTmuxException("can't find window: @99", subcommand="list-panes")
+    ... )
+    True
+    >>> exc.is_target_not_found_error("no server running on /tmp/tmux-1000/default")
+    False
+
+    .. versionadded:: 0.71.0
+    """
+    text = _extract_tmux_error_text(error)
+    if text is None:
+        return False
+    return any(
+        line.startswith(_TARGET_NOT_FOUND_PREFIXES) for line in text.splitlines()
+    )
+
+
+def is_target_absent_error(error: str | BaseException, target: str) -> bool:
+    """Return True if tmux answered that *target* itself does not exist.
+
+    :func:`is_target_not_found_error` accepts any target. A caller reporting
+    one object as gone needs the reply to name it. A server without sessions
+    answers ``no current target`` for every native ID.
+
+    Parameters
+    ----------
+    error : str or BaseException
+        tmux stderr text or an exception raised by libtmux.
+    target : str
+        Expected target specifier (e.g. ``"%9"``).
+
+    Returns
+    -------
+    bool
+        ``True`` when tmux reported that *target* does not exist.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> exc.is_target_absent_error("can't find pane: %9", "%9")
+    True
+    >>> exc.is_target_absent_error(
+    ...     exc.LibTmuxException("no current target", subcommand="list-panes"),
+    ...     "%9",
+    ... )
+    True
+    >>> exc.is_target_absent_error("can't find pane: %99", "%9")
+    False
+
+    .. versionadded:: 0.71.0
+    """
+    text = _extract_tmux_error_text(error)
+    if text is None:
+        return False
+    return any(
+        line == "no current target"
+        or any(line == f"{prefix}{target}" for prefix in _TARGET_NOT_FOUND_PREFIXES)
+        for line in text.splitlines()
+    )
+
+
+def is_transport_error(error: str | BaseException) -> bool:
+    """Return True if the client could not reach the server, or lost it.
+
+    :func:`is_daemon_not_up_error` means no daemon is running. A refused or
+    forbidden connection, a server that exits during the call, or a
+    :exc:`TmuxTransportError` leaves server state unknown.
+
+    Parameters
+    ----------
+    error : str or BaseException
+        tmux stderr text or an exception raised by libtmux.
+
+    Returns
+    -------
+    bool
+        ``True`` when the error indicates a client/server transport failure.
+
+    Examples
+    --------
+    >>> from libtmux import exc
+    >>> exc.is_transport_error("no server running on /tmp/tmux-1000/default")
+    True
+    >>> exc.is_transport_error("error connecting to /tmp/sock (Permission denied)")
+    True
+    >>> exc.is_transport_error("server exited unexpectedly")
+    True
+    >>> exc.is_transport_error("can't find pane: %9")
+    False
+
+    .. versionadded:: 0.71.0
+    """
+    if isinstance(error, TmuxTransportError):
+        return True
+    text = _extract_tmux_error_text(error)
+    if text is None:
+        return False
+    if is_daemon_not_up_error(text):
+        return True
+    return any(
+        line.startswith("error connecting to ") or line == "server exited unexpectedly"
+        for line in text.splitlines()
+    )
