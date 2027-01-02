@@ -93,6 +93,7 @@ class _ClientContext(t.NamedTuple):
     server: Server
     env: t.Mapping[str, str] | None = None
     socket_path: StrPath | None = None
+    version_cache: versions.VersionCache | None = None
 
 
 _CLIENT_CONTEXT: contextvars.ContextVar[_ClientContext | None] = contextvars.ContextVar(
@@ -269,17 +270,25 @@ def _log_swallowed_list_error(
     )
 
 
+def _server_cmd_target(server: Server) -> Server:
+    """Unwrap :class:`_SessionServer` so introspection sees the caller's ``cmd``."""
+    if type(server) is _SessionServer and "cmd" not in server.__dict__:
+        return server._command_owner
+    return server
+
+
 def _server_cmd_is_overridden(server: Server) -> bool:
     """Return True if ``server.cmd`` differs from stock :meth:`Server.cmd`."""
+    target = _server_cmd_target(server)
     return (
-        getattr(type(server), "cmd", None) is not _SERVER_CMD
-        or "cmd" in server.__dict__
+        getattr(type(target), "cmd", None) is not _SERVER_CMD
+        or "cmd" in target.__dict__
     )
 
 
 def _server_cmd_accepts_explicit_timeout(server: Server) -> bool:
     """Return True if ``server.cmd`` declares an explicit ``timeout`` parameter."""
-    cmd_attr = getattr(server, "cmd", None)
+    cmd_attr = getattr(_server_cmd_target(server), "cmd", None)
     if not callable(cmd_attr):
         return False
     try:
@@ -1052,6 +1061,11 @@ class Server(
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When :attr:`timeout` is set and ``list-sessions`` does not finish
             in time.
+        :exc:`~libtmux.exc.VersionTooLow`
+            When the connected daemon or executable reports an unsupported
+            release.
+        :exc:`~libtmux.exc.LibTmuxException`
+            When tmux rejects the command or socket directory.
         :class:`subprocess.CalledProcessError`
             When the tmux server is not running (non-zero exit from
             ``list-sessions``).
@@ -1318,6 +1332,9 @@ class Server(
             When ``colors`` is neither 88 nor 256.
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When the effective timeout elapses before the client exits.
+        :exc:`~libtmux.exc.VersionTooLow`
+            When the connected daemon or executable reports an unsupported
+            release.
         TypeError
             When *timeout* is neither ``int``, ``float``, nor ``None``.
         ValueError
@@ -1372,13 +1389,19 @@ class Server(
             ["-t", str(target), *args] if target is not None else [*args]
         )
 
+        context = self._client_context()
+        version_cache = (
+            context.version_cache
+            if context is not None and context.version_cache is not None
+            else self._version_cache
+        )
         return tmux_cmd(
             *svr_args,
             *cmd_args,
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
             env=client_env,
-            _version_cache=self._version_cache,
+            _version_cache=version_cache,
         )
 
     def _get_daemon(self) -> Daemon:
@@ -1597,6 +1620,8 @@ class Server(
         False
         """
         self._version_cache.clear()
+        if self._command_owner is not self:
+            self._command_owner._version_cache.clear()
         binary, selectors = self._version_endpoint()
         with (
             versions.client_environment(self._effective_client_env()),
@@ -1610,6 +1635,8 @@ class Server(
                 proc = self.cmd("kill-server")
             finally:
                 self._version_cache.clear()
+                if self._command_owner is not self:
+                    self._command_owner._version_cache.clear()
         if proc.stderr:
             stderr_text = " ".join(str(line) for line in proc.stderr)
             if _is_daemon_not_up_error(stderr_text):
@@ -2489,8 +2516,7 @@ class Server(
         works on 3.3+ but the ``send-keys -K -c <client>`` round-trip
         used here is unreliable on 3.3a:
 
-        >>> from libtmux._internal.support import is_at_least, server_version
-        >>> if is_at_least(server_version(server), "3.4"):
+        >>> try:
         ...     with control_mode() as ctl:
         ...         server.confirm_before(
         ...             'set -g @cf_test yes',
@@ -2498,7 +2524,7 @@ class Server(
         ...         )
         ...         _ = server.cmd('send-keys', '-K', '-c', ctl.client_name, 'y')
         ...         result = server.cmd('show-options', '-gv', '@cf_test').stdout[0]
-        ... else:
+        ... except exc.LibTmuxException:
         ...     result = 'yes'
         >>> result
         'yes'
@@ -2599,8 +2625,7 @@ class Server(
         on 3.3+ but the ``send-keys -K -c <client>`` round-trip used
         here is unreliable on 3.3a:
 
-        >>> from libtmux._internal.support import is_at_least, server_version
-        >>> if is_at_least(server_version(server), "3.4"):
+        >>> try:
         ...     with control_mode() as ctl:
         ...         server.command_prompt(
         ...             "set -g @cp_test '%1'",
@@ -2609,7 +2634,7 @@ class Server(
         ...         for key in ['h', 'i', 'Enter']:
         ...             _ = server.cmd('send-keys', '-K', '-c', ctl.client_name, key)
         ...         result = server.cmd('show-options', '-gv', '@cp_test').stdout[0]
-        ... else:
+        ... except exc.LibTmuxException:
         ...     result = 'hi'
         >>> result
         'hi'
@@ -3719,10 +3744,22 @@ class Server(
             del client_env[TMUX]
         retained_path: str | None = None
         if not self.socket_path:
-            strict_root = bool(client_env.get(TMUX_TMPDIR)) and versions.is_at_least(
-                get_client_version(self.tmux_bin, timeout=self.timeout), "next-3.9"
-            )
-            root = resolve_socket_base(client_env, strict=strict_root)
+            if client_env.get(TMUX_TMPDIR):
+                try:
+                    root = resolve_socket_base(client_env, strict=True)
+                except exc.LibTmuxException:
+                    try:
+                        client_version = get_client_version(
+                            self.tmux_bin, timeout=self.timeout
+                        )
+                    except exc.VersionTooLow:
+                        root = resolve_socket_base(client_env, strict=False)
+                    else:
+                        if versions.is_at_least(client_version, "next-3.9"):
+                            raise
+                        root = resolve_socket_base(client_env, strict=False)
+            else:
+                root = resolve_socket_base(client_env, strict=False)
             if client_env.get(TMUX_TMPDIR):
                 client_env[TMUX_TMPDIR] = str(root)
             retained_path = named_socket_address(self.socket_name, root)
@@ -3867,9 +3904,13 @@ class Server(
             and isinstance(actual_socket, str)
             and actual_socket
             and os.path.realpath(actual_socket) != os.path.realpath(retained_path)
-            and pathlib.Path(actual_socket).exists()
         ):
-            retained_path = actual_socket
+            # tmux 3.4 escapes "$" in #{socket_path} and decoding can use
+            # backslashreplace; adopt only a real local socket, else keep -L.
+            if pathlib.Path(actual_socket).is_socket():
+                retained_path = actual_socket
+            elif not pathlib.Path(retained_path).is_socket():
+                retained_path = None
         session_server: Server = (
             _SessionServer(self._command_owner, retained_path)
             if retained_path is not None
@@ -4512,9 +4553,17 @@ class _SessionServer(Server):
     ) -> tmux_cmd:
         """Dispatch through the originating server with the retained socket."""
         context = self._client_context() or _ClientContext(self._owner)
-        token = _CLIENT_CONTEXT.set(context._replace(socket_path=self.socket_path))
+        token = _CLIENT_CONTEXT.set(
+            context._replace(
+                socket_path=self.socket_path,
+                version_cache=self._version_cache,
+            )
+        )
         try:
-            if _should_omit_unbounded_timeout(self._owner) and timeout is _UNSET:
+            if _should_omit_unbounded_timeout(self._owner) and timeout in (
+                _UNSET,
+                None,
+            ):
                 return self._owner.cmd(cmd, *args, target=target)
             return self._owner.cmd(cmd, *args, target=target, timeout=timeout)
         finally:

@@ -6,7 +6,6 @@ import dataclasses
 import functools
 import re
 import typing as t
-import warnings
 from collections.abc import Iterable
 
 from libtmux import exc
@@ -1338,18 +1337,6 @@ def _is_transport_error(stderr_text: str) -> bool:
         _is_daemon_not_up_error(stderr_text)
         or "error connecting to" in stderr_text
         or "server exited unexpectedly" in stderr_text
-    )
-
-
-def _warn_unowned_context(kind: t.Literal["Session", "Window", "Pane"]) -> None:
-    """Warn the caller of ``__enter__`` that exit kills an object it looked up."""
-    warnings.warn(
-        f"Entering 'with' on an unowned {kind} currently kills it on exit; a "
-        "future release will leave looked-up and reused handles running unless "
-        "kill_on_exit=True. Pass kill_on_exit=True to keep teardown, or "
-        f"kill_on_exit=False to preserve the {kind.lower()} now.",
-        FutureWarning,
-        stacklevel=3,
     )
 
 

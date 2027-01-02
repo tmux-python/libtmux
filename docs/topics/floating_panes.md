@@ -71,7 +71,7 @@ fields exactly:
 ('2', '1')
 ```
 
-From tmux 3.8, `width`, `height`, `x` and `y` give the pane's footprint on screen
+From tmux 3.8, `width`, `height`, `x` and `y` give the pane's footprint
 including its border, which is drawn by default. A pane created with
 `width=20, height=5, x=2, y=1` then reports `pane_width` 18, `pane_height` 3,
 and `pane_x` / `pane_y` of 3 and 2: the border sits on the requested column and

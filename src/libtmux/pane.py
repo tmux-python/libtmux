@@ -1897,11 +1897,10 @@ class Pane(
 
         Examples
         --------
-        >>> from libtmux._internal.support import is_at_least, server_version
-        >>> if is_at_least(server_version(server), "3.7"):
+        >>> try:
         ...     floating = pane.new_pane(width=40, height=10, shell="sleep 5")
         ...     is_floating = floating.pane_floating_flag
-        ... else:
+        ... except exc.LibTmuxException:
         ...     is_floating = "1"
         >>> is_floating
         '1'

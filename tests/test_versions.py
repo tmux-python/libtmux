@@ -58,6 +58,8 @@ UNPARSEABLE = [
     "3.3a garbage",
     "3.3a\n3.7",
     "3.3a-master",
+    "3.8-rc0",
+    "3.8-rc01",
     "3.3a-dev",
     "next-3.3a",
     "next-3.9-master",
@@ -532,15 +534,44 @@ def test_client_path_uses_the_child_environment(tmp_path: pathlib.Path) -> None:
 def test_named_socket_selection_obeys_timeout(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Selecting a named socket checks the client before talking to its daemon."""
+    """Selecting an invalid socket directory checks the client within timeout."""
     binary = tmp_path / "tmux"
     binary.write_text("#!/bin/sh\nexec sleep 1\n")
     binary.chmod(0o700)
-    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path))
+    monkeypatch.setenv("TMUX_TMPDIR", str(tmp_path / "missing"))
     server = Server(socket_name="bounded", tmux_bin=binary, timeout=0.10)
     with pytest.raises(exc.TmuxCommandTimeout) as error:
         server.new_session("job")
     assert error.value.argv[-1] == "-V"
+
+
+def test_named_socket_valid_tmpdir_skips_client_version_probe(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A valid TMUX_TMPDIR does not invoke ``-V`` before talking to a daemon."""
+    root = tmp_path / "valid"
+    root.mkdir()
+    real_bin = shutil.which("tmux")
+    assert real_bin is not None
+    wrapper = tmp_path / "tmux-no-v"
+    wrapper.write_text(
+        f'#!/bin/sh\nif [ "$1" = "-V" ]; then exit 99; fi\nexec {real_bin} "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o700)
+    monkeypatch.setenv("TMUX_TMPDIR", str(root))
+    real_server = Server(socket_name="valid_env", config_file=os.devnull)
+    real_server.new_session("seed")
+    try:
+        wrapped = Server(
+            socket_name="valid_env",
+            config_file=os.devnull,
+            tmux_bin=str(wrapper),
+        )
+        created = wrapped.new_session("second")
+        assert created.session_name == "second"
+    finally:
+        real_server.kill()
 
 
 def test_control_mode_refuses_before_attaching(
@@ -557,6 +588,40 @@ def test_control_mode_refuses_before_attaching(
         with pytest.raises(exc.VersionTooLow), ControlMode(server, session):
             pytest.fail("control mode attached to an unsupported daemon")
     assert server.cmd("show-option", "-gqv", "@attached").stdout == []
+
+
+def test_control_mode_checks_fence_marker_on_early_exit(
+    server: Server,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A daemon change between prepare and Popen raises VersionTooLow promptly."""
+    from libtmux._internal.control_mode import ControlMode
+
+    session = server.new_session("control_swap", window_command="sleep 300")
+    server.cmd("list-sessions")
+    real_prepare = versions.prepare
+    wrapper = tmp_path / "tmux-fence-exit"
+    marker_file = tmp_path / "marker.txt"
+
+    def swapping_prepare(
+        cmd: list[str], *, cache: versions.VersionCache | None = None
+    ) -> tuple[list[str], str | None]:
+        checked, marker = real_prepare(cmd, cache=cache)
+        if marker is not None:
+            marker_file.write_text(marker, encoding="utf-8")
+            wrapper.write_text(
+                f'#!/bin/sh\necho "unknown command: {marker}" >&2\nexit 1\n',
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o700)
+            return [str(wrapper), *checked[1:]], marker
+        return checked, marker
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(versions, "prepare", swapping_prepare)
+        with pytest.raises(exc.VersionTooLow), ControlMode(server, session):
+            pytest.fail("control mode did not detect the fired fence marker")
 
 
 def test_failed_batch_does_not_replay_completed_commands(server: Server) -> None:
@@ -1056,7 +1121,7 @@ def test_check_fence_forgets_the_checked_release() -> None:
 
 
 def test_absent_endpoint_ignores_session_name_text(tmp_path: pathlib.Path) -> None:
-    """A missing-target error containing 'no server running' does not retry (#989)."""
+    """A missing-target error containing 'no server running' does not retry."""
     sock = tmp_path / "s"
     binary = shutil.which("tmux")
     assert binary is not None

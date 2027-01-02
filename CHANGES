@@ -21,6 +21,14 @@ creation uses a private client environment. Handles returned by
 {meth}`~libtmux.Server.new_session` keep their creation socket if
 `TMUX_TMPDIR` changes.
 
+```python
+# Before
+server = Server()
+
+# After
+server = Server.from_env()
+```
+
 #### Borrowed objects stay open after a context (#964)
 
 Sessions, windows and panes looked up or reused through
@@ -28,27 +36,44 @@ Sessions, windows and panes looked up or reused through
 `kill_on_exit=True` to close one. The original creation handle still
 closes its object by default.
 
+```python
+# Before
+with server.sessions.get(session_name="jobs") as jobs:
+    ...
+
+# After
+with server.sessions.get(session_name="jobs", kill_on_exit=True) as jobs:
+    ...
+```
+
 #### Commands check the daemon's release (#965)
 
 Commands raise {exc}`~libtmux.exc.VersionTooLow` for an unsupported release
 on the selected socket. tmux 3.3a is the minimum. Check the running daemon
 after updating the executable. Use {meth}`~libtmux.Server.run_shell` for
-shell commands because raw `tmux -c` bypasses command checks.
-
-### Deprecations
-
-#### Detect unsupported daemons before 0.73 (#965)
+shell commands because raw `tmux -c` bypasses command checks. Startup checks
+the current endpoint before creating a server, {meth}`~libtmux.Server.kill`
+shares its configured timeout with the probe, and failed batches return the
+original failure without replaying earlier commands.
 
 On an unsupported daemon, lenient lists, searches and
-{attr}`~libtmux.Window.linked_sessions` emit `FutureWarning` and return
+{attr}`~libtmux.Window.linked_sessions` emit {exc}`FutureWarning` and return
 empty results. {meth}`~libtmux.Server.is_alive` warns and returns `False`.
 These reads raise {exc}`~libtmux.exc.VersionTooLow` in 0.73.
 {meth}`~libtmux.Server.raise_if_dead` raises it now. See {ref}`migration`.
 
 The executable version helpers and constants in `libtmux.common` emit
-`DeprecationWarning`. For diagnostics without a running server, use
+{exc}`DeprecationWarning`. For diagnostics without a running server, use
 {func}`~libtmux.common.get_client_version`. Each call reads the current
 executable and preserves patch letters.
+
+```python
+# Before
+version = get_version()
+
+# After
+version = get_client_version()
+```
 
 ### What's new
 
@@ -57,15 +82,6 @@ executable and preserves patch letters.
 Pass an environment mapping with `env=` to
 {class}`~libtmux.common.tmux_cmd`. Version checks and the requested
 command use the same client and socket directory.
-
-### Fixes
-
-#### Keep startup and cleanup on a single command deadline (#965)
-
-Startup checks the current endpoint before creating a server.
-{meth}`~libtmux.Server.kill` includes its version probe in the configured
-timeout. When a command fails, libtmux returns the original failure
-without replaying earlier operations in the same batch.
 
 ## libtmux 0.71.0 (planned)
 

@@ -1073,7 +1073,7 @@ def test_new_session_keeps_initial_native_socket_root_fallback(
         alternate.kill()
 
 
-@pytest.mark.parametrize("invalid_root", ["relative", "missing"])
+@pytest.mark.parametrize("invalid_root", ["relative", "missing", "dotdot"])
 def test_new_session_preserves_native_socket_directory_refusal(
     tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1089,9 +1089,12 @@ def test_new_session_preserves_native_socket_directory_refusal(
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.chdir(tmp_path)
     (tmp_path / "relative").mkdir()
-    tmux_tmpdir = (
-        "relative" if invalid_root == "relative" else str(tmp_path / "missing")
-    )
+    if invalid_root == "relative":
+        tmux_tmpdir = "relative"
+    elif invalid_root == "dotdot":
+        tmux_tmpdir = str(tmp_path / "relative" / "..")
+    else:
+        tmux_tmpdir = str(tmp_path / "missing")
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     origin = Server(socket_name="refused", config_file=os.devnull)
     tmux_bin = shutil.which("tmux")
@@ -1100,6 +1103,7 @@ def test_new_session_preserves_native_socket_directory_refusal(
         [tmux_bin, "-L", "refused", "-f", os.devnull, "list-sessions"],
         capture_output=True,
         text=True,
+        timeout=5,
         check=False,
     )
     assert native.returncode != 0
@@ -5037,6 +5041,124 @@ def test_context_exit_follows_the_client_to_its_socket(
         with created:
             pass
         assert len(server.sessions) == len(server.windows) == len(server.panes) == 1
+        looked_up = server.sessions.get(session_id=seed.session_id, default=None)
+        assert looked_up is not None
+        assert looked_up.server.socket_path is None
+        looked_up.kill_on_exit = True
+        with looked_up:
+            pass
+        assert len(server.sessions) == 0
+    finally:
+        server.kill()
+
+
+def test_session_server_preserves_c_locale_legacy_cmd_and_shared_cache(
+    server: Server,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retained ``session.server`` matches its owner for ``-u``, timeout, and cache."""
+    from libtmux._internal.support import versions
+
+    seed = server.new_session("seed")
+
+    # Alternating server.cmd() / session.cmd() shares owner's version cache.
+    probes = 0
+    real_run = versions._run
+
+    def counting_run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        nonlocal probes
+        probes += 1
+        return real_run(argv)
+
+    monkeypatch.setattr(versions, "_run", counting_run)
+    server.cmd("list-sessions")
+    seed.cmd("list-sessions")
+    after_warm = probes
+    assert after_warm == 2
+    server.cmd("list-sessions")
+    seed.cmd("list-sessions")
+    server.cmd("list-sessions")
+    assert probes == after_warm
+
+    # 2. session.server.kill() clears both caches and probes once.
+    probes = 0
+    seed.server.kill()
+    assert probes == 1
+    assert not seed.server._version_cache
+    assert not server._version_cache
+
+    # 3. Legacy Server subclass whose cmd() omits timeout works via session.server.
+    server.new_session("legacy_seed")
+
+    class LegacyServer(Server):
+        def cmd(  # ty: ignore[incompatible-method-override]
+            self,
+            cmd: str,
+            *args: StrPath | int,
+            target: str | int | None = None,
+        ) -> tmux_cmd:
+            return super().cmd(cmd, *args, target=target)
+
+    legacy = LegacyServer(socket_name=server.socket_name, config_file=os.devnull)
+    legacy_sess = legacy.new_session("legacy_child")
+    with pytest.raises(exc.LibTmuxException):
+        legacy_sess.server.attach_session(target_session="legacy_child")
+
+    # 4. session.server.new_session() keeps -u under LC_ALL=C.
+    utf8_dir = tmp_path.resolve() / "café"
+    utf8_dir.mkdir()
+    path_bytes = os.fsencode(utf8_dir)
+    script = (
+        "import os\n"
+        "from libtmux.server import Server\n"
+        f"raw = {path_bytes!r}\n"
+        "path = os.fsdecode(raw)\n"
+        f"s = Server(socket_name={server.socket_name!r}, config_file={os.devnull!r})\n"
+        "seed = s.new_session('c_seed')\n"
+        "child = seed.server.new_session('c_child', start_directory=path)\n"
+        "expected = raw.decode('utf-8')\n"
+        "assert child.session_path == expected, repr((child.session_path, expected))\n"
+    )
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("LC_", "LANG")) and k not in ("TMUX", "TMUX_PANE")
+    }
+    env.update({"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_wrapper_socket_with_dollar_name_keeps_working(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A wrapper whose socket_name contains ``$`` stays usable across tmux versions."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    client = tmp_path / "tmux"
+    client.write_text(
+        f'#!/bin/sh\nTMUX_TMPDIR={shlex.quote(str(tmp_path))} exec {binary} "$@"\n',
+        encoding="utf-8",
+    )
+    client.chmod(0o700)
+    server = Server(
+        socket_name="work$HOME",
+        config_file=os.devnull,
+        tmux_bin=str(client),
+    )
+    try:
+        created = server.new_session("dollar")
+        assert created.cmd("display-message", "-p", "#{session_name}").stdout == [
+            "dollar"
+        ]
     finally:
         server.kill()
 

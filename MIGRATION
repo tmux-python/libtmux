@@ -146,8 +146,8 @@ the upgrade, check both sockets before creating a replacement.
 
 A launcher can run inside a pane or as a standalone process. Make that
 choice once. Keep a missing pane environment visible if the caller requires
-a pane. {meth}`~libtmux.Server.from_env` raises {exc}`~libtmux.exc.NotInsideTmux`
-when it cannot find the enclosing socket.
+a pane. {meth}`~libtmux.Server.from_env` raises
+{exc}`~libtmux.exc.NotInsideTmux` when it cannot find the enclosing socket.
 
 ```python
 >>> import os

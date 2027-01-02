@@ -12,6 +12,7 @@ import os
 import subprocess
 import typing as t
 
+from libtmux import exc
 from libtmux._internal.log_context import command_extra, object_extra
 from libtmux._internal.support import versions
 from libtmux.test.retry import retry_until
@@ -102,7 +103,7 @@ class ControlMode:
             versions.client_environment(client_env),
             versions.deadline_scope(cmd, self.server.timeout),
         ):
-            checked, _ = versions.prepare(cmd)
+            checked, fence_marker = versions.prepare(cmd)
 
         read_fd, self._write_fd = os.pipe()
         try:
@@ -131,6 +132,21 @@ class ControlMode:
         client_pid = str(self._proc.pid)
 
         def client_registered() -> bool:
+            if self._proc.poll() is not None:
+                err_text = (
+                    self._proc.stderr.read() if self._proc.stderr is not None else ""
+                )
+                if fence_marker is not None:
+                    versions.check_result(
+                        err_text,
+                        fence_marker,
+                        cache=self.server._version_cache,
+                    )
+                msg = (
+                    err_text.strip()
+                    or f"tmux exited with status {self._proc.returncode}"
+                )
+                raise exc.LibTmuxException(msg, subcommand="attach-session")
             result = self.server._run_command(
                 "list-clients",
                 "-F",

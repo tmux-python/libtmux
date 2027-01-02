@@ -9,13 +9,19 @@ are only exercised under ``tests/legacy_api``.
 
 from __future__ import annotations
 
+from libtmux import common, exc
 from libtmux._compat import LooseVersion
 from libtmux._internal import version as _legacy
+from libtmux._internal.support import versions
 
 
 def client_gte(minimum: str) -> bool:
     """Return True if the client executable is at least *minimum*."""
-    return _legacy._get_version() >= LooseVersion(minimum)
+    try:
+        report = common.get_client_version()
+    except (exc.LibTmuxException, OSError):
+        return _legacy._get_version() >= LooseVersion(minimum)
+    return versions.is_at_least(report, minimum)
 
 
 def client_lte(maximum: str) -> bool:

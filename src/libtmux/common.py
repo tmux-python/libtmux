@@ -7,7 +7,6 @@ libtmux.common
 
 from __future__ import annotations
 
-import errno
 import logging
 import math
 import os
@@ -70,8 +69,6 @@ __all__ = (
 
 logger = logging.getLogger(__name__)
 
-_UNUSABLE_TMUX_ERRNOS = frozenset({errno.EACCES, errno.ENOENT, errno.ENOEXEC})
-
 # Older selectors cannot represent a single wait longer than about 24 days.
 _COMMUNICATE_SLICE_SECONDS = 86_400
 
@@ -98,12 +95,6 @@ SessionDict = dict[str, t.Any]
 WindowDict = dict[str, t.Any]
 WindowOptionDict = dict[str, t.Any]
 PaneDict = dict[str, t.Any]
-
-
-def _raise_if_unusable_tmux(error: OSError) -> None:
-    """Translate an unavailable executable while preserving its OS diagnostic."""
-    if error.errno in _UNUSABLE_TMUX_ERRNOS:
-        raise exc.TmuxCommandNotFound(str(error)) from error
 
 
 class CmdProtocol(t.Protocol):
@@ -572,6 +563,8 @@ class tmux_cmd:
         When the ``tmux`` executable cannot be found or executed.
     :exc:`~libtmux.exc.TmuxCommandTimeout`
         When *timeout* elapses before the tmux client exits.
+    :exc:`~libtmux.exc.VersionTooLow`
+        When the connected daemon or executable reports an unsupported release.
     :class:`OSError`
         When the operating system rejects the launch for another reason.
     TypeError
@@ -752,7 +745,7 @@ class tmux_cmd:
                     env=env,
                 )
         except OSError as error:
-            _raise_if_unusable_tmux(error)
+            versions.raise_if_unusable_tmux(error)
             raise
 
         try:

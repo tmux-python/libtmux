@@ -28,7 +28,7 @@ _COMMUNICATE_SLICE_SECONDS = 86_400
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _REPORT = re.compile(
     rf"(?P<dev>next-)?(?P<major>{_NUMBER})\.(?P<minor>{_NUMBER})"
-    r"(?:(?P<letter>[a-z])|-rc(?P<candidate>[0-9]*))?",
+    r"(?:(?P<letter>[a-z])|-rc(?P<candidate>(?:[1-9][0-9]*)?))?",
     re.ASCII,
 )
 
@@ -244,7 +244,8 @@ class VersionCache:
             self._entry = None
 
     def __bool__(self) -> bool:
-        return self._entry is not None
+        with self._lock:
+            return self._entry is not None
 
     def __getstate__(self) -> dict[str, str]:
         # A pickled or copied Server must check its daemon again: the lock
