@@ -202,13 +202,7 @@ def capability_state(entry: Mapping[str, t.Any], release: str) -> CellState:
     in_until = True
     until_raw = entry.get("until")
     if isinstance(until_raw, str):
-        until_key = tmux_version_key(until_raw)
-        bound = (
-            (until_key[0], until_key[1], 0, 0, 0)
-            if until_key[2] == 2 and until_key[4] == 0
-            else until_key
-        )
-        in_until = rel_key < bound
+        in_until = rel_key < support_capabilities._until_bound(until_raw)
 
     if rel_key >= since_key and in_until and release not in excepted:
         return "supported"

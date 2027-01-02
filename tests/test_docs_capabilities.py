@@ -124,6 +124,11 @@ def test_capability_and_workaround_states() -> None:
     assert tmux_capabilities.capability_state(fallback, "3.3a") == "fallback"
     assert tmux_capabilities.capability_state(fallback, "3.4") == "supported"
 
+    rc_until = {"since": "3.6", "until": "3.9-rc", "handling": "fallback"}
+    assert tmux_capabilities.capability_state(rc_until, "3.8") == "supported"
+    assert tmux_capabilities.capability_state(rc_until, "next-3.9") == "fallback"
+    assert tmux_capabilities.capability_state(rc_until, "3.9-rc") == "fallback"
+
     workaround = {"releases": ["3.7"], "handling": "repair"}
     assert tmux_capabilities.workaround_state(workaround, "3.6") == "supported"
     assert tmux_capabilities.workaround_state(workaround, "3.7") == "workaround"

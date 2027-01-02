@@ -105,6 +105,46 @@ def test_candidate_removal_covers_each_build_of_the_release(
     assert has_gte_version(removed_in, tmux_bin=str(tmux_bin)) is removed
 
 
+def test_daemon_supports_honours_until_bound() -> None:
+    """Test Daemon.supports and _until_bound handle collapsing and exact bounds."""
+    assert (
+        capabilities.Daemon("1", "3.5", "2").supports("display-popup-no-keys") is False
+    )
+    assert (
+        capabilities.Daemon("1", "3.6", "2").supports("display-popup-no-keys") is True
+    )
+    assert (
+        capabilities.Daemon("1", "3.8", "2").supports("display-popup-no-keys") is True
+    )
+    assert (
+        capabilities.Daemon("1", "3.8b", "2").supports("display-popup-no-keys") is True
+    )
+    assert (
+        capabilities.Daemon("1", "next-3.9", "2").supports("display-popup-no-keys")
+        is False
+    )
+    assert (
+        capabilities.Daemon("1", "3.9-rc", "2").supports("display-popup-no-keys")
+        is False
+    )
+    assert (
+        capabilities.Daemon("1", "3.9", "2").supports("display-popup-no-keys") is False
+    )
+
+    for collapsing in ("next-3.9", "3.9-rc", "3.9"):
+        bound = capabilities._until_bound(collapsing)
+        assert _tmux_version_key("3.8b") < bound
+        assert _tmux_version_key("next-3.9") >= bound
+
+    rc2_bound = capabilities._until_bound("3.9-rc2")
+    assert _tmux_version_key("3.9-rc1") < rc2_bound
+    assert _tmux_version_key("3.9-rc2") >= rc2_bound
+
+    patch_bound = capabilities._until_bound("3.9a")
+    assert _tmux_version_key("3.9") < patch_bound
+    assert _tmux_version_key("3.9a") >= patch_bound
+
+
 @pytest.mark.parametrize(
     "name",
     sorted(

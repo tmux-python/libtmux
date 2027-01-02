@@ -2102,13 +2102,11 @@ class Pane(
                 )
 
         if no_keys:
+            since = capability_since("display-popup-no-keys")
             removed_in = capability_until("display-popup-no-keys")
-            if not has_gte_version(
-                capability_since("display-popup-no-keys"),
-                tmux_bin=self.server.tmux_bin,
-            ):
+            if not has_gte_version(since, tmux_bin=self.server.tmux_bin):
                 warnings.warn(
-                    "no_keys requires tmux 3.6+, ignoring",
+                    f"no_keys requires tmux {since}+, ignoring",
                     stacklevel=2,
                 )
             elif removed_in is not None and has_gte_version(

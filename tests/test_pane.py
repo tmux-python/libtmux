@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -1805,6 +1806,27 @@ def test_display_popup_flags(
     assert marker.exists()
 
 
+def _record_pane_cmd(
+    pane: Pane,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, ...]]:
+    """Record argv sent through ``pane.cmd`` while still executing tmux."""
+    sent: list[tuple[str, ...]] = []
+    real_cmd = pane.cmd
+
+    def recording_cmd(
+        cmd_name: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        sent.append((cmd_name, *(str(a) for a in args)))
+        return real_cmd(cmd_name, *args, target=target, timeout=timeout)
+
+    monkeypatch.setattr(pane, "cmd", recording_cmd)
+    return sent
+
+
 def test_display_popup_no_keys_ignored_after_removal(
     terminal_client: str,
     session: Session,
@@ -1826,25 +1848,43 @@ def test_display_popup_no_keys_ignored_after_removal(
     marker = tmp_path / "popup_no_keys.marker"
     pane = session.active_window.active_pane
     assert pane is not None
-
-    sent: list[tuple[str, ...]] = []
-    real_cmd = pane.cmd
-
-    def recording_cmd(
-        cmd_name: str,
-        *args: CmdArg,
-        target: str | int | None = None,
-        timeout: float | _UnsetType | None = _UNSET,
-    ) -> tmux_cmd:
-        sent.append((cmd_name, *(str(a) for a in args)))
-        return real_cmd(cmd_name, *args, target=target, timeout=timeout)
-
-    monkeypatch.setattr(pane, "cmd", recording_cmd)
+    sent = _record_pane_cmd(pane, monkeypatch)
 
     with pytest.warns(
         UserWarning,
-        match=f"no_keys is not available from tmux {TMUX_MIN_VERSION}",
+        match=f"no_keys is not available from tmux {re.escape(TMUX_MIN_VERSION)}",
     ):
+        pane.display_popup(command=f"touch {marker}", close_on_exit=True, no_keys=True)
+
+    (popup,) = [call for call in sent if call[0] == "display-popup"]
+    assert "-N" not in popup
+    assert marker.exists()
+
+
+def test_display_popup_no_keys_reads_since_from_capability_table(
+    terminal_client: str,
+    session: Session,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``no_keys`` reads its minimum tmux release from the capability table.
+
+    The entry's ``since`` release is raised to ``99.0`` with ``monkeypatch``,
+    which stands in for a tmux older than the feature floor so the gate and
+    warning string are verified against the table rather than a literal.
+    """
+    entry = capabilities.get("display-popup-no-keys")
+    monkeypatch.setitem(
+        capabilities._BY_ID,
+        entry.id,
+        dataclasses.replace(entry, since="99.0"),
+    )
+    marker = tmp_path / "popup_no_keys_since.marker"
+    pane = session.active_window.active_pane
+    assert pane is not None
+    sent = _record_pane_cmd(pane, monkeypatch)
+
+    with pytest.warns(UserWarning, match=r"no_keys requires tmux 99\.0\+"):
         pane.display_popup(command=f"touch {marker}", close_on_exit=True, no_keys=True)
 
     (popup,) = [call for call in sent if call[0] == "display-popup"]
