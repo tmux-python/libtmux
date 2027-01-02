@@ -187,6 +187,9 @@ class Pane(
     server : Server
         Server the pane was queried from, and the connection every command
         and refresh runs over.
+    kill_on_exit : bool | None
+        Explicit ``with``-block teardown override, or ``None`` for ownership
+        defaults.
 
     Examples
     --------
@@ -234,6 +237,23 @@ class Pane(
     default_option_scope: OptionScope | None = OptionScope.Pane
     default_hook_scope: OptionScope | None = OptionScope.Pane
     server: Server
+    kill_on_exit: bool | None = dataclasses.field(
+        default=None,
+        repr=False,
+        compare=False,
+        kw_only=True,
+    )
+    _created: bool = dataclasses.field(
+        default=False,
+        repr=False,
+        compare=False,
+        kw_only=True,
+    )
+
+    @property
+    def created(self) -> bool:
+        """Whether this handle created its pane rather than finding it."""
+        return self._created
 
     def __enter__(self) -> Self:
         """Enter the context, returning self.
@@ -243,6 +263,15 @@ class Pane(
         :class:`Pane`
             The pane instance
         """
+        if self.kill_on_exit is None and not self._created:
+            warnings.warn(
+                "Entering 'with' on an unowned Pane currently kills it on "
+                "exit; a future release will leave looked-up handles running "
+                "unless kill_on_exit=True. Pass kill_on_exit=True to keep "
+                "teardown, or kill_on_exit=False to preserve the pane now.",
+                FutureWarning,
+                stacklevel=2,
+            )
         return self
 
     def __exit__(
@@ -251,7 +280,7 @@ class Pane(
         exc_value: BaseException | None,
         exc_tb: types.TracebackType | None,
     ) -> None:
-        """Exit the context, killing the pane if it exists.
+        """Exit the context, killing the pane unless ``kill_on_exit=False``.
 
         Parameters
         ----------
@@ -262,9 +291,11 @@ class Pane(
         exc_tb : types.TracebackType | None
             The traceback of the exception that was raised
         """
+        should_kill = True if self.kill_on_exit is None else self.kill_on_exit
         if (
-            self.pane_id is not None
-            and len(self.window.panes.filter(pane_id=self.pane_id)) > 0
+            should_kill
+            and self.pane_id is not None
+            and any(p.pane_id == self.pane_id for p in self.server.panes)
         ):
             self.kill()
 
@@ -301,7 +332,13 @@ class Pane(
         )
 
     @classmethod
-    def from_pane_id(cls, server: Server, pane_id: str) -> Pane:
+    def from_pane_id(
+        cls,
+        server: Server,
+        pane_id: str,
+        *,
+        kill_on_exit: bool | None = None,
+    ) -> Pane:
         """Create Pane from existing pane_id.
 
         tmux's ``cmd_find`` routes a ``-t`` target by *sigil*, so a ``%``-id
@@ -318,6 +355,8 @@ class Pane(
             The tmux server holding the pane.
         pane_id : str
             Pane id, e.g. ``"%3"``.
+        kill_on_exit : bool, optional
+            Explicit ``with``-block teardown override.
 
         Returns
         -------
@@ -342,10 +381,15 @@ class Pane(
             list_cmd="list-panes",
             list_extra_args=("-t", pane_id),
         )
-        return cls(server=server, **pane)
+        return cls(server=server, kill_on_exit=kill_on_exit, **pane)
 
     @classmethod
-    def from_env(cls, env: t.Mapping[str, str] | None = None) -> Pane:
+    def from_env(
+        cls,
+        env: t.Mapping[str, str] | None = None,
+        *,
+        kill_on_exit: bool | None = None,
+    ) -> Pane:
         """Return the pane this process is running inside of.
 
         Reads ``$TMUX`` for the server's socket and ``$TMUX_PANE`` for the pane
@@ -359,6 +403,8 @@ class Pane(
             Environment to read. Defaults to :data:`os.environ`, which is what
             a process running inside a pane wants; pass an explicit mapping to
             resolve on behalf of another pane.
+        kill_on_exit : bool, optional
+            Explicit ``with``-block teardown override.
 
         Returns
         -------
@@ -405,6 +451,7 @@ class Pane(
         return cls.from_pane_id(
             server=Server.from_env(env),
             pane_id=pane_id_from_env(env),
+            kill_on_exit=kill_on_exit,
         )
 
     #
@@ -1497,6 +1544,8 @@ class Pane(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Split window and return :class:`Pane`, by default beneath current pane.
 
@@ -1548,6 +1597,8 @@ class Pane(
         keep : bool, optional
             Keep the pane open until a key is pressed after exit (``-k``).
             Requires tmux 3.7+. These 3.7 flags warn and are ignored below 3.7.
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the created pane.
 
         Examples
         --------
@@ -1690,7 +1741,12 @@ class Pane(
             zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
         )
 
-        pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        pane = self.from_pane_id(
+            server=self.server,
+            pane_id=pane_formatters["pane_id"],
+            kill_on_exit=kill_on_exit,
+        )
+        pane._created = True
 
         logger.info(
             "pane created",
@@ -1725,6 +1781,8 @@ class Pane(
         inactive_border_style: str | None = None,
         message: str | None = None,
         keep: bool | None = None,
+        *,
+        kill_on_exit: bool | None = None,
     ) -> Pane:
         """Create a floating :class:`Pane` via ``$ tmux new-pane`` (tmux 3.7+).
 
@@ -1774,6 +1832,8 @@ class Pane(
         keep : bool, optional
             Keep the pane open until a key is pressed after the command exits
             (``-k`` flag), using the default ``remain-on-exit-format``.
+        kill_on_exit : bool, optional
+            Override whether leaving a ``with`` block kills the created pane.
 
         Returns
         -------
@@ -1857,7 +1917,12 @@ class Pane(
             zip(["pane_id"], pane_output.split(FORMAT_SEPARATOR), strict=False),
         )
 
-        pane = self.from_pane_id(server=self.server, pane_id=pane_formatters["pane_id"])
+        pane = self.from_pane_id(
+            server=self.server,
+            pane_id=pane_formatters["pane_id"],
+            kill_on_exit=kill_on_exit,
+        )
+        pane._created = True
 
         logger.info(
             "floating pane created",
