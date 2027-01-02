@@ -16,7 +16,10 @@ from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType, sentinel
 from libtmux._internal.env import pane_id_from_env
 from libtmux._internal.log_context import object_extra
-from libtmux._internal.support.capabilities import capability_since
+from libtmux._internal.support.capabilities import (
+    capability_since,
+    capability_until,
+)
 from libtmux._internal.types import StrPath
 from libtmux.common import (
     _format_arg,
@@ -2019,7 +2022,9 @@ class Pane(
             command has exited (``-k`` flag). Requires tmux 3.6+.
         no_keys : bool, optional
             Do not auto-close the popup on any close-trigger keys
-            (``-N`` flag). Requires tmux 3.6+.
+            (``-N`` flag). Requires tmux 3.6 to 3.8. The tmux 3.9 release
+            candidate removes the flag, so from there libtmux warns and
+            opens the popup without it.
 
         Examples
         --------
@@ -2097,13 +2102,22 @@ class Pane(
                 )
 
         if no_keys:
-            if has_gte_version("3.6", tmux_bin=self.server.tmux_bin):
-                tmux_args += ("-N",)
-            else:
+            since = capability_since("display-popup-no-keys")
+            removed_in = capability_until("display-popup-no-keys")
+            if not has_gte_version(since, tmux_bin=self.server.tmux_bin):
                 warnings.warn(
-                    "no_keys requires tmux 3.6+, ignoring",
+                    f"no_keys requires tmux {since}+, ignoring",
                     stacklevel=2,
                 )
+            elif removed_in is not None and has_gte_version(
+                removed_in, tmux_bin=self.server.tmux_bin
+            ):
+                warnings.warn(
+                    f"no_keys is not available from tmux {removed_in}, ignoring",
+                    stacklevel=2,
+                )
+            else:
+                tmux_args += ("-N",)
 
         if command is not None:
             tmux_args += (escape_trailing_separator(command),)

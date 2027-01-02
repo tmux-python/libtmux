@@ -693,6 +693,12 @@ class Hooks(
         Run when terminal reports a light theme (tmux 3.5+).
     client_dark_theme : SparseArray[str]
         Run when terminal reports a dark theme (tmux 3.5+).
+    key_table_changed : SparseArray[str]
+        Run when a client's key table is changed (tmux 3.9+).
+    pane_visible : SparseArray[str]
+        Run when a pane becomes visible on an attached client (tmux 3.9+).
+    pane_invisible : SparseArray[str]
+        Run when a pane is no longer visible on any attached client (tmux 3.9+).
     client_detached_control : SparseArray[str]
         The client has detached.
     client_session_changed_control : SparseArray[str]
@@ -992,6 +998,12 @@ class Hooks(
     client_light_theme: SparseArray[str] = field(default_factory=SparseArray)
     # Run when terminal reports a dark theme (tmux 3.5+)
     client_dark_theme: SparseArray[str] = field(default_factory=SparseArray)
+    # Run when a client's key table is changed (tmux 3.9+)
+    key_table_changed: SparseArray[str] = field(default_factory=SparseArray)
+    # Run when a pane becomes visible on an attached client (tmux 3.9+)
+    pane_visible: SparseArray[str] = field(default_factory=SparseArray)
+    # Run when a pane is no longer visible on any attached client (tmux 3.9+)
+    pane_invisible: SparseArray[str] = field(default_factory=SparseArray)
 
     # --- Tmux control mode hooks ---
     # The client has detached.

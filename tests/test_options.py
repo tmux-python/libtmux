@@ -764,7 +764,7 @@ def test_stable_baseline_options_and_hooks(server: Server) -> None:
     session = server.new_session(session_name="test", detach=True)
 
     # List variables
-    assert server.show_option("command-alias") == {
+    command_alias = {
         "choose-session": "choose-tree -s",
         "choose-window": "choose-tree -w",
         "info": "show-messages -JT",
@@ -772,6 +772,9 @@ def test_stable_baseline_options_and_hooks(server: Server) -> None:
         "split-pane": "split-window",
         "splitp": "split-window",
     }
+    if has_gte_version("3.9"):
+        command_alias["help"] = "list-commands -h"
+    assert server.show_option("command-alias") == command_alias
 
     terminal_features = server.show_option("terminal-features")
     assert isinstance(terminal_features, dict)

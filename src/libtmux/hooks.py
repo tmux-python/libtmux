@@ -18,6 +18,10 @@ All features available in libtmux's minimum supported version (tmux 3.3a):
 - ``client-light-theme`` / ``client-dark-theme`` hooks
 - ``command-error`` hook
 
+**tmux 3.9+**:
+- ``key-table-changed`` hook
+- ``pane-visible`` / ``pane-invisible`` hooks
+
 Bulk Operations API
 -------------------
 This module provides bulk operations for managing multiple indexed hooks:
@@ -87,7 +91,12 @@ class HooksMixin(CmdMixin):
         global_: bool | None = None,
         scope: OptionScope | _DefaultOptionScope | None = DEFAULT_OPTION_SCOPE,
     ) -> Self:
-        """Run a hook immediately. Useful for testing."""
+        """Run a hook immediately. Useful for testing.
+
+        Pass the hook name without an index. An indexed name such as
+        ``session-renamed[0]`` raises :exc:`~libtmux.exc.OptionError` from
+        tmux 3.9, and runs nothing on earlier releases.
+        """
         if scope is DEFAULT_OPTION_SCOPE:
             scope = self.default_hook_scope
 
@@ -133,6 +142,12 @@ class HooksMixin(CmdMixin):
             hook to set, e.g. 'aggressive-resize'
         value : int | str
             hook command.
+        run : bool, optional
+            Run the hook's commands now instead of setting it (``-R`` flag);
+            tmux ignores *value*. Pass the hook name without an index: an
+            indexed name such as ``session-renamed[0]`` raises
+            :exc:`~libtmux.exc.OptionError` from tmux 3.9, and runs nothing
+            on earlier releases.
 
         Raises
         ------

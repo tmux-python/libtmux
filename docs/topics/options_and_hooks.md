@@ -226,6 +226,7 @@ arrived later still. The floor for everything on this page is tmux 3.3a:
 |---------|-------------|
 | All options/hooks features | 3.3a+ |
 | `pane-title-changed` hook | 3.5+ |
+| `key-table-changed`, `pane-visible` and `pane-invisible` hooks | 3.9+ |
 
 :::{seealso}
 - {ref}`api` for the full API reference

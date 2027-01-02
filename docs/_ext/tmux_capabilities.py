@@ -131,6 +131,8 @@ def resolve_versions(
     ('3.3a', '3.4', '3.5', '3.6', '3.7', '3.8')
     >>> resolve_versions("3.2a", ({"since": "3.9"},))[-1]
     '3.9'
+    >>> resolve_versions("3.2a", ({"since": "3.6", "until": "3.9"},))[-1]
+    '3.9'
     """
     if explicit is not None:
         tokens = [
@@ -160,9 +162,10 @@ def resolve_versions(
     highest_key = tmux_version_key(selected[-1]) if selected else floor_key
     extra: set[str] = set()
     for entry in entries:
-        since = entry.get("since")
-        if isinstance(since, str) and tmux_version_key(since) > highest_key:
-            extra.add(since)
+        for key_name in ("since", "until"):
+            release = entry.get(key_name)
+            if isinstance(release, str) and tmux_version_key(release) > highest_key:
+                extra.add(release)
         for key_name in ("except", "releases"):
             for rel in entry.get(key_name, ()):
                 if isinstance(rel, str) and tmux_version_key(rel) > highest_key:
@@ -199,13 +202,7 @@ def capability_state(entry: Mapping[str, t.Any], release: str) -> CellState:
     in_until = True
     until_raw = entry.get("until")
     if isinstance(until_raw, str):
-        until_key = tmux_version_key(until_raw)
-        bound = (
-            (until_key[0], until_key[1], 0, 0, 0)
-            if until_key[2] == 2 and until_key[4] == 0
-            else until_key
-        )
-        in_until = rel_key < bound
+        in_until = rel_key < support_capabilities._until_bound(until_raw)
 
     if rel_key >= since_key and in_until and release not in excepted:
         return "supported"
@@ -254,6 +251,8 @@ def _release_label(release: str) -> str:
 def _release_title(release: str) -> str:
     if release.startswith("next-"):
         return f"tmux {release} (development)"
+    if "-rc" in release:
+        return f"tmux {release} (release candidate)"
     return f"tmux {release}"
 
 
@@ -547,6 +546,19 @@ def _build_legend(seen_states: set[CellState]) -> nodes.bullet_list:
     return legend
 
 
+def _build_unreleased_note(versions: Sequence[str]) -> nodes.paragraph | None:
+    """Say which columns tmux has not released, where support is unstable."""
+    unreleased = [v for v in versions if tmux_version_key(v)[2] != 2]
+    if not unreleased:
+        return None
+    verb = "is" if len(unreleased) == 1 else "are"
+    text = (
+        f"tmux {', '.join(unreleased)} {verb} not released yet. Support there "
+        "is unstable until tmux publishes the release."
+    )
+    return nodes.paragraph("", text, classes=["tmux-capabilities-unreleased"])
+
+
 class TmuxCapabilitiesDirective(SphinxDirective):
     """Render the capability and workaround matrices from the capability table.
 
@@ -640,6 +652,10 @@ class TmuxCapabilitiesDirective(SphinxDirective):
 
         if seen_states and "no-legend" not in self.options:
             result.append(_build_legend(seen_states))
+
+        unreleased_note = _build_unreleased_note(versions)
+        if result and unreleased_note is not None:
+            result.append(unreleased_note)
 
         return result
 

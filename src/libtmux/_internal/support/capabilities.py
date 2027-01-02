@@ -40,6 +40,11 @@ class Command:
 class Capability:
     """A tmux feature that exists from one release on.
 
+    A release tmux has not published yet is spelled as its candidate, such
+    as ``3.9-rc``. That spelling marks libtmux's support there as unstable:
+    tmux can change again before the release. Once tmux publishes it, the
+    entry names the release.
+
     Attributes
     ----------
     id : str
@@ -60,6 +65,9 @@ class Capability:
         tmux commands and flags it concerns.
     error : str or None
         Exception a refusal raises. Set when *handling* is ``"refuse"``.
+    until : str or None
+        First tmux release without it, when tmux removed the feature.
+        *handling* then also covers that release and later ones.
     """
 
     id: str
@@ -70,6 +78,7 @@ class Capability:
     apis: tuple[str, ...]
     commands: tuple[Command, ...]
     error: str | None = None
+    until: str | None = None
 
     def to_manifest(self) -> dict[str, t.Any]:
         """Return this capability as a manifest entry.
@@ -80,14 +89,20 @@ class Capability:
         'libtmux.exc.LibTmuxException'
         >>> "error" in get("run-shell-args").to_manifest()
         False
+        >>> get("display-popup-no-keys").to_manifest()["until"]
+        '3.9-rc'
+        >>> "until" in get("floating-pane").to_manifest()
+        False
         """
         entry: dict[str, t.Any] = {
             "id": self.id,
             "name": self.name,
             "summary": self.summary,
             "since": self.since,
-            "handling": self.handling,
         }
+        if self.until is not None:
+            entry["until"] = self.until
+        entry["handling"] = self.handling
         if self.error is not None:
             entry["error"] = self.error
         entry["apis"] = list(self.apis)
@@ -100,6 +115,16 @@ class Capability:
         return entry
 
 
+def _until_bound(until: str) -> tuple[int, int, int, int, int]:
+    """Return the exclusive version-key bound for a capability's ``until``."""
+    until_key = _tmux_version_key(until)
+    if (until_key[2] == 2 and until_key[4] == 0) or (
+        until_key[2] == 1 and until_key[3] == 0
+    ):
+        return (until_key[0], until_key[1], 0, 0, 0)
+    return until_key
+
+
 class Daemon(t.NamedTuple):
     """The connected server and its choice of current client for one operation."""
 
@@ -110,10 +135,14 @@ class Daemon(t.NamedTuple):
     client: tuple[str | None, str] | None = None
 
     def supports(self, capability: str) -> bool:
-        """Compare the daemon with the first release of this capability."""
-        return _tmux_version_key(self.version) >= _tmux_version_key(
-            capability_since(capability)
-        )
+        """Compare the daemon with this capability's release range."""
+        version = _tmux_version_key(self.version)
+        if version < _tmux_version_key(capability_since(capability)):
+            return False
+        until = capability_until(capability)
+        if until is None:
+            return True
+        return version < _until_bound(until)
 
     def require(self, capability: str) -> None:
         """Fail before dispatch when the daemon lacks the requested feature."""
@@ -261,6 +290,16 @@ CAPABILITIES: tuple[Capability, ...] = (
         commands=(Command("new-pane"),),
         error="libtmux.exc.LibTmuxException",
     ),
+    Capability(
+        id="display-popup-no-keys",
+        name="Popup close options off",
+        summary="Turn off a popup's close-on-exit and close-on-key options.",
+        since="3.6",
+        until="3.9-rc",
+        handling="fallback",
+        apis=("libtmux.Pane.display_popup",),
+        commands=(Command("display-popup", ("-N",)),),
+    ),
 )
 
 _BY_ID: dict[str, Capability] = {
@@ -300,6 +339,26 @@ def capability_since(capability_id: str) -> str:
     '3.4'
     """
     return get(capability_id).since
+
+
+def capability_until(capability_id: str) -> str | None:
+    """Return the first tmux release without *capability_id*.
+
+    ``None`` means tmux has not removed it.
+
+    Raises
+    ------
+    KeyError
+        The table defines no capability with that id.
+
+    Examples
+    --------
+    >>> capability_until("display-popup-no-keys")
+    '3.9-rc'
+    >>> capability_until("floating-pane") is None
+    True
+    """
+    return get(capability_id).until
 
 
 def manifest() -> dict[str, t.Any]:

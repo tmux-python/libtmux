@@ -255,6 +255,25 @@
           "command": "new-pane"
         }
       ]
+    },
+    {
+      "id": "display-popup-no-keys",
+      "name": "Popup close options off",
+      "summary": "Turn off a popup's close-on-exit and close-on-key options.",
+      "since": "3.6",
+      "until": "3.9-rc",
+      "handling": "fallback",
+      "apis": [
+        "libtmux.Pane.display_popup"
+      ],
+      "commands": [
+        {
+          "command": "display-popup",
+          "flags": [
+            "-N"
+          ]
+        }
+      ]
     }
   ],
   "workarounds": []

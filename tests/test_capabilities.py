@@ -13,7 +13,7 @@ import pytest
 
 from libtmux import Format, exc
 from libtmux._internal.support import capabilities
-from libtmux.common import has_gte_version
+from libtmux.common import _tmux_version_key, has_gte_version
 
 if t.TYPE_CHECKING:
     from libtmux.pane import Pane
@@ -66,6 +66,83 @@ def test_refusals_name_their_error() -> None:
 
     assert refused
     assert all(c.error is not None for c in refused)
+
+
+def test_removal_follows_introduction() -> None:
+    """A capability tmux removed was removed after the release that added it."""
+    removed = [c for c in capabilities.CAPABILITIES if c.until is not None]
+
+    assert removed
+    assert all(
+        _tmux_version_key(c.since) < _tmux_version_key(c.until)
+        for c in removed
+        if c.until is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("reported", "removed"),
+    [
+        ("3.8b", False),
+        ("next-3.9", True),
+        ("3.9-rc", True),
+        ("3.9", True),
+        ("next-4.0", True),
+    ],
+)
+def test_candidate_removal_covers_each_build_of_the_release(
+    tmp_path: pathlib.Path,
+    reported: str,
+    removed: bool,
+) -> None:
+    """A removal named by its candidate gates every build of that release."""
+    tmux_bin = tmp_path / "tmux"
+    tmux_bin.write_text(f"#!/bin/sh\necho 'tmux {reported}'\n", encoding="utf-8")
+    tmux_bin.chmod(0o700)
+    removed_in = capabilities.capability_until("display-popup-no-keys")
+
+    assert removed_in is not None
+    assert has_gte_version(removed_in, tmux_bin=str(tmux_bin)) is removed
+
+
+def test_daemon_supports_honours_until_bound() -> None:
+    """Test Daemon.supports and _until_bound handle collapsing and exact bounds."""
+    assert (
+        capabilities.Daemon("1", "3.5", "2").supports("display-popup-no-keys") is False
+    )
+    assert (
+        capabilities.Daemon("1", "3.6", "2").supports("display-popup-no-keys") is True
+    )
+    assert (
+        capabilities.Daemon("1", "3.8", "2").supports("display-popup-no-keys") is True
+    )
+    assert (
+        capabilities.Daemon("1", "3.8b", "2").supports("display-popup-no-keys") is True
+    )
+    assert (
+        capabilities.Daemon("1", "next-3.9", "2").supports("display-popup-no-keys")
+        is False
+    )
+    assert (
+        capabilities.Daemon("1", "3.9-rc", "2").supports("display-popup-no-keys")
+        is False
+    )
+    assert (
+        capabilities.Daemon("1", "3.9", "2").supports("display-popup-no-keys") is False
+    )
+
+    for collapsing in ("next-3.9", "3.9-rc", "3.9"):
+        bound = capabilities._until_bound(collapsing)
+        assert _tmux_version_key("3.8b") < bound
+        assert _tmux_version_key("next-3.9") >= bound
+
+    rc2_bound = capabilities._until_bound("3.9-rc2")
+    assert _tmux_version_key("3.9-rc1") < rc2_bound
+    assert _tmux_version_key("3.9-rc2") >= rc2_bound
+
+    patch_bound = capabilities._until_bound("3.9a")
+    assert _tmux_version_key("3.9") < patch_bound
+    assert _tmux_version_key("3.9a") >= patch_bound
 
 
 @pytest.mark.parametrize(
