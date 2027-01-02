@@ -638,6 +638,26 @@ def test_no_server_attached_sessions(server: Server) -> None:
     assert server.attached_sessions == []
 
 
+def test_attached_sessions_counts_sessions_once(
+    server: Server, session: Session
+) -> None:
+    """An attached session appears once, even when two clients share it."""
+    server.new_session("detached")
+    session_id = session.session_id
+    assert session_id is not None
+    assert server.attached_sessions == []
+
+    with attached_terminal(server, session):
+        assert [item.session_id for item in server.attached_sessions] == [session_id]
+        with attached_terminal(server, session):
+            assert server.cmd(
+                "display-message", "-p", "-t", session_id, "#{session_attached}"
+            ).stdout == ["2"]
+            assert [item.session_id for item in server.attached_sessions] == [
+                session_id
+            ]
+
+
 def test_no_server_is_alive(server: Server) -> None:
     """Verify is_alive() returns False without tmux server."""
     assert not server.is_alive()
