@@ -76,6 +76,31 @@ pane under the pointer without moving keyboard focus.
 {exc}`~libtmux.exc.LibTmuxException` when the tmux client fails with empty
 stderr. After a failed send, libtmux skips the separate Enter keypress.
 
+#### Listings stay whole on a busy server (#1039, #1038)
+
+tmux 3.7 and later can cut a listed row or filter short when the tmux server
+is starved of CPU time. Without retries, {attr}`~libtmux.Server.sessions` and
+{attr}`~libtmux.Server.clients` return an empty list, filtered searches
+(`search_*` and {meth}`~libtmux.Server.list_buffers`) silently drop matching
+objects, and {attr}`~libtmux.Server.windows`, {attr}`~libtmux.Server.panes`,
+and {class}`~libtmux.Session` / {class}`~libtmux.Window` listings raise an
+error that blames a field separator.
+
+libtmux detects cut rows and timed-out filters, preserves non-ASCII filters
+and output under non-UTF-8 `C` locales, keeps trailing `;` in filter values,
+and covers {meth}`~libtmux.Server.list_buffers` with the same retry logic.
+It repeats a cut listing up to four more times within `timeout` (or
+{attr}`~libtmux.Server.timeout` on listing properties), keeps repeats to one
+copy when an `after-list-*` hook is active on tmux 3.5+, logs one warning
+when a repeat succeeds, and raises {exc}`~libtmux.exc.LibTmuxException` naming
+tmux's time limit if rows are still cut after the last attempt.
+
+{attr}`~libtmux.Server.sessions` and {attr}`~libtmux.Server.clients` still
+return an empty list when every attempt fails. Filters containing constructs
+tmux cannot embed (such as `#[...,...]` styles, `#(...,...)` shell commands,
+or malformed expressions) fall back to `-f` and can still drop rows silently
+under tmux's time limit.
+
 ### Documentation
 
 #### Key lookup, repetition and formats (#1000, #992)

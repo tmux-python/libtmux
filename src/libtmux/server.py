@@ -43,6 +43,7 @@ from libtmux.common import (
     _raise_if_unusable_tmux,
     _resolve_timeout,
     _tmux_version_key,
+    _TmuxTextArg,
     _validate_timeout,
     get_version,
     has_gte_version,
@@ -50,9 +51,17 @@ from libtmux.common import (
     tmux_cmd,
 )
 from libtmux.constants import Forward, OptionScope
-from libtmux.formats import Format
+from libtmux.formats import Format, _open_expression
 from libtmux.hooks import HooksMixin
-from libtmux.neo import fetch_objs, get_output_format, parse_output
+from libtmux.neo import (
+    _build_framed_row_body,
+    _run_framed_listing,
+    _version_at_least_3_7,
+    _wrap_filter_for_format,
+    fetch_objs,
+    get_output_format,
+    parse_output,
+)
 from libtmux.pane import Pane
 from libtmux.session import Session
 from libtmux.window import Window
@@ -76,6 +85,11 @@ if t.TYPE_CHECKING:
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+
+# Exact default from tmux's cmd-list-buffers.c.
+_LIST_BUFFERS_TEMPLATE = '#{buffer_name}: #{buffer_size} bytes: "#{buffer_sample}"'
+_LIST_BUFFERS_FIELDS = ("buffer_name", "line")
 
 
 # Double quotes protect whitespace and separators. The tmux parser still
@@ -423,9 +437,10 @@ class Server(
     - With a client attached: :attr:`~libtmux.Server.attached_sessions`
 
     **Filtering.** ``filter`` on a listing runs in Python against the full list.
-    The ``search_*`` methods hand tmux a ``-f`` format expression instead, and tmux
-    drops rows before any object is built. A malformed expression expands to empty
-    and hides every row without an error.
+    The ``search_*`` methods evaluate a tmux format expression before building
+    objects, embedding safe expressions inside the listing format (or passing
+    ``-f`` when the expression cannot be embedded). A malformed expression
+    expands to empty and hides every row without an error.
 
     - In Python: :meth:`~libtmux._internal.query_list.QueryList.filter`
     - In tmux: :meth:`~libtmux.Server.search_sessions`,
@@ -3054,7 +3069,9 @@ class Server(
         Without arguments returns tmux's default template
         (``name: N bytes: "sample"``) — kept for backward compatibility.
         Pass *format_string* to request a specific tmux format, or *filter*
-        to have tmux return only matching buffers.
+        to have tmux return only matching buffers. Retries rows cut short by
+        tmux 3.7+'s 100 ms format time limit and embeds *filter* inside ``-F``
+        when possible so timed-out filters cannot silently omit buffers.
 
         Parameters
         ----------
@@ -3064,9 +3081,11 @@ class Server(
 
             .. versionadded:: 0.57
         filter : str or Format, optional
-            Filter expression evaluated by tmux (``-f`` flag). Buffers for
-            which the expanded expression is false are omitted. Example:
-            ``"#{m:libtmux_mcp_*,#{buffer_name}}"``.
+            Filter expression evaluated by tmux. When both *filter* and
+            *format_string* can be safely wrapped, libtmux embeds *filter*
+            inside ``-F`` so tmux 3.7+ cannot silently drop matching buffers
+            on a 100 ms timeout; otherwise it passes ``-f`` with trailing
+            ``;`` escaped. Example: ``"#{m:libtmux_mcp_*,#{buffer_name}}"``.
 
             Note: this kwarg shadows the Python builtin ``filter`` by design —
             it mirrors tmux's own flag name (``-f filter``) for grep-friendly
@@ -3087,6 +3106,21 @@ class Server(
         -------
         list[str]
             Raw output lines.
+
+        Raises
+        ------
+        :exc:`~libtmux.exc.TmuxCommandTimeout`
+            If the listing exceeds :attr:`Server.timeout`.
+        :exc:`~libtmux.exc.LibTmuxException`
+            If tmux writes to stderr, exits nonzero, or still cuts rows short
+            after five attempts.
+
+        Notes
+        -----
+        Logs one ``WARNING`` on ``libtmux.server`` when a repeated listing
+        succeeds. If *format_string* leaves a ``#{...}``, ``#(...)``, or
+        ``#[...]`` expression unclosed, libtmux falls back to an unframed
+        ``list-buffers`` command so tmux preserves its native output.
 
         Examples
         --------
@@ -3112,19 +3146,96 @@ class Server(
         >>> 'gap6_demo' in matches
         True
         """
-        tmux_args: tuple[str, ...] = ()
+        effective_timeout = _resolve_timeout(_UNSET, self._timeout)
+        tmux_version = str(get_version(tmux_bin=self.tmux_bin))
+        template = _LIST_BUFFERS_TEMPLATE if format_string is None else format_string
 
-        if format_string is not None:
-            tmux_args += ("-F", escape_trailing_separator(format_string))
+        def run_cmd(
+            command: t.Sequence[str],
+            remaining: float | None,
+        ) -> tmux_cmd:
+            if remaining is None and _should_omit_unbounded_timeout(self):
+                return self.cmd("-u", *command)
+            _ensure_server_cmd_supports_timeout(self)
+            return self.cmd("-u", *command, timeout=remaining)
 
+        if _open_expression(template) is not None:
+            unframed: list[str] = ["list-buffers"]
+            if filter is not None:
+                unframed.extend(
+                    [
+                        "-f",
+                        _TmuxTextArg(escape_trailing_separator(_format_text(filter))),
+                    ]
+                )
+            unframed.append(_TmuxTextArg(f"-F{escape_trailing_separator(template)}"))
+            proc = run_cmd(unframed, effective_timeout)
+            raise_if_stderr(proc, "list-buffers")
+            if proc.returncode != 0:
+                msg = (
+                    "did not report an exit status"
+                    if proc.returncode is None
+                    else f"exited with status {proc.returncode}"
+                )
+                raise exc.LibTmuxException(msg, subcommand="list-buffers")
+            return proc.stdout
+
+        # Per-call nonce avoids collisions with user templates or buffer samples.
+        nonce = secrets.token_hex(8)
+        sep = f"libtmux-buf-{nonce}"
+        row_end = f"libtmux-end-{nonce}"
+        base_args: list[str] = []
+        wrapped_filter: str | None = None
+        row_template = template
         if filter is not None:
-            tmux_args += ("-f", _format_text(filter))
+            raw_filter = _format_text(filter)
+            wrapped_filter = _wrap_filter_for_format(raw_filter, tmux_version)
+            wrapped_template = (
+                _wrap_filter_for_format(template, tmux_version)
+                if wrapped_filter is not None
+                else None
+            )
+            if wrapped_filter is not None and wrapped_template is not None:
+                row_template = wrapped_template
+            else:
+                wrapped_filter = None
+                base_args.extend(
+                    ["-f", _TmuxTextArg(escape_trailing_separator(raw_filter))]
+                )
 
-        proc = self.cmd("list-buffers", *tmux_args)
+        if wrapped_filter is None:
+            trailing_hashes = len(row_template) - len(row_template.rstrip("#"))
+            if trailing_hashes % 2 == 1:
+                if _version_at_least_3_7(tmux_version):
+                    row_template = row_template[:-1]
+                else:
+                    row_template = f"{row_template}#"
 
-        raise_if_stderr(proc, "list-buffers")
-
-        return proc.stdout
+        row_body = _build_framed_row_body(
+            f"#{{buffer_name}}{sep}{row_template}{sep}",
+            wrapped_filter,
+            sep,
+            row_end=row_end,
+        )
+        records = _run_framed_listing(
+            list_cmd="list-buffers",
+            fields=_LIST_BUFFERS_FIELDS,
+            row_body=row_body,
+            base_args=base_args,
+            filtered=wrapped_filter is not None,
+            sep=sep,
+            row_end=row_end,
+            effective_timeout=effective_timeout,
+            run_cmd=run_cmd,
+            warn_logger=logger,
+        )
+        lines: list[str] = []
+        for record in records:
+            _name, line = record.split(sep, 2)[:2]
+            lines.extend(line.split("\n"))
+        while lines and lines[-1] == "":
+            lines.pop()
+        return lines
 
     def if_shell(
         self,
@@ -3547,6 +3658,10 @@ class Server(
         call :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A
         swallowed failure is logged once at ``ERROR`` on ``libtmux.server``; see
         :ref:`logging`.
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
         """
         try:
             sessions: list[Session] = [
@@ -3567,6 +3682,10 @@ class Server(
         Can be accessed via
         :meth:`.windows.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.windows.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
         """
         windows: list[Window] = [
             Window(server=self, **obj)
@@ -3586,6 +3705,10 @@ class Server(
         Can be accessed via
         :meth:`.panes.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.panes.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
         """
         panes: list[Pane] = [
             Pane(server=self, **obj)
@@ -3614,6 +3737,10 @@ class Server(
         unreachable", call :meth:`Server.is_alive` or
         :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
         ``ERROR`` on ``libtmux.server``.
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
 
         Returns
         -------
@@ -3647,12 +3774,12 @@ class Server(
         """Sessions, optionally filtered by tmux before rows are returned.
 
         Like :attr:`Server.sessions` but adds an optional ``filter`` kwarg
-        passed to ``$ tmux list-sessions -f <filter>``.
+        evaluated by tmux via ``$ tmux list-sessions``.
 
         Parameters
         ----------
         filter : str or Format, optional
-            tmux format expression (``-f`` flag). tmux omits sessions whose
+            tmux format expression. tmux omits sessions whose
             expanded expression is false before libtmux builds objects.
 
             .. warning::
@@ -3705,13 +3832,13 @@ class Server(
     ) -> QueryList[Window]:
         """All windows across sessions, optionally filtered by tmux.
 
-        Like :attr:`Server.windows` but with a ``filter`` kwarg passed to
-        ``$ tmux list-windows -a -f <filter>``.
+        Like :attr:`Server.windows` but with a ``filter`` kwarg evaluated by
+        tmux via ``$ tmux list-windows -a``.
 
         Parameters
         ----------
         filter : str or Format, optional
-            tmux format expression (``-f`` flag).
+            tmux format expression.
 
             .. warning::
 
@@ -3763,14 +3890,14 @@ class Server(
     ) -> QueryList[Pane]:
         """All panes across the server, optionally filtered by tmux.
 
-        Like :attr:`Server.panes` but with a ``filter`` kwarg passed to
-        ``$ tmux list-panes -a -f <filter>``. tmux drops non-matching panes
+        Like :attr:`Server.panes` but with a ``filter`` kwarg evaluated by
+        tmux via ``$ tmux list-panes -a``. tmux drops non-matching panes
         before libtmux builds objects.
 
         Parameters
         ----------
         filter : str or Format, optional
-            tmux format expression (``-f`` flag). Example:
+            tmux format expression. Example:
             ``'#{m:%5,#{pane_id}}'`` (id match) or
             ``'#{C/i:libtmux,#{pane_current_command}}'`` (case-insensitive
             substring on the current command).

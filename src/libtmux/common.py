@@ -444,6 +444,12 @@ def escape_trailing_separator(value: str) -> str:
     return value
 
 
+class _TmuxTextArg(str):
+    """Text passed to tmux that stays UTF-8 under a non-UTF-8 locale."""
+
+    __slots__ = ()
+
+
 class tmux_cmd:
     """Run any :term:`tmux(1)` command through :py:mod:`subprocess`.
 
@@ -517,6 +523,7 @@ class tmux_cmd:
     returncode: int | None
     stdout: list[str]
     stderr: list[str]
+    _stdout_text: str
 
     def __init__(
         self,
@@ -538,9 +545,23 @@ class tmux_cmd:
         if log_extra is not None:
             logger.debug("tmux command dispatched", extra=log_extra)
 
+        argv: list[str] | list[str | bytes] = cmd
+        if sys.getfilesystemencoding().lower() != "utf-8" and any(
+            isinstance(c, _TmuxTextArg) for c in args
+        ):
+            argv = [
+                resolved or "tmux",
+                *(
+                    c.encode("utf-8", "surrogateescape")
+                    if isinstance(c, _TmuxTextArg)
+                    else str(c)
+                    for c in args
+                ),
+            ]
+
         try:
             self.process = subprocess.Popen(
-                cmd,
+                argv,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -591,6 +612,7 @@ class tmux_cmd:
             raise
 
         self.returncode = returncode
+        self._stdout_text = stdout
 
         stdout_split = stdout.split("\n")
         # remove trailing newlines from stdout

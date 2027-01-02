@@ -420,17 +420,18 @@ a large server — hundreds or thousands of panes, where you want only a few —
 you pay to build objects you immediately discard.
 
 The `search_*()` methods push the filtering down to tmux itself: tmux applies a
-format expression and hands back only the matching rows, so libtmux builds
-objects for the matches alone. Every level of the hierarchy ships one:
+format expression (embedded in the listing format when possible, otherwise via
+`-f`) and hands back only the matching rows, so libtmux builds objects for the
+matches alone. Every level of the hierarchy ships one:
 
 | Caller | Method | Underlying tmux |
 |--------|--------|-----------------|
-| {class}`~libtmux.Server` | {meth}`~libtmux.Server.search_sessions` | `tmux list-sessions -f <filter>` |
-| {class}`~libtmux.Server` | {meth}`~libtmux.Server.search_windows` | `tmux list-windows -a -f <filter>` |
-| {class}`~libtmux.Server` | {meth}`~libtmux.Server.search_panes` | `tmux list-panes -a -f <filter>` |
-| {class}`~libtmux.Session` | {meth}`~libtmux.Session.search_windows` | `tmux list-windows -t $sess -f <filter>` |
-| {class}`~libtmux.Session` | {meth}`~libtmux.Session.search_panes` | `tmux list-panes -s -t $sess -f <filter>` |
-| {class}`~libtmux.Window` | {meth}`~libtmux.Window.search_panes` | `tmux list-panes -t @win -f <filter>` |
+| {class}`~libtmux.Server` | {meth}`~libtmux.Server.search_sessions` | `tmux list-sessions` |
+| {class}`~libtmux.Server` | {meth}`~libtmux.Server.search_windows` | `tmux list-windows -a` |
+| {class}`~libtmux.Server` | {meth}`~libtmux.Server.search_panes` | `tmux list-panes -a` |
+| {class}`~libtmux.Session` | {meth}`~libtmux.Session.search_windows` | `tmux list-windows -t $sess` |
+| {class}`~libtmux.Session` | {meth}`~libtmux.Session.search_panes` | `tmux list-panes -s -t $sess` |
+| {class}`~libtmux.Window` | {meth}`~libtmux.Window.search_panes` | `tmux list-panes -t @win` |
 
 The {meth}`~libtmux.Server.list_buffers` method also accepts a `filter=`
 kwarg with the same semantics.
