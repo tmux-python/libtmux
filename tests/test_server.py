@@ -1021,6 +1021,98 @@ def test_truncated_session_reply_checks_daemon_and_id(
     assert other.has_session_strict("same-id")
 
 
+@pytest.mark.parametrize(
+    ("mode", "replace"),
+    [
+        ("missing-end", False),
+        ("missing-end", True),
+        ("cut-before-hook", False),
+    ],
+    ids=["missing-end-same", "missing-end-replaced", "cut-before-hook"],
+)
+def test_new_session_recovers_missing_end_and_hook_output(
+    TestServer: ServerFactory,
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    replace: bool,
+) -> None:
+    """Missing end sentinel or hook output after a cut triggers verified recovery."""
+    owner = TestServer(socket_path=tmp_path / "owner")
+    other = TestServer(socket_path=tmp_path / "peer")
+    peer = other.new_session("worker")
+    route = tmp_path / "route"
+    route.symlink_to(tmp_path / "owner")
+    owner.new_session("anchor")
+    other.new_session("same-id")
+    server = Server(socket_path=route, config_file=os.devnull)
+    native = server.cmd
+
+    def cut_reply(
+        cmd: str,
+        *args: CmdArg,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        proc = native(cmd, *args, target=target, timeout=timeout)
+        if "new-session" in (cmd, *args):
+            if mode == "missing-end":
+                assert proc._raw_stdout.endswith(b"|end\n")
+                proc._raw_stdout = proc._raw_stdout.removesuffix(b"end\n") + b"\n"
+            else:
+                proc._raw_stdout = (
+                    b"|".join(proc._raw_stdout.split(b"|")[:8]) + b"|\nhook|output\n"
+                )
+            proc.stdout = proc._raw_stdout.decode(errors="replace").splitlines()
+            if replace:
+                route.unlink()
+                route.symlink_to(tmp_path / "peer")
+        return proc
+
+    monkeypatch.setattr(server, "cmd", cut_reply)
+    if replace:
+        with pytest.raises(exc.LibTmuxException, match="creation reply"):
+            server.new_session("worker")
+    else:
+        result = server.new_session("worker")
+        assert result.session_name == "worker"
+        assert result.pid != peer.pid
+        current = owner.sessions.get(session_name="worker")
+        assert current is not None
+        assert result.session_id == current.session_id
+
+
+def test_new_session_c_locale_preserves_utf8_path(
+    server: Server, tmp_path: pathlib.Path
+) -> None:
+    """``new_session`` preserves UTF-8 paths under ``LC_ALL=C``."""
+    directory = tmp_path.resolve() / "café"
+    directory.mkdir()
+    path_bytes = os.fsencode(directory)
+    script = (
+        "import os\n"
+        "from libtmux.server import Server\n"
+        f"raw = {path_bytes!r}\n"
+        "path = os.fsdecode(raw)\n"
+        f"s = Server(socket_name={server.socket_name!r}, config_file={os.devnull!r})\n"
+        "sess = s.new_session('c_locale_utf8', start_directory=path)\n"
+        "expected = raw.decode('utf-8')\n"
+        "assert sess.session_path == expected, repr((sess.session_path, expected))\n"
+    )
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("LC_", "LANG", "TMUX"))
+    }
+    env.update({"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
 @pytest.mark.parametrize("kind", ["window", "pane"])
 @pytest.mark.parametrize("replace", [False, True], ids=["socket-directory", "replaced"])
 def test_creation_checks_the_socket_before_adopting_an_id(

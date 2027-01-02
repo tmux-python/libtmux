@@ -89,6 +89,7 @@ if t.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _NEW_SESSION_REPLY_PREFIX = "libtmux-session|"
+_NEW_SESSION_REPLY_END = "#{?#{==:1,1},end,}"
 
 
 def _parse_new_session_reply(
@@ -110,7 +111,7 @@ def _parse_new_session_reply(
     if (
         raw.startswith(prefix)
         and len(values) == len(fields) + 1
-        and values[-1].startswith(b"\n")
+        and values[-1].startswith(b"end\n")
         and re.fullmatch(rb"\$[0-9]+", values[fields.index("session_id")])
     ):
         return {
@@ -120,13 +121,13 @@ def _parse_new_session_reply(
             for field, value in zip(fields, values[:-1], strict=True)
         }
     # tmux 3.7 and later can stop expanding a long format at a time limit and
-    # still report success (tmux-3-7-format-time-limit in workarounds.toml).
-    # Only recover a row for the original daemon and ID.
+    # still report success (tmux-3-7-format-time-limit-new-session in
+    # workarounds.toml). Only recover a row for the original daemon and ID.
     if (
         streams is not None
         and raw.startswith(prefix)
-        and raw.endswith(b"|\n")
-        and 3 < len(values) <= len(fields)
+        and len(values) >= 4
+        and any(v.startswith(b"\n") for v in values[3:])
         and re.fullmatch(rb"\$[0-9]+", values[0])
         and values[1].isdigit()
         and values[2].isdigit()
@@ -3683,8 +3684,10 @@ class Server(
             fields, _ = get_output_format("list-sessions", tmux_version)
             identity = ("session_id", "pid", "start_time")
             fields = (*identity, *(field for field in fields if field not in identity))
-            format_string = _NEW_SESSION_REPLY_PREFIX + "".join(
-                f"#{{s/!/!e/;s/[|]/!p/:{field}}}|" for field in fields
+            format_string = (
+                _NEW_SESSION_REPLY_PREFIX
+                + "".join(f"#{{s/!/!e/;s/[|]/!p/:{field}}}|" for field in fields)
+                + _NEW_SESSION_REPLY_END
             )
 
             tmux_args: tuple[str | int, ...] = (
@@ -3747,7 +3750,10 @@ class Server(
             if not attach:
                 if self._timeout is not None:
                     _ensure_server_cmd_supports_timeout(self)
-                proc = creator.cmd(command, *tmux_args)
+                if _server_cmd_is_overridden(creator):
+                    proc = creator.cmd(command, *tmux_args)
+                else:
+                    proc = creator.cmd("-u", command, *tmux_args)
             elif _should_omit_unbounded_timeout(self):
                 proc = creator.cmd(command, *tmux_args)
             else:
