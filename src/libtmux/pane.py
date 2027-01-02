@@ -990,19 +990,31 @@ class Pane(
 
         Examples
         --------
-        Stage a command, then run it. Wait for the output before reading it.
-
+        >>> import shutil
         >>> from libtmux.test.retry import retry_until
-        >>> pane = window.split(shell="sh")
-        >>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
-        >>> pane.send_keys('echo "Hello world"', enter=False)
-        >>> _ = retry_until(lambda: pane.capture_pane() == ['$ echo "Hello world"'])
-        >>> _ = pane.enter()
-        >>> _ = retry_until(lambda: pane.capture_pane()[-2:] == ["Hello world", "$"])
+        >>> pane = window.split(
+        ...     shell=f"{shutil.which('env')} PROMPT_COMMAND='' PS1='READY>' sh",
+        ... )
+        >>> retry_until(lambda: pane.capture_pane() == ['READY>'], 2, raises=True)
+        True
+        >>> pane.capture_pane()
+        ['READY>']
+
+        >>> pane.send_keys('echo "Hello world"', enter=True)
+        >>> retry_until(
+        ...     lambda: pane.capture_pane()[-2:] == ['Hello world', 'READY>'],
+        ...     2,
+        ...     raises=True,
+        ... )
+        True
+
+        >>> pane.capture_pane()
+        ['READY>echo "Hello world"', 'Hello world', 'READY>']
+
         >>> print('\n'.join(pane.capture_pane()))  # doctest: +NORMALIZE_WHITESPACE
-        $ echo "Hello world"
+        READY>echo "Hello world"
         Hello world
-        $
+        READY>
 
         Type two letters, then reset the terminal without pressing Enter.
 
