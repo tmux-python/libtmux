@@ -16,15 +16,16 @@ facts specific to this package.
   `.refresh()` to reconcile it, or use the `neo` query interface,
   which always queries fresh.
 
-## List-returning accessors: empty by default on tmux errors
+## List-returning accessors: empty only when no daemon is up
 
-`Server.sessions`, `Server.clients`, and `Server.attached_sessions`
-return an empty `QueryList` when tmux's underlying list command fails
-for any reason. Callers that need to distinguish an empty server from
-an unreachable one use `Server.is_alive()` or `Server.raise_if_dead()`.
-
-Keep list-shaped accessors lenient by default. Add an explicit opt-in
-for loud failure rather than changing an existing accessor's contract.
+`Server.sessions`, `Server.windows`, `Server.panes`, `Server.clients`,
+`Server.attached_sessions`, `Server.search_*`, and
+`Window.linked_sessions` return an empty `QueryList` only when
+`exc.is_daemon_not_up_error(error)` is true (no daemon listening or
+missing socket file). Other failures — permission errors, launch errors,
+timeouts, and parse failures — propagate. Callers that need to
+distinguish an empty server from an unreachable one use
+`Server.is_alive()` or `Server.raise_if_dead()`.
 
 ## Logging
 
@@ -75,11 +76,9 @@ Normalize executable-launch `ENOENT`, `EACCES`, and `ENOEXEC` errors to
 Keep unrelated `OSError` values native at direct loud APIs. A failed `PATH`
 preflight uses a factual message without inventing a cause.
 
-`Server.sessions` and `Server.clients` log once in
-`libtmux.server` when they convert `LibTmuxException` or an OS launch failure
-to an empty result. `Server.attached_sessions` inherits that behavior through
-`Server.sessions`. The boundary record includes the subcommand, socket, first
-100 stderr lines, and total stderr line count.
+List accessors do not swallow or log non-daemon errors. Only
+`exc.is_daemon_not_up_error(error)` maps to an empty `QueryList`; all
+other failures propagate directly without an extra `ERROR` record.
 
 Deprecations and ignored arguments use `warnings.warn`, not a second
 log record. Applications can route them through
@@ -103,7 +102,7 @@ context.
 | `tmux_stdout` | `list[str]` | First 100 stdout lines |
 | `tmux_stderr` | `list[str]` | First 100 stderr lines |
 | `tmux_stdout_len` | `int` | stdout line count |
-| `tmux_stderr_len` | `int` | stderr or error line count |
+| `tmux_stderr_len` | `int` | stderr line count |
 | `tmux_option_key` | `str` | Option whose entries could not be parsed |
 | `tmux_option_skipped` | `int` | Entries skipped for that option |
 

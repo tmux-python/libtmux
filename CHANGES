@@ -15,6 +15,40 @@ Local watch mode, the editor and CI use ty 1.5.0. CI checks the minimum supporte
 
 ### Breaking changes
 
+#### List accessors and environment errors (#704, #1041)
+
+{attr}`~libtmux.Server.sessions`, {attr}`~libtmux.Server.clients`,
+{attr}`~libtmux.Server.attached_sessions`, and
+{attr}`~libtmux.Window.linked_sessions` now return an empty
+{class}`~libtmux._internal.query_list.QueryList` only when no tmux daemon is
+listening ({func}`~libtmux.exc.is_daemon_not_up_error`). Permission errors,
+launch failures, and other tmux errors propagate without an extra `ERROR` log
+record.
+
+{meth}`~libtmux.common.EnvironmentMixin.set_environment`,
+{meth}`~libtmux.common.EnvironmentMixin.unset_environment`, and
+{meth}`~libtmux.common.EnvironmentMixin.remove_environment` now raise
+{exc}`~libtmux.exc.LibTmuxException` with `subcommand="set-environment"`
+instead of bare `ValueError`, and `unset_environment()` /
+`remove_environment()` escape trailing `;`. See
+{ref}`migrate-list-and-env-errors`.
+
+```python
+# Before
+try:
+    sessions = server.sessions  # swallowed permission/launch errors as []
+    session.set_environment("KEY", "value")
+except ValueError:
+    ...
+
+# After
+try:
+    sessions = server.sessions  # empty only when no daemon is listening
+    session.set_environment("KEY", "value")
+except (exc.LibTmuxException, OSError):
+    ...
+```
+
 #### Client shortcuts stay with the client (#997)
 
 {meth}`~libtmux.Pane.send_keys` checks the connected daemon and the requested
@@ -53,6 +87,16 @@ pane.send_keys("w", repeat=3, enter=False)
 ```
 
 ### What's new
+
+#### Public error classifiers (#704, #1041)
+
+{mod}`libtmux.exc` exposes {func}`~libtmux.exc.is_daemon_not_up_error`,
+{func}`~libtmux.exc.is_target_not_found_error`,
+{func}`~libtmux.exc.is_target_absent_error`, and
+{func}`~libtmux.exc.is_transport_error`. They accept `str | BaseException`,
+strip `LibTmuxException.subcommand`, handle legacy list args, and reject
+non-tmux exceptions, while {func}`~libtmux.exc.is_transport_error` matches
+{exc}`~libtmux.exc.TmuxTransportError`.
 
 #### Key sequences and copy-mode arguments (#998, #997)
 

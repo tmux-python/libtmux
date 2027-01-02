@@ -46,7 +46,7 @@ The main emitters are:
 | Logger | Records |
 | ------ | ------- |
 | `libtmux.common` | subprocess dispatch and completion |
-| `libtmux.server` | server/session lifecycle and swallowed list failures |
+| `libtmux.server` | server/session lifecycle |
 | `libtmux.session` | session/window lifecycle |
 | `libtmux.window` | window lifecycle |
 | `libtmux.pane` | pane lifecycle |
@@ -112,18 +112,13 @@ the launch, the exception retains its message and cause. A failed `PATH`
 lookup has a factual message without a synthetic cause. Other operating-system
 launch errors remain native exceptions at direct APIs.
 
-Three list-shaped accessors intentionally hide tmux execution failures,
-including {exc}`~libtmux.exc.LibTmuxException` and operating-system launch
-errors:
-
-- {attr}`Server.sessions <libtmux.Server.sessions>`;
-- {attr}`Server.attached_sessions <libtmux.Server.attached_sessions>`;
-- {attr}`Server.clients <libtmux.Server.clients>`.
-
-They return an empty collection and emit one `ERROR` record on
-`libtmux.server`. The record carries the subcommand, socket, the first 100 lines
-of exception text, and the total line count. Use {meth}`Server.raise_if_dead()
-<libtmux.Server.raise_if_dead>` when an unreachable server must be loud.
+List accessors return an empty collection only when no tmux daemon is
+listening ({func}`~libtmux.exc.is_daemon_not_up_error`). Other failures,
+including socket permission errors, launch failures, and
+{exc}`~libtmux.exc.TmuxCommandTimeout`, propagate without an extra `ERROR`
+record. Use {meth}`Server.is_alive() <libtmux.Server.is_alive>` or
+{meth}`Server.raise_if_dead() <libtmux.Server.raise_if_dead>` to probe whether
+a daemon is listening.
 
 A non-zero exit code alone does not produce an `ERROR`; tmux also uses
 non-zero status to answer probes with “no.”
@@ -145,7 +140,7 @@ Records contain only fields relevant to their event.
 | `tmux_stdout` | `list[str]` | first 100 stdout lines |
 | `tmux_stderr` | `list[str]` | first 100 stderr lines |
 | `tmux_stdout_len` | `int` | stdout line count |
-| `tmux_stderr_len` | `int` | stderr or swallowed-error line count |
+| `tmux_stderr_len` | `int` | stderr line count |
 | `tmux_option_key` | `str` | option whose entries could not be parsed |
 | `tmux_option_skipped` | `int` | entries skipped for that option |
 
