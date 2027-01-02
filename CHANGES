@@ -52,32 +52,6 @@ pane.send_keys("w", repeat="3", enter=False)
 pane.send_keys("w", repeat=3, enter=False)
 ```
 
-### What's new
-
-#### Key sequences and copy-mode arguments (#998, #997)
-
-Pass `keys=["C-a", "C-b"]` to send two control keys in one command.
-Use `copy_mode_args` for {ref}`copy-mode searches <copy-mode-arguments>`,
-including terms with spaces or leading dashes. On tmux 3.4 and later,
-`repeat` also accepts a {class}`~libtmux.Format`. The count uses the same
-client as a native `send-keys` command from the calling terminal.
-
-#### Forward a binding's key or mouse event (#999)
-
-{meth}`~libtmux.Server.bind_key` accepts {class}`~libtmux.constants.Forward`.
-A {ref}`mouse binding <forward-binding-events>` can forward a click to the
-pane under the pointer without moving keyboard focus.
-
-### Fixes
-
-#### Failed sends skip Enter (#948)
-
-{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise
-{exc}`~libtmux.exc.LibTmuxException` when the tmux client fails with empty
-stderr. After a failed send, libtmux skips the separate Enter keypress.
-
-### Breaking changes
-
 #### Pane representations show the stored ID (#950)
 
 `repr(pane)` and `str(pane)` display the stored pane ID even after the pane
@@ -104,13 +78,41 @@ After, the representation needs no tmux client.
 or a nonzero exit. A `ValueError` handler alone misses the failure. Check the
 original socket and launch identity before retrying. See {ref}`migration`.
 
+```python
+# Before
+try:
+    session = server.new_session("worker")
+except ValueError:
+    ...
+
+# After
+try:
+    session = server.new_session("worker")
+except exc.LibTmuxException:
+    ...
+```
+
 ### What's new
+
+#### Key sequences and copy-mode arguments (#998, #997)
+
+Pass `keys=["C-a", "C-b"]` to send two control keys in one command.
+Use `copy_mode_args` for {ref}`copy-mode searches <copy-mode-arguments>`,
+including terms with spaces or leading dashes. On tmux 3.4 and later,
+`repeat` also accepts a {class}`~libtmux.Format`. The count uses the same
+client as a native `send-keys` command from the calling terminal.
+
+#### Forward a binding's key or mouse event (#999)
+
+{meth}`~libtmux.Server.bind_key` accepts {class}`~libtmux.constants.Forward`.
+A {ref}`mouse binding <forward-binding-events>` can forward a click to the
+pane under the pointer without moving keyboard focus.
 
 #### Choose the server explicitly inside a pane (#961)
 
-Bare {class}`~libtmux.Server` emits a `FutureWarning` when `TMUX` selects
-a non-default socket. Use {meth}`~libtmux.Server.from_env` for the enclosing
-server or `Server(socket_name="default")` for the default server.
+Bare {class}`~libtmux.Server` emits a {exc}`FutureWarning` when `TMUX`
+selects a non-default socket. Use {meth}`~libtmux.Server.from_env` for the
+enclosing server or `Server(socket_name="default")` for the default server.
 
 #### Control cleanup of sessions, windows and panes (#963)
 
@@ -138,6 +140,12 @@ raises {exc}`~libtmux.exc.TmuxSessionLookupError`. Timeouts preserve
 
 ### Fixes
 
+#### Failed sends skip Enter (#948)
+
+{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise
+{exc}`~libtmux.exc.LibTmuxException` when the tmux client fails with empty
+stderr. After a failed send, libtmux skips the separate Enter keypress.
+
 #### Verify the creation reply (#951)
 
 {meth}`~libtmux.Server.new_session` returns the native ID and path when the
@@ -162,12 +170,6 @@ name. Before, `server.kill_session("worker;")` removed `worker`.
 The {fixture}`TestServer` fixture stops a server created with `socket_path`
 when the test ends. Before, it left that server running and stopped the one
 on the default socket, which could be your own.
-
-#### Check text delivery before pressing Enter (#948)
-
-{meth}`~libtmux.Pane.send_keys` and {meth}`~libtmux.Pane.enter` raise on
-a nonzero exit even with empty standard error. A failed text send stops
-before Enter.
 
 #### List sessions with attached clients (#949)
 

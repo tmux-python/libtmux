@@ -100,6 +100,9 @@ def _parse_new_session_reply(
     if streams is None:
         # Custom command results can still provide their original text view.
         text = "\n".join(proc.stdout)
+        if not text:
+            msg = "tmux output could not be parsed: expected a complete creation reply"
+            raise exc.LibTmuxException(msg, subcommand="new-session")
         if not text.startswith(_NEW_SESSION_REPLY_PREFIX):
             return parse_output(text, "list-sessions", tmux_version)
         raw = (text + "\n").encode("utf-8", errors="surrogateescape")
@@ -1495,8 +1498,8 @@ class Server(
         format_arg = _format_text(_session_lookup_format(session_name))
         proc = self.cmd("display-message", "-p", "-F", format_arg)
         streams = _raw_streams(proc)
-        if proc.returncode == 0 and streams in ((b"0\n", b""), (b"1\n", b"")):
-            return streams == (b"1\n", b"")
+        if proc.returncode == 0 and streams in ((b"0|end\n", b""), (b"1|end\n", b"")):
+            return streams == (b"1|end\n", b"")
 
         if proc.stderr:
             diagnostic = "\n".join(proc.stderr)
@@ -3758,40 +3761,39 @@ class Server(
                 proc = creator.cmd(command, *tmux_args)
             else:
                 proc = creator.cmd(command, *tmux_args, timeout=None)
-
-            # tmux skips new-session when the old session is already gone.
-            # Any other failure belongs to the creation.
-            if not (
-                replace_existing is not None
-                and not proc.stdout
-                and _is_target_absent_error("\n".join(proc.stderr), replace_existing)
-            ):
-                command = "new-session"
-            raise_if_stderr(proc, command)
-
-            if proc.returncode != 0:
-                msg = (
-                    f"tmux exited with status {proc.returncode}. "
-                    "The server may have created a session."
-                )
-                raise exc.LibTmuxException(msg, subcommand="new-session")
-
-            creator = creator._at_socket(address)
-            session_data = _parse_new_session_reply(proc, fields, tmux_version, creator)
-            if replace_existing is not None:
-                logger.info(
-                    "existing session killed",
-                    extra=object_extra(
-                        "kill-session",
-                        socket=creator.socket_path or creator.socket_name,
-                        session=str(session_name),
-                        target=replace_existing,
-                    ),
-                )
-
         finally:
             if env:
                 os.environ["TMUX"] = env
+
+        # tmux skips new-session when the old session is already gone.
+        # Any other failure belongs to the creation.
+        if not (
+            replace_existing is not None
+            and not proc.stdout
+            and _is_target_absent_error("\n".join(proc.stderr), replace_existing)
+        ):
+            command = "new-session"
+        raise_if_stderr(proc, command)
+
+        if proc.returncode != 0:
+            msg = (
+                f"tmux exited with status {proc.returncode}. "
+                "The server may have created a session."
+            )
+            raise exc.LibTmuxException(msg, subcommand="new-session")
+
+        creator = creator._at_socket(address)
+        session_data = _parse_new_session_reply(proc, fields, tmux_version, creator)
+        if replace_existing is not None:
+            logger.info(
+                "existing session killed",
+                extra=object_extra(
+                    "kill-session",
+                    socket=creator.socket_path or creator.socket_name,
+                    session=str(session_name),
+                    target=replace_existing,
+                ),
+            )
 
         session = Session(
             server=creator,

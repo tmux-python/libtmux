@@ -41,7 +41,7 @@ environment.
 tmux reads `TMUX` too — it is how tmux notices you are already inside a
 session and guards against nesting one. A bare {class}`~libtmux.Server`
 constructed with neither `socket_name` nor `socket_path` currently follows
-`TMUX` and emits a {class}`FutureWarning` when `TMUX` names a socket other than
+`TMUX` and emits a {exc}`FutureWarning` when `TMUX` names a socket other than
 the `default` server; reach for {meth}`Server.from_env()
 <libtmux.Server.from_env>` when you want the enclosing pane's server, or pass
 `socket_name="default"` to target the default server explicitly.

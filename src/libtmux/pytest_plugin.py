@@ -47,7 +47,7 @@ def _reap_test_server(
     actionable (socket already gone, permissions changed, race with a
     concurrent pytest-xdist worker).
     """
-    if socket_path is None and not socket_name:
+    if not socket_path and not socket_name:
         return
 
     with contextlib.suppress(exc.LibTmuxException, OSError):

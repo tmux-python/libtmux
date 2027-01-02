@@ -13,6 +13,7 @@ from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux.common import (
     _resolve_timeout,
+    _TmuxTextArg,
     get_version,
     raise_if_stderr,
     tmux_cmd,
@@ -1196,6 +1197,7 @@ def fetch_objs(
 
     tmux_cmds: list[str | int] = [
         *server._socket_args(),
+        "-u",
         list_cmd,
     ]
 
@@ -1205,7 +1207,7 @@ def fetch_objs(
     if filter is not None:
         tmux_cmds.extend(["-f", str(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+    tmux_cmds.append(_TmuxTextArg(f"-F{format_string}"))
 
     proc = tmux_cmd(
         *tmux_cmds,

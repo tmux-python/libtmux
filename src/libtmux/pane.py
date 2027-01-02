@@ -2897,7 +2897,10 @@ class Pane(
         server = self.server._at_socket(address)
         reply = proc.stdout[0] if proc.stdout else ""
         window_id, _, stamp = reply.partition(":")
-        if stamp != f"{self.pid}:{self.start_time}":
+        if (
+            not re.fullmatch(r"@[0-9]+", window_id)
+            or stamp != f"{self.pid}:{self.start_time}"
+        ):
             # Through 3.5 a sole pane moves without a reply. Hook output
             # cannot identify a new window, so confirm the original one.
             if self.pane_id is None:

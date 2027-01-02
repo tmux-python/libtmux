@@ -80,7 +80,7 @@ object ({attr}`~libtmux.Session.created`, {attr}`~libtmux.Window.created`,
 {attr}`~libtmux.Pane.created`) and accept `kill_on_exit=True` or
 `kill_on_exit=False` to override teardown explicitly. Entering `with` on a
 looked-up or `select_existing=True` reused handle without `kill_on_exit`
-emits a {class}`FutureWarning` in 0.71 and closes the object on exit. In 0.72,
+emits a {exc}`FutureWarning` in 0.71 and closes the object on exit. In 0.72,
 the default preserves borrowed handles. See {ref}`migration`.
 
 For handles returned by tmux, cleanup checks the original server PID, start
@@ -121,7 +121,7 @@ False
 
 {meth}`~libtmux.Window.__exit__` currently kills the window even when
 {meth}`~libtmux.Session.new_window` returned an existing window for
-`select_existing=True`, emitting a {class}`FutureWarning` on `__enter__`; pass
+`select_existing=True`, emitting a {exc}`FutureWarning` on `__enter__`; pass
 `kill_on_exit=False` to preserve a reused window now.
 
 ## Pane context manager

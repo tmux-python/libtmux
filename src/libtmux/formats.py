@@ -373,7 +373,7 @@ def _session_lookup_format(name: str) -> Format:
             _SESSION_LOOKUP_LITERAL + name.translate(_SESSION_LOOKUP_TRANSLATION) + "}"
         )
         escaped = min(escaped, compact, key=len)
-    return Format(f"#{{N/s:{escaped}}}")
+    return Format(f"#{{N/s:{escaped}}}|#{{?#{{==:1,1}},end,}}")
 
 
 FORMAT_SEPARATOR = os.environ.get("LIBTMUX_TMUX_FORMAT_SEPARATOR", "␞")

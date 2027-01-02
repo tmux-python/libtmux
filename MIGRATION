@@ -230,8 +230,6 @@ still works because copy-mode commands ignore the positional string.
 Do not move the empty string into `copy_mode_args`. That would give
 `cancel` an extra argument, so libtmux raises `ValueError`.
 
-## libtmux 0.71.0
-
 ### Choose the socket before importing a client (#961)
 
 {class}`~libtmux.Server` without a socket selector emits a `FutureWarning`
@@ -434,14 +432,12 @@ and a failed read require different actions. A blank screen returns `[]`.
 A missing target or transport failure raises. Successful capture into a
 named buffer returns `None`.
 
-### Update pane logging and command doubles (#948, #950)
+### Update pane logging and command doubles (#950)
 
 `repr(pane)` and `str(pane)` show the stored ID, such as `Pane(%2)`. Read
 {attr}`~libtmux.Pane.window` and {attr}`~libtmux.Pane.session` explicitly
 while the pane exists if a log needs their names.
 
-{meth}`~libtmux.Pane.send_keys` raises on a failed text send before pressing
-Enter, even with empty standard error. Inspect the pane before resending.
 Command doubles for input and creation need an integer `returncode`, with
 `0` for success. Strict reads need the original output bytes to distinguish
 a valid reply from text that lost its delimiters.

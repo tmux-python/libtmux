@@ -164,7 +164,7 @@ def test_has_session_strict_rejects_text_only_override(
     ) as err:
         server.has_session_strict("missing")
     assert err.value.returncode == 0
-    assert err.value.stdout == ("0",)
+    assert err.value.stdout == ("0|end",)
 
 
 def test_has_session_strict_treats_ids_as_names(
@@ -364,6 +364,7 @@ def test_has_session_strict_live_unlinked_socket(
         ("printf '0\\r'", 0, ("0",), ()),
         ("printf '0\\r\\n'", 0, ("0",), ()),
         ("printf '0\\n'; printf '\\n' >&2", 0, ("0",), ()),
+        ("printf '0|\\n'", 0, ("0|",), ()),
     ],
     ids=[
         "empty",
@@ -376,6 +377,7 @@ def test_has_session_strict_live_unlinked_socket(
         "carriage-return",
         "crlf",
         "blank-stderr",
+        "cut-reply",
     ],
 )
 def test_has_session_strict_rejects_invalid_reply(
@@ -1026,9 +1028,17 @@ def test_truncated_session_reply_checks_daemon_and_id(
     [
         ("missing-end", False),
         ("missing-end", True),
+        ("missing-end-with-hook", False),
         ("cut-before-hook", False),
+        ("cut-before-hook", True),
     ],
-    ids=["missing-end-same", "missing-end-replaced", "cut-before-hook"],
+    ids=[
+        "missing-end-same",
+        "missing-end-replaced",
+        "missing-end-with-hook",
+        "cut-before-hook-same",
+        "cut-before-hook-replaced",
+    ],
 )
 def test_new_session_recovers_missing_end_and_hook_output(
     TestServer: ServerFactory,
@@ -1059,6 +1069,11 @@ def test_new_session_recovers_missing_end_and_hook_output(
             if mode == "missing-end":
                 assert proc._raw_stdout.endswith(b"|end\n")
                 proc._raw_stdout = proc._raw_stdout.removesuffix(b"end\n") + b"\n"
+            elif mode == "missing-end-with-hook":
+                assert proc._raw_stdout.endswith(b"|end\n")
+                proc._raw_stdout = (
+                    proc._raw_stdout.removesuffix(b"end\n") + b"\nhook|output\n"
+                )
             else:
                 proc._raw_stdout = (
                     b"|".join(proc._raw_stdout.split(b"|")[:8]) + b"|\nhook|output\n"
@@ -1082,32 +1097,56 @@ def test_new_session_recovers_missing_end_and_hook_output(
         assert result.session_id == current.session_id
 
 
+@pytest.mark.parametrize("ascii_python", [False, True], ids=["utf8-py", "ascii-py"])
 def test_new_session_c_locale_preserves_utf8_path(
-    server: Server, tmp_path: pathlib.Path
+    server: Server, tmp_path: pathlib.Path, ascii_python: bool
 ) -> None:
-    """``new_session`` preserves UTF-8 paths under ``LC_ALL=C``."""
+    """``new_session`` and cut-reply recovery preserve UTF-8 under ``LC_ALL=C``."""
     directory = tmp_path.resolve() / "café"
     directory.mkdir()
     path_bytes = os.fsencode(directory)
+    session_name = f"c_locale_utf8_{int(ascii_python)}"
     script = (
         "import os\n"
         "from libtmux.server import Server\n"
         f"raw = {path_bytes!r}\n"
         "path = os.fsdecode(raw)\n"
         f"s = Server(socket_name={server.socket_name!r}, config_file={os.devnull!r})\n"
-        "sess = s.new_session('c_locale_utf8', start_directory=path)\n"
+        "native = s.cmd\n"
+        "def cut_once(cmd, *args, target=None, timeout=None):\n"
+        "    if timeout is None:\n"
+        "        proc = native(cmd, *args, target=target)\n"
+        "    else:\n"
+        "        proc = native(cmd, *args, target=target, timeout=timeout)\n"
+        "    if 'new-session' in (cmd, *args):\n"
+        "        proc._raw_stdout = (\n"
+        "            b'|'.join(proc._raw_stdout.split(b'|')[:8]) + b'|\\nhook\\n'\n"
+        "        )\n"
+        "        proc.stdout = proc._raw_stdout.decode(errors='replace').splitlines()\n"
+        "    return proc\n"
+        f"sess = s.new_session({session_name!r}, start_directory=path)\n"
         "expected = raw.decode('utf-8')\n"
         "assert sess.session_path == expected, repr((sess.session_path, expected))\n"
+        "sess.refresh()\n"
+        "assert sess.session_path == expected, repr((sess.session_path, expected))\n"
+        "s.cmd = cut_once\n"
+        f"sess2 = s.new_session({session_name + '_rec'!r}, start_directory=path)\n"
+        "assert sess2.session_path == expected, repr((sess2.session_path, expected))\n"
     )
     env = {
-        k: v for k, v in os.environ.items() if not k.startswith(("LC_", "LANG", "TMUX"))
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("LC_", "LANG")) and k not in ("TMUX", "TMUX_PANE")
     }
-    env.update({"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
+    env["LC_ALL"] = "C"
+    if ascii_python:
+        env.update({"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"})
     proc = subprocess.run(
         [sys.executable, "-c", script],
         env=env,
         capture_output=True,
         text=True,
+        timeout=5,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
