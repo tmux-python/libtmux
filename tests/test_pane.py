@@ -927,8 +927,13 @@ def test_send_keys_suspended_client_sharing_terminal(
     """Use the client selected by -c even when list-clients hides it."""
     if not has_gte_version("3.7"):
         pytest.skip("list-clients hides suspended clients from tmux 3.7")
-    pane = session.active_pane
+    window = session.new_window(
+        window_shell="sh -c \"printf 'ready\\n'; exec cat\"",
+        attach=True,
+    )
+    pane = window.active_pane
     assert pane is not None
+    retry_until(lambda: pane.capture_pane() == ["ready"])
     other = server.new_session("other")
     selected: list[tuple[str | None, str] | None] = []
     original = server._cmd_on_daemon
@@ -955,7 +960,7 @@ def test_send_keys_suspended_client_sharing_terminal(
                 assert server.cmd("rename-session", "-t", "other", name).returncode == 0
                 assert server.cmd("suspend-client", "-t", name).returncode == 0
                 retry_until(lambda: len(server.cmd("list-clients").stdout) == 1)
-                pane.send_keys("printf 'client-line\\n'")
+                pane.send_keys("client-line")
                 retry_until(lambda: "client-line" in "\n".join(pane.capture_pane()))
                 pane.copy_mode()
                 pane.send_keys(copy_mode_cmd="history-top")

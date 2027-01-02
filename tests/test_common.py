@@ -483,9 +483,66 @@ def test_invalid_deadline_refuses_before_effects(
         fetch_obj(server, "pane_id", "%0", timeout=timeout)
 
 
-def test_deadline_does_not_undo_an_accepted_mutation(server: Server) -> None:
+def test_deadline_does_not_undo_an_accepted_mutation(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An accepted mutation remains when a later command blocks its reply."""
     server.new_session(session_name="accepted-mutation")
+    channel = f"accepted-mutation-{os.getpid()}"
+    spawn = subprocess.Popen
+    waited = False
+
+    def control(*args: str) -> None:
+        child = spawn(
+            ["tmux", f"-L{server.socket_name}", *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            _, error = child.communicate(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise
+        assert child.returncode == 0, error
+
+    def record(
+        command: list[str],
+        *,
+        stdout: int | None = None,
+        stderr: int | None = None,
+        text: bool = True,
+        encoding: str = "utf-8",
+        errors: str = "backslashreplace",
+    ) -> subprocess.Popen[str]:
+        process = spawn(
+            command,
+            stdout=stdout,
+            stderr=stderr,
+            text=text,
+            encoding=encoding,
+            errors=errors,
+        )
+        if "never-replied" not in command:
+            return process
+        communicate = process.communicate
+
+        def sync_first(
+            input: str | None = None,  # noqa: A002 - mirrors subprocess.communicate's keyword.
+            timeout: float | None = None,
+        ) -> tuple[str, str]:
+            nonlocal waited
+            if not waited:
+                waited = True
+                control("wait-for", channel)
+            return communicate(input, timeout=timeout)
+
+        monkeypatch.setattr(process, "communicate", sync_first)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", record)
     with pytest.raises(exc.TmuxCommandTimeout):
         server.cmd(
             "set-option",
@@ -494,9 +551,14 @@ def test_deadline_does_not_undo_an_accepted_mutation(server: Server) -> None:
             "1",
             ";",
             "wait-for",
+            "-S",
+            channel,
+            ";",
+            "wait-for",
             "never-replied",
             timeout=0.05,
         )
+    assert waited
     assert server.cmd("show-options", "-gv", "@deadline-mutated").stdout == ["1"]
 
 
