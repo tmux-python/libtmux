@@ -1,0 +1,61 @@
+# serializer version: 1
+# name: test_vt_interactive_picker_lifecycle[picker_filtered_resized]
+  libvt-frame 2 6x34
+  ┌──────────────────────────────────┐
+  │┌────────────────────────────────┐│
+  ││ Filter: work         PID=<PID> ││
+  ││ > worker                       ││
+  ││                                ││
+  ││                                ││
+  │└────────────────────────────────┘│
+  └──────────────────────────────────┘
+  row 0 used=34 written=34
+  row 1 used=34 written=34
+  style 1,2:9 fg=ansi:cyan bg=default bold
+  row 2 used=34 written=34
+  style 2,2:32 bold reverse
+  row 3 used=34 written=34
+  row 4 used=34 written=34
+  row 5 used=34 written=34
+  cursor 5,33 hidden
+# ---
+# name: test_vt_interactive_picker_lifecycle[picker_initial]
+  libvt-frame 2 6x28
+  ┌────────────────────────────┐
+  │┌──────────────────────────┐│
+  ││ Filter:        PID=<PID> ││
+  ││ > api                    ││
+  ││   worker                 ││
+  ││   scheduler              ││
+  │└──────────────────────────┘│
+  └────────────────────────────┘
+  row 0 used=28 written=28
+  row 1 used=28 written=28
+  style 1,2:9 fg=ansi:cyan bg=default bold
+  row 2 used=28 written=28
+  style 2,2:26 bold reverse
+  row 3 used=28 written=28
+  row 4 used=28 written=28
+  row 5 used=28 written=28
+  cursor 5,27 hidden
+# ---
+# name: test_vt_interactive_picker_lifecycle[picker_navigated]
+  libvt-frame 2 6x28
+  ┌────────────────────────────┐
+  │┌──────────────────────────┐│
+  ││ Filter:        PID=<PID> ││
+  ││   api                    ││
+  ││ > worker                 ││
+  ││   scheduler              ││
+  │└──────────────────────────┘│
+  └────────────────────────────┘
+  row 0 used=28 written=28
+  row 1 used=28 written=28
+  style 1,2:9 fg=ansi:cyan bg=default bold
+  row 2 used=28 written=28
+  row 3 used=28 written=28
+  style 3,2:26 bold reverse
+  row 4 used=28 written=28
+  row 5 used=28 written=28
+  cursor 5,27 hidden
+# ---

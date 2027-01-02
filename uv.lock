@@ -8,6 +8,8 @@ resolution-markers = [
 ]
 
 [options]
+exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
+exclude-newer-span = "P3D"
 
 [options.exclude-newer-package]
 gp-furo-theme = false
@@ -543,6 +545,7 @@ dev = [
     { name = "coverage" },
     { name = "gp-libs" },
     { name = "gp-sphinx" },
+    { name = "libvt", extra = ["syrupy"], marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -553,6 +556,7 @@ dev = [
     { name = "sphinx-autobuild" },
     { name = "sphinx-autodoc-api-style" },
     { name = "sphinx-autodoc-pytest-fixtures" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'" },
     { name = "ty" },
     { name = "types-docutils" },
 ]
@@ -568,10 +572,12 @@ lint = [
 ]
 testing = [
     { name = "gp-libs" },
+    { name = "libvt", extra = ["syrupy"], marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'" },
 ]
 
 [package.metadata]
@@ -589,6 +595,7 @@ dev = [
     { name = "coverage" },
     { name = "gp-libs", specifier = ">=0.0.19" },
     { name = "gp-sphinx", specifier = "==0.1.0a42" },
+    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a16,<0.1" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-mock" },
@@ -599,6 +606,7 @@ dev = [
     { name = "sphinx-autobuild" },
     { name = "sphinx-autodoc-api-style", specifier = "==0.1.0a42" },
     { name = "sphinx-autodoc-pytest-fixtures", specifier = "==0.1.0a42" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'", specifier = ">=7.0.3" },
     { name = "ty", specifier = "==1.5.0" },
     { name = "types-docutils" },
 ]
@@ -614,10 +622,12 @@ lint = [
 ]
 testing = [
     { name = "gp-libs", specifier = ">=0.0.19" },
+    { name = "libvt", extras = ["syrupy"], marker = "python_full_version >= '3.12'", specifier = ">=0.0.1a16,<0.1" },
     { name = "pytest" },
     { name = "pytest-mock" },
     { name = "pytest-rerunfailures" },
     { name = "pytest-watcher" },
+    { name = "syrupy", marker = "python_full_version >= '3.12'", specifier = ">=7.0.3" },
 ]
 
 [[package]]
@@ -675,6 +685,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/2a/c5/60f9d9f17598bac204c81b4e69de929e537a987b3ffb27d0c9679c7b99d4/libvt-0.0.1a16-cp315-cp315t-win_amd64.whl", hash = "sha256:c03e0e81d2fae3a893cc5c48c0bf136d6d06fddc6448f3350934f8904a756a9e", size = 485854, upload-time = "2027-01-02T17:09:31.23Z" },
     { url = "https://files.pythonhosted.org/packages/35/e6/ce66e2b99ea477deeafea71e95489c55063e8b21fc68271a96c7892648cb/libvt-0.0.1a16-cp315-cp315t-win_arm64.whl", hash = "sha256:cf30af9389ee9bde772b1b52599e99093f663fb19bac5e88f43c35d9bd21aa0c", size = 473965, upload-time = "2027-01-02T17:09:32.44Z" },
     { url = "https://files.pythonhosted.org/packages/1e/a5/cd6ae4bc4cbfbf83eb107f76b6df518994dd035822dae555c6ac80b0e53c/libvt-0.0.1a16-py3-none-any.whl", hash = "sha256:a6eac2ce42b7ad56877076b60f7adaa9682de5d4e97fd7f8133247ffbe2f643d", size = 331693, upload-time = "2027-01-02T17:09:33.661Z" },
+]
+
+[package.optional-dependencies]
+syrupy = [
+    { name = "pytest" },
+    { name = "syrupy" },
 ]
 
 [[package]]
@@ -1437,6 +1453,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/91/87/250059077b15ef8892c054aa12a5cf4c7dc9e546c5d91bc07ccfb04c6e56/starlette-1.11.2.tar.gz", hash = "sha256:1b1fea89bb142be4c71d5f5570ad4f113a418c5909c5bb351a69a041a4cd89dc", size = 2752172, upload-time = "2026-12-19T14:19:32.972Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/4f/c5/fe416a5a1e7666ad242bfe3fc875a3e0bc41636d0dbe55392ea6cabdda36/starlette-1.11.2-py3-none-any.whl", hash = "sha256:90b90d0111f9dee1411d613b4a57efb31e6cd8c3f506efddd5f7b15dd32e1aa1", size = 81601, upload-time = "2026-12-19T14:19:31.431Z" },
+]
+
+[[package]]
+name = "syrupy"
+version = "7.0.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4c/a9/515be2da46399aadc6d87b4564fa8060f0e81f37b1a89cc6dff85610d14d/syrupy-7.0.4.tar.gz", hash = "sha256:c800567e58860075a8b1da7743f5eb2f711edb3cf55895207cb897c3948b792a", size = 126385, upload-time = "2026-12-06T15:36:14.555Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/8a/45acb0af2a16a8028d017d9c225ba5a38721d8621b6c5ab1331a6b8b1822/syrupy-7.0.4-py3-none-any.whl", hash = "sha256:c64bb3fab57ba4f2b1d2f0453648fa4e0be423b092582398f8cdf41557bf21af", size = 70301, upload-time = "2026-12-06T15:36:12.953Z" },
 ]
 
 [[package]]
