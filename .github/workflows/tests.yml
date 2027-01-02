@@ -79,6 +79,301 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
+  vt-native:
+    name: vt-native (${{ matrix.name }})
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            runner: ubuntu-latest
+            run_suite: "true"
+          - name: linux-aarch64
+            runner: ubuntu-24.04-arm
+            run_suite: "true"
+          - name: macos-arm64
+            runner: macos-latest
+            run_suite: "true"
+    env:
+      UV_PYTHON: "3.15"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - name: Set up Python 3.15
+        run: uv python install 3.15
+      - name: Install tmux (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends tmux
+          tmux -V
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install tmux
+          tmux -V
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras --dev
+      - name: Verify native wheel, benchmark, and run VT tests
+        shell: bash
+        env:
+          MATRIX_NAME: ${{ matrix.name }}
+          RUN_SUITE: ${{ matrix.run_suite }}
+          REQUIRE_SUITE_NATIVE_CALLS: "false"
+          VT_TESTS: tests/test_vt.py
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json
+          import os
+          import platform
+          import shlex
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+
+          def run_py(code: str, impl: str, extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+              env = dict(os.environ)
+              env["LIBVT_IMPLEMENTATION"] = impl
+              if extra:
+                  env.update(extra)
+              p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+              return p.returncode, p.stdout, p.stderr
+
+
+          probe = r"""
+          import dataclasses, json, sys, libvt
+          from libvt.contrib import accelerator
+          assert "libvt._vtengine" not in sys.modules
+          t = libvt.Terminal(rows=24, cols=80)
+          t.feed(b"\x1b[32mok\x1b[0m")
+          st = accelerator.status()
+          c = dataclasses.asdict(accelerator.counters())
+          print(json.dumps({
+              "version": libvt.__version__,
+              "libvt_file": libvt.__file__,
+              "active": st.active,
+              "reason": st.reason,
+              "library": st.library,
+              "native_calls": c.get("native_calls", 0),
+              "counters": c,
+          }))
+          """
+          rc, out, err = run_py(probe, "native")
+          assert rc == 0, err
+          nat_info = json.loads(out.strip().splitlines()[-1])
+          assert nat_info["active"] is True and nat_info["library"] and "_vtengine" in nat_info["library"], nat_info
+          assert nat_info["native_calls"] > 0, nat_info
+
+          rc, out, err = run_py(probe, "python")
+          assert rc == 0, err
+          py_info = json.loads(out.strip().splitlines()[-1])
+          assert py_info["active"] is False, py_info
+
+          tmux_ver_proc = subprocess.run(["tmux", "-V"], capture_output=True, text=True)
+          tmux_version = (tmux_ver_proc.stdout or tmux_ver_proc.stderr).strip()
+          print(f"::debug::python={sys.executable} ({platform.python_version()})")
+          print(f"::debug::libvt.__file__={nat_info['libvt_file']}")
+          print(f"::debug::tmux -V={tmux_version}")
+          print(f"::debug::library={nat_info['library']}")
+          print(f"::debug::probe_counters={json.dumps(nat_info['counters'])}")
+
+          bench = r"""
+          import json, time, libvt
+
+          def measure(fn, rounds=5):
+              fn()
+              vals = []
+              for _ in range(rounds):
+                  t0 = time.perf_counter()
+                  fn()
+                  vals.append((time.perf_counter() - t0) * 1000.0)
+              return sorted(vals)[len(vals) // 2]
+
+          scroll_payload = "".join(f"line {i:05d} " + ("x" * 64) + "\r\n" for i in range(2000)).encode()
+          scroll_chunks = [scroll_payload[i:i+4096] for i in range(0, len(scroll_payload), 4096)]
+          plain_frame = b"\x1b[H" + b"".join((f"row {r:02d} " + ("a" * 70) + "\r\n").encode() for r in range(23))
+          styled_frame = b"\x1b[H" + b"".join((f"\x1b[38;5;{16 + (r % 200)}mrow {r:02d} " + ("b" * 66) + "\x1b[0m\r\n").encode() for r in range(23))
+
+          def w_scroll():
+              t = libvt.Terminal(rows=24, cols=80)
+              for ch in scroll_chunks:
+                  t.feed(ch)
+              return t.frame.lines
+
+          def w_redraw():
+              t = libvt.Terminal(rows=24, cols=80)
+              for _ in range(40):
+                  t.feed(plain_frame)
+              return t.frame.lines
+
+          def w_styled():
+              t = libvt.Terminal(rows=24, cols=80)
+              for _ in range(40):
+                  t.feed(styled_frame)
+              return t.frame.lines
+
+          print(json.dumps({
+              "ascii_scroll_ms": round(measure(w_scroll), 3),
+              "full_redraw_ms": round(measure(w_redraw), 3),
+              "styled_redraw_ms": round(measure(w_styled), 3),
+          }))
+          """
+          rc, out, err = run_py(bench, "native")
+          assert rc == 0, err
+          nat_bench = json.loads(out.strip().splitlines()[-1])
+
+          rc, out, err = run_py(bench, "python")
+          assert rc == 0, err
+          py_bench = json.loads(out.strip().splitlines()[-1])
+
+          suites: dict[str, dict[str, object]] = {}
+          suite_failures: list[str] = []
+          if os.environ.get("RUN_SUITE") == "true":
+              vt_tests = shlex.split(os.environ.get("VT_TESTS", "tests/test_vt.py"))
+              warm_env = dict(os.environ)
+              warm_env["LIBVT_IMPLEMENTATION"] = "python"
+              warm = subprocess.run(
+                  ["uv", "run", "--no-sync", "pytest", "-p", "no:syrupy", "--collect-only", "-q", *vt_tests],
+                  capture_output=True,
+                  text=True,
+                  env=warm_env,
+              )
+              print(f"::debug::warmup_rc={warm.returncode}")
+              if warm.returncode != 0:
+                  print(warm.stdout)
+                  if warm.stderr:
+                      print(warm.stderr, file=sys.stderr)
+                  raise RuntimeError(f"pytest --collect-only warmup failed (rc={warm.returncode})")
+
+              suite_code = (
+                  "import dataclasses, json, sys, time, libvt, pytest\n"
+                  "from libvt.contrib import accelerator\n"
+                  "libvt.Terminal(rows=1, cols=1)\n"
+                  "t0 = time.perf_counter()\n"
+                  "c0 = time.process_time()\n"
+                  f"rc = pytest.main({vt_tests!r} + ['-q'])\n"
+                  "dt = time.perf_counter() - t0\n"
+                  "cpu_dt = time.process_time() - c0\n"
+                  "st = accelerator.status()\n"
+                  "c = dataclasses.asdict(accelerator.counters())\n"
+                  "print('SUITE_JSON:' + json.dumps({\n"
+                  "    'returncode': rc,\n"
+                  "    'wall_s': round(dt, 3),\n"
+                  "    'py_cpu_s': round(cpu_dt, 3),\n"
+                  "    'active': st.active,\n"
+                  "    'native_calls': c.get('native_calls', 0),\n"
+                  "    'bytes_applied': c.get('bytes_applied', 0),\n"
+                  "    'refusals': c.get('refusals', {}),\n"
+                  "    'counters': c,\n"
+                  "}))\n"
+                  "sys.exit(rc)\n"
+              )
+              for impl in ("python", "native"):
+                  rc, out, err = run_py(suite_code, impl)
+                  suite_line = next(
+                      (line for line in reversed(out.splitlines()) if line.startswith("SUITE_JSON:")),
+                      None,
+                  )
+                  print(f"=== pytest ({impl}, rc={rc}) ===")
+                  print(out)
+                  if err:
+                      print(err, file=sys.stderr)
+                  if suite_line is None:
+                      info: dict[str, object] = {
+                          "returncode": rc,
+                          "wall_s": 0.0,
+                          "py_cpu_s": 0.0,
+                          "active": None,
+                          "native_calls": 0,
+                          "bytes_applied": 0,
+                          "refusals": {},
+                          "stdout": out,
+                          "stderr": err,
+                      }
+                      suite_failures.append(f"{impl} suite missing SUITE_JSON (rc={rc})")
+                  else:
+                      info = json.loads(suite_line.removeprefix("SUITE_JSON:"))
+                      suite_counters = info.pop("counters", {})
+                      info["stdout"] = out
+                      info["stderr"] = err
+                      print(f"::debug::{impl}_counters={json.dumps(suite_counters)}")
+                      if rc != 0:
+                          suite_failures.append(f"pytest failed for {impl} (rc={rc})")
+                      if info["active"] is not (impl == "native"):
+                          suite_failures.append(f"unexpected active={info['active']!r} for {impl}")
+                  suites[impl] = info
+
+              if (
+                  os.environ.get("REQUIRE_SUITE_NATIVE_CALLS") == "true"
+                  and int(suites["native"]["native_calls"]) <= 0
+              ):
+                  suite_failures.append(f"expected native_calls > 0, got {suites['native']}")
+
+          summary = {
+              "matrix": os.environ.get("MATRIX_NAME", platform.platform()),
+              "platform": platform.platform(),
+              "python": platform.python_version(),
+              "tmux_version": tmux_version,
+              "libvt_version": nat_info["version"],
+              "probe": {"native": nat_info, "python": py_info},
+              "benchmark": {"native": nat_bench, "python": py_bench},
+              "suites": {
+                  k: {sk: sv for sk, sv in v.items() if sk not in ("stdout", "stderr")}
+                  for k, v in suites.items()
+              },
+          }
+          print("BENCHMARK_JSON:" + json.dumps(summary))
+
+          lines = [
+              f"### vt-native ({summary['matrix']})",
+              "",
+              f"- `libvt`: `{summary['libvt_version']}` on Python `{summary['python']}` (`{summary['platform']}`), `{tmux_version}`",
+              f"- Native probe: `active={nat_info['active']}`, `native_calls={nat_info['native_calls']}`, `library={Path(nat_info['library']).name}`",
+              "",
+              "| Benchmark | Native (ms) | Python (ms) | Speedup |",
+              "| --- | ---: | ---: | ---: |",
+          ]
+          for key, label in (
+              ("ascii_scroll_ms", "ASCII scroll (2000 lines)"),
+              ("full_redraw_ms", "Plain redraw (40 frames)"),
+              ("styled_redraw_ms", "Styled redraw (40 frames)"),
+          ):
+              n_ms = nat_bench[key]
+              p_ms = py_bench[key]
+              speedup = f"{p_ms / n_ms:.2f}x" if n_ms else "n/a"
+              lines.append(f"| {label} | {n_ms:.3f} | {p_ms:.3f} | {speedup} |")
+
+          if suites:
+              lines.extend([
+                  "",
+                  "| Suite (`LIBVT_IMPLEMENTATION`) | Return code | Wall (s) | Py CPU (s) | `active` | `native_calls` | `bytes_applied` | `refusals` |",
+                  "| --- | ---: | ---: | ---: | --- | ---: | ---: | --- |",
+              ])
+              for impl in ("python", "native"):
+                  s = suites[impl]
+                  lines.append(
+                      f"| `{impl}` | {s['returncode']} | {s['wall_s']:.3f} | {s['py_cpu_s']:.3f} | `{s['active']}` | {s['native_calls']} | {s['bytes_applied']} | `{json.dumps(s['refusals'])}` |"
+                  )
+
+          md = "\n".join(lines) + "\n"
+          print(md)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(md + "\n")
+          if suite_failures:
+              raise AssertionError("; ".join(suite_failures))
+          PY
+
   release:
     runs-on: ubuntu-latest
     needs: build

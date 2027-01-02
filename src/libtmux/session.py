@@ -44,6 +44,8 @@ if t.TYPE_CHECKING:
     import types
     from typing import Never, Self
 
+    from libtmux.vt import VtSessionObserver
+
     from .server import Server
 
 
@@ -1390,6 +1392,72 @@ class Session(
         True
         """
         return self.session_name
+
+    #
+    # VT integration (optional libtmux[vt] extra on Python 3.12+)
+    #
+    def observe_vt(
+        self,
+        *,
+        history_lines: int | None = None,
+        ignore_size: bool = True,
+    ) -> VtSessionObserver:
+        r"""Create a session-scoped async ``tmux -C`` VT observer.
+
+        Requires Python 3.12+ and ``libtmux[vt]``. A single
+        :class:`~libtmux.vt.VtSessionObserver` multiplexes any number of panes
+        in the session over one ``tmux -C attach-session`` subprocess.
+
+        Parameters
+        ----------
+        history_lines : int or None, optional
+            Default scrollback line hint stored for callers.
+        ignore_size : bool, default True
+            Whether passive attachment avoids altering window geometry.
+
+        Returns
+        -------
+        :class:`~libtmux.vt.VtSessionObserver`
+            Async context manager multiplexing
+            :meth:`~libtmux.vt.VtSessionObserver.watch_pane` handles.
+
+        Examples
+        --------
+        >>> import pytest; _ = pytest.importorskip("libvt")  # doctest: +HIDE
+        >>> import asyncio, shlex, sys
+        >>> from libvt.testing import format_screen_box
+        >>> py = shlex.quote(sys.executable)
+        >>> cmd = (
+        ...     "import sys; sys.stdout.write('\\x1b[2J\\x1b[Hsession_ok'); "
+        ...     "sys.stdout.flush(); sys.stdin.read(1)"
+        ... )
+        >>> s = server.new_session(
+        ...     session_name="sess-obs-vt",
+        ...     x=12,
+        ...     y=2,
+        ...     window_command=f"{py} -u -c {shlex.quote(cmd)}",
+        ... )
+        >>> p = s.active_pane
+        >>> assert p is not None
+        >>> async def observe_one() -> str:
+        ...     async with s.observe_vt(history_lines=0) as observer:
+        ...         handle = await observer.watch_pane(p)
+        ...         frame = await handle.wait_until("session_ok")
+        ...         await handle.send_input("enter")
+        ...         return format_screen_box(frame)
+        >>> print(asyncio.run(observe_one()))
+        ┌────────────┐
+        │session_ok  │
+        │            │
+        └────────────┘
+        """
+        from libtmux.vt import VtSessionObserver
+
+        return VtSessionObserver(
+            self,
+            history_lines=history_lines,
+            ignore_size=ignore_size,
+        )
 
     #
     # Legacy: Redundant stuff we want to remove
