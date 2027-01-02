@@ -363,6 +363,10 @@ class Session(
         Can be accessed via
         :meth:`.windows.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.windows.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
         """
         windows: list[Window] = [
             Window(server=self.server, **obj)
@@ -383,6 +387,10 @@ class Session(
         Can be accessed via
         :meth:`.panes.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.panes.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
         """
         panes: list[Pane] = [
             Pane(server=self.server, **obj)
@@ -404,13 +412,13 @@ class Session(
     ) -> QueryList[Window]:
         """Windows in this session, optionally filtered by tmux.
 
-        Like :attr:`Session.windows` but with a ``filter`` kwarg passed to
-        ``$ tmux list-windows -t <session> -f <filter>``.
+        Like :attr:`Session.windows` but with a ``filter`` kwarg evaluated by
+        tmux via ``$ tmux list-windows -t <session>``.
 
         Parameters
         ----------
         filter : str or Format, optional
-            tmux format expression (``-f`` flag).
+            tmux format expression.
 
             .. warning::
 
@@ -460,13 +468,13 @@ class Session(
     ) -> QueryList[Pane]:
         """Panes in this session, optionally filtered by tmux.
 
-        Like :attr:`Session.panes` but with a ``filter`` kwarg passed to
-        ``$ tmux list-panes -s -t <session> -f <filter>``.
+        Like :attr:`Session.panes` but with a ``filter`` kwarg evaluated by
+        tmux via ``$ tmux list-panes -s -t <session>``.
 
         Parameters
         ----------
         filter : str or Format, optional
-            tmux format expression (``-f`` flag).
+            tmux format expression.
 
             .. warning::
 

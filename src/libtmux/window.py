@@ -415,6 +415,10 @@ class Window(
         If either listing fails, the result is empty, except when a configured
         timeout raises :exc:`~libtmux.exc.TmuxCommandTimeout`.
 
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
+
         Returns
         -------
         :class:`~libtmux._internal.query_list.QueryList` of :class:`~libtmux.Session`
@@ -484,6 +488,10 @@ class Window(
         Can be accessed via
         :meth:`.panes.get() <libtmux._internal.query_list.QueryList.get()>` and
         :meth:`.panes.filter() <libtmux._internal.query_list.QueryList.filter()>`
+
+        Retries truncated rows on busy tmux 3.7+ servers; see
+        :func:`~libtmux.neo.fetch_objs` for timeout, warning, and
+        ``after-list-*`` hook details.
         """
         panes: list[Pane] = [
             Pane(server=self.server, **obj)
@@ -505,13 +513,13 @@ class Window(
     ) -> QueryList[Pane]:
         """Panes in this window, optionally filtered by tmux.
 
-        Like :attr:`Window.panes` but with a ``filter`` kwarg passed to
-        ``$ tmux list-panes -t <window> -f <filter>``.
+        Like :attr:`Window.panes` but with a ``filter`` kwarg evaluated by
+        tmux via ``$ tmux list-panes -t <window>``.
 
         Parameters
         ----------
         filter : str or Format, optional
-            tmux format expression (``-f`` flag).
+            tmux format expression.
 
             .. warning::
 

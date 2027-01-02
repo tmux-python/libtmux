@@ -1,0 +1,7 @@
+[[workaround]]
+id = "tmux-3-7-format-time-limit-listings"
+path = "src/libtmux/neo.py"
+owner = "tmux"
+issue = "https://github.com/tmux/tmux/issues/5367"
+issue_only = true
+reason_no_lock = "tmux is a system executable. Remove this when no supported version cuts a format short after 100 ms."
