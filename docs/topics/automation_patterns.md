@@ -85,6 +85,9 @@ Capture the pane and read the most recent state after each explicit signal.
 >>> status_window = session.new_window(window_name='status-check', attach=False)
 >>> status_pane = status_window.active_pane
 
+>>> status_pane.send_keys('tmux wait-for -S status-shell-ready')
+>>> server.wait_for('status-shell-ready')
+
 >>> def latest_status(pane):
 ...     """Return the most recent status line."""
 ...     statuses = [
@@ -138,6 +141,9 @@ command a distinct channel name.
 >>> monitor_window = session.new_window(window_name='monitor', attach=False)
 >>> monitor_pane = monitor_window.active_pane
 
+>>> monitor_pane.send_keys('tmux wait-for -S monitor-shell-ready')
+>>> server.wait_for('monitor-shell-ready')
+
 >>> completion_channel = 'libtmux-automation-ready'
 >>> monitor_pane.send_keys(
 ...     "sleep 0.2; printf 'command %s\\n' complete; "
@@ -181,6 +187,9 @@ pane between commands when each verdict has to stand on its own.
 ```python
 >>> error_window = session.new_window(window_name='error-check', attach=False)
 >>> error_pane = error_window.active_pane
+
+>>> error_pane.send_keys('tmux wait-for -S error-shell-ready')
+>>> server.wait_for('error-shell-ready')
 
 >>> def command_output(pane, tag='out:'):
 ...     """The lines the command tagged as its own."""
@@ -238,6 +247,9 @@ cannot be mistaken for output.
 >>> capture_window = session.new_window(window_name='capture', attach=False)
 >>> capture_pane = capture_window.active_pane
 
+>>> capture_pane.send_keys('tmux wait-for -S capture-shell-ready')
+>>> server.wait_for('capture-shell-ready')
+
 >>> capture_channel = 'libtmux-automation-capture'
 >>> capture_pane.send_keys(
 ...     "printf 'result%s%s\\n' : alpha : beta; "
@@ -277,13 +289,18 @@ Window(@... ...)
 >>> pane2 = pane1.split(direction=PaneDirection.Right)
 >>> pane3 = pane1.split(direction=PaneDirection.Below)
 
->>> # Start tasks in parallel
 >>> tasks = [
 ...     (pane1, '0.2', '1', 'libtmux-parallel-1'),
 ...     (pane2, '0.1', '2', 'libtmux-parallel-2'),
 ...     (pane3, '0.3', '3', 'libtmux-parallel-3'),
 ... ]
 
+>>> for pane, _, number, _ in tasks:
+...     pane.send_keys(f'tmux wait-for -S parallel-shell-{number}')
+>>> for _, _, number, _ in tasks:
+...     server.wait_for(f'parallel-shell-{number}')
+
+>>> # Start tasks in parallel
 >>> for pane, delay, number, channel in tasks:
 ...     pane.send_keys(
 ...         f"sleep {delay}; printf 'Task %s\\n' {number}; "
@@ -386,6 +403,8 @@ never outlives its purpose.
 ```python
 >>> with session.new_window(window_name='subtask') as sub_window:
 ...     pane = sub_window.active_pane
+...     pane.send_keys('tmux wait-for -S subtask-shell-ready')
+...     server.wait_for('subtask-shell-ready')
 ...     subtask_channel = 'libtmux-subtask-complete'
 ...     pane.send_keys(
 ...         "printf 'Subtask %s\\n' running; "
@@ -646,6 +665,9 @@ performed rather than text it merely echoed.
 ```python
 >>> bp_window = session.new_window(window_name='best-practice', attach=False)
 >>> bp_pane = bp_window.active_pane
+
+>>> bp_pane.send_keys('tmux wait-for -S bp-shell-ready')
+>>> server.wait_for('bp-shell-ready')
 
 >>> bp_channel = 'libtmux-best-practice-complete'
 >>> bp_pane.send_keys(

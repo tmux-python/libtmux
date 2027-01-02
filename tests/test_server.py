@@ -590,7 +590,6 @@ def test_new_session_shell_env(server: Server) -> None:
         window_command=cmd,
         environment=env,
     )
-    time.sleep(0.1)
     window = mysession.windows[0]
     pane = window.panes[0]
     assert mysession.session_name == "test_new_session_env"
@@ -2893,7 +2892,7 @@ def test_server_timeout_exempts_ordinary_and_lock_waits_but_bounds_signals(
     bounded = Server(socket_name=server.socket_name, timeout=0.2)
 
     def _delayed_signal() -> None:
-        time.sleep(0.35)
+        time.sleep(0.35)  # noqa: TID251 - must outlive Server(timeout=0.2)
         server.wait_for("slow-signal", set_flag=True)
 
     signaller = threading.Thread(target=_delayed_signal)
@@ -2906,7 +2905,7 @@ def test_server_timeout_exempts_ordinary_and_lock_waits_but_bounds_signals(
     server.wait_for("held-lock", lock=True)
 
     def _delayed_unlock() -> None:
-        time.sleep(0.35)
+        time.sleep(0.35)  # noqa: TID251 - must outlive Server(timeout=0.2)
         server.wait_for("held-lock", unlock=True)
 
     unlocker = threading.Thread(target=_delayed_unlock)
@@ -2987,7 +2986,7 @@ def test_per_call_timeout_none_overrides_server_timeout(server: Server) -> None:
         bounded.cmd("wait-for", "override-never")
 
     def _delayed_signal() -> None:
-        time.sleep(0.35)
+        time.sleep(0.35)  # noqa: TID251 - must outlive Server(timeout=0.2)
         server.wait_for("override-ch", set_flag=True)
 
     signaller = threading.Thread(target=_delayed_signal)
