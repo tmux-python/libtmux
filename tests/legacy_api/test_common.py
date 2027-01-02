@@ -1,8 +1,4 @@
-"""Tests for utility functions in libtmux.
-
-Note: This file tests common utilities, not deprecated APIs.
-The tests use the current API.
-"""
+"""Legacy executable checks and common utilities."""
 
 from __future__ import annotations
 
@@ -16,9 +12,9 @@ import libtmux
 import libtmux.common
 from libtmux import exc
 from libtmux._compat import LooseVersion
+from libtmux._internal import version as legacy_version
+from libtmux._internal.version import TMUX_MAX_VERSION, TMUX_MIN_VERSION
 from libtmux.common import (
-    TMUX_MAX_VERSION,
-    TMUX_MIN_VERSION,
     get_libtmux_version,
     get_version,
     has_gt_version,
@@ -38,7 +34,10 @@ if t.TYPE_CHECKING:
 version_regex = re.compile(r"([0-9]\.[0-9])|(master)")
 
 
-def test_allows_master_version(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("client_version_warning")
+def test_master_diagnostic_does_not_qualify_minimum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Assert get_version() works with builds from git trunk."""
 
     class Hi:
@@ -50,7 +49,7 @@ def test_allows_master_version(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
 
-    assert has_minimum_version()
+    assert not has_minimum_version(raises=False)
     assert has_gte_version(TMUX_MIN_VERSION)
     assert has_gt_version(TMUX_MAX_VERSION), "Greater than the max-supported version"
     assert get_version() == f"{TMUX_MAX_VERSION}-master", (
@@ -58,6 +57,7 @@ def test_allows_master_version(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_allows_next_version(monkeypatch: pytest.MonkeyPatch) -> None:
     """Assert get_version() supports next version."""
     TMUX_NEXT_VERSION = "3.8"
@@ -77,6 +77,7 @@ def test_allows_next_version(monkeypatch: pytest.MonkeyPatch) -> None:
     assert get_version() == TMUX_NEXT_VERSION
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_get_version_openbsd(monkeypatch: pytest.MonkeyPatch) -> None:
     """Assert get_version() with OpenBSD versions."""
 
@@ -88,7 +89,7 @@ def test_get_version_openbsd(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(libtmux.common, "tmux_cmd", mock_tmux_cmd)
     monkeypatch.setattr(sys, "platform", "openbsd 5.2")
-    assert has_minimum_version()
+    assert not has_minimum_version(raises=False)
     assert has_gte_version(TMUX_MIN_VERSION)
     assert has_gt_version(TMUX_MAX_VERSION), "Greater than the max-supported version"
     assert get_version() == f"{TMUX_MAX_VERSION}-openbsd", (
@@ -96,6 +97,7 @@ def test_get_version_openbsd(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_get_version_too_low(monkeypatch: pytest.MonkeyPatch) -> None:
     """Assert get_version() raises if tmux version too low."""
 
@@ -111,6 +113,7 @@ def test_get_version_too_low(monkeypatch: pytest.MonkeyPatch) -> None:
     exc_info.match("does not meet the minimum tmux version requirement")
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_ignores_letter_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests version utilities ignores letters such as 1.8b.
 
@@ -120,11 +123,11 @@ def test_ignores_letter_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     allow letters.
 
     """
-    monkeypatch.setattr(libtmux.common, "TMUX_MIN_VERSION", "1.9a")
+    monkeypatch.setattr(legacy_version, "TMUX_MIN_VERSION", "1.9a")
     result = has_minimum_version()
     assert result
 
-    monkeypatch.setattr(libtmux.common, "TMUX_MIN_VERSION", "1.8a")
+    monkeypatch.setattr(legacy_version, "TMUX_MIN_VERSION", "1.8a")
     result = has_minimum_version()
     assert result
 
@@ -134,28 +137,22 @@ def test_ignores_letter_versions(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(has_version("1.9a"), bool)
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_error_version_less_1_7(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test raises if tmux version less than 1.7."""
-
-    def mock_get_version(tmux_bin: str | None = None) -> LooseVersion:
-        return LooseVersion("1.7")
-
-    monkeypatch.setattr(libtmux.common, "get_version", mock_get_version)
-    with pytest.raises(exc.LibTmuxException) as excinfo:
+    """Refuse an old executable without dropping its version report."""
+    monkeypatch.setattr(legacy_version, "_query_version", lambda **kwargs: "1.7")
+    with pytest.raises(exc.VersionTooLow, match="libtmux only supports"):
         has_minimum_version()
-        excinfo.match(r"libtmux only supports")
-
-    with pytest.raises(exc.LibTmuxException) as excinfo:
-        has_minimum_version()
-
-        excinfo.match(r"libtmux only supports")
+    assert not has_minimum_version(raises=False)
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_has_version() -> None:
     """Test has_version()."""
     assert has_version(str(get_version()))
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_has_gt_version() -> None:
     """Test has_gt_version()."""
     assert has_gt_version("1.6")
@@ -165,6 +162,7 @@ def test_has_gt_version() -> None:
     assert not has_gt_version("4.0b")
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_has_gte_version() -> None:
     """Test has_gte_version()."""
     assert has_gte_version("1.6")
@@ -175,6 +173,7 @@ def test_has_gte_version() -> None:
     assert not has_gte_version("4.0b")
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_has_lt_version() -> None:
     """Test has_lt_version()."""
     assert has_lt_version("4.0a")
@@ -184,6 +183,7 @@ def test_has_lt_version() -> None:
     assert not has_lt_version(str(get_version()))
 
 
+@pytest.mark.usefixtures("client_version_warning")
 def test_has_lte_version() -> None:
     """Test has_lti_version()."""
     assert has_lte_version("4.0a")

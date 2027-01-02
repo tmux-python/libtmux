@@ -13,7 +13,7 @@ import pytest
 
 from libtmux import Format, exc
 from libtmux._internal.support import capabilities
-from libtmux.common import has_gte_version
+from tests.tmux_client import client_gte
 
 if t.TYPE_CHECKING:
     from libtmux.pane import Pane
@@ -46,7 +46,7 @@ def test_manifest_matches_table() -> None:
 
 def test_manifest_floor_is_the_minimum_tmux() -> None:
     """The manifest's floor is the release libtmux declares as its minimum."""
-    from libtmux.common import TMUX_MIN_VERSION
+    from libtmux._internal.support import MINIMUM as TMUX_MIN_VERSION
 
     assert capabilities.manifest()["floor"] == {"minimum": TMUX_MIN_VERSION}
 
@@ -106,7 +106,7 @@ def test_copy_mode_search_uses_capability(
 ) -> None:
     """Reversing the parser rule leaves the old search in place on both sides."""
     entry = capabilities.get("send-keys-copy-mode-options")
-    wrong_floor = "99.0" if has_gte_version("3.6") else "3.3a"
+    wrong_floor = "99.0" if client_gte("3.6") else "3.3a"
     monkeypatch.setitem(
         capabilities._BY_ID, entry.id, dataclasses.replace(entry, since=wrong_floor)
     )

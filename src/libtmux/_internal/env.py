@@ -97,6 +97,40 @@ def resolve_env(env: t.Mapping[str, str] | None = None) -> t.Mapping[str, str]:
     return os.environ if env is None else env
 
 
+def named_socket_address(socket_name: str | None, base: pathlib.Path) -> str:
+    """Build the socket address without normalizing the supplied label."""
+    return f"{base}/tmux-{os.geteuid()}/{socket_name or DEFAULT_SOCKET_NAME}"
+
+
+def resolve_socket_base(
+    env: t.Mapping[str, str] | None = None,
+    *,
+    strict: bool = False,
+) -> pathlib.Path:
+    """Resolve the named socket directory as tmux does before creating a session."""
+    tmpdir = resolve_env(env).get(TMUX_TMPDIR)
+    if not tmpdir:
+        return pathlib.Path(DEFAULT_SOCKET_DIR).resolve()
+
+    # From next-3.9, invalid roots are refused before tmux selects a socket.
+    root = pathlib.Path(tmpdir)
+    if strict and not root.is_absolute():
+        msg = f"socket directory {tmpdir} is not an absolute path"
+        raise exc.LibTmuxException(msg, subcommand="new-session")
+    if strict and ".." in root.parts:
+        msg = f"socket directory {tmpdir} contains .."
+        raise exc.LibTmuxException(msg, subcommand="new-session")
+
+    try:
+        return root.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        if strict:
+            detail = error.strerror if isinstance(error, OSError) else str(error)
+            msg = f"couldn't resolve socket directory {tmpdir} ({detail})"
+            raise exc.LibTmuxException(msg, subcommand="new-session") from error
+    return pathlib.Path(DEFAULT_SOCKET_DIR).resolve()
+
+
 def resolve_socket_path(
     socket_name: str | None = None,
     env: t.Mapping[str, str] | None = None,
@@ -153,13 +187,7 @@ def resolve_socket_path(
     >>> resolve_socket_path(env={"TMUX_TMPDIR": "/nonexistent-" + "d" * 200})
     PosixPath('/tmp/tmux-.../default')
     """
-    tmpdir = resolve_env(env).get(TMUX_TMPDIR) or DEFAULT_SOCKET_DIR
-    base = pathlib.Path(tmpdir)
-    if not base.exists():
-        base = pathlib.Path(DEFAULT_SOCKET_DIR)
-    return (
-        base.resolve() / f"tmux-{os.geteuid()}" / (socket_name or DEFAULT_SOCKET_NAME)
-    )
+    return pathlib.Path(named_socket_address(socket_name, resolve_socket_base(env)))
 
 
 def check_socket_path_length(
@@ -286,98 +314,6 @@ def socket_path_from_env(env: t.Mapping[str, str] | None = None) -> str:
             reason="not '<socket_path>,<server_pid>,<session_id>'",
         )
     return parts[0]
-
-
-def inherited_tmux_socket_path(
-    env: t.Mapping[str, str] | None = None,
-) -> pathlib.Path | None:
-    """Return the socket path a bare tmux client inherits from ``$TMUX``.
-
-    tmux reads ``$TMUX`` up to the first comma when ``$TMUX`` is non-empty and
-    does not begin with ``,``; :func:`socket_path_from_env` preserves commas in
-    socket paths for well-formed ``"<socket_path>,<server_pid>,<session_id>"``
-    values. Returns ``None`` when ``$TMUX`` is unset, empty, or starts with a
-    comma.
-
-    Parameters
-    ----------
-    env : :class:`typing.Mapping`, optional
-        Environment to read. Defaults to :data:`os.environ`.
-
-    Returns
-    -------
-    :class:`pathlib.Path` or None
-        Inherited socket path, or ``None`` when ``$TMUX`` selects none.
-
-    Examples
-    --------
-    >>> from libtmux._internal.env import inherited_tmux_socket_path
-    >>> inherited_tmux_socket_path({}) is None
-    True
-
-    >>> inherited_tmux_socket_path({"TMUX": "/tmp/tmux-1000/work,8421,0"})
-    PosixPath('/tmp/tmux-1000/work')
-
-    >>> inherited_tmux_socket_path({"TMUX": ",8421,0"}) is None
-    True
-    """
-    raw = resolve_env(env).get(TMUX, "")
-    if not raw or raw.startswith(","):
-        return None
-    try:
-        return pathlib.Path(socket_path_from_env(env))
-    except exc.NotInsideTmux:
-        return pathlib.Path(raw.partition(",")[0])
-
-
-def resolve_ambient_socket_path(env: t.Mapping[str, str] | None = None) -> pathlib.Path:
-    """Resolve the socket a *bare* tmux invocation talks to, in tmux's own order.
-
-    A tmux client given no ``-L`` or ``-S`` prefers ``$TMUX`` -- the socket of
-    the pane it is running inside -- and only falls back to computing a path
-    under ``$TMUX_TMPDIR`` when there is no pane. Measured against tmux 3.7b: a
-    bare client with ``$TMUX`` set connects even when ``$TMUX_TMPDIR`` names a
-    directory far too deep to bind, because it never looks there.
-
-    That order only holds for the bare client. Passing ``-L`` sends tmux to
-    ``$TMUX_TMPDIR`` regardless of ``$TMUX``, so a named socket resolves through
-    :func:`resolve_socket_path` instead.
-
-    Parameters
-    ----------
-    env : :class:`typing.Mapping`, optional
-        Environment to read. Defaults to :data:`os.environ`.
-
-    Returns
-    -------
-    :class:`pathlib.Path`
-        Socket path a bare tmux client would use.
-
-    Examples
-    --------
-    >>> from libtmux._internal.env import resolve_ambient_socket_path
-
-    Inside a pane, ``$TMUX`` names the socket outright:
-
-    >>> resolve_ambient_socket_path({"TMUX": "/tmp/tmux-1000/default,8421,0"})
-    PosixPath('/tmp/tmux-1000/default')
-
-    ``$TMUX_TMPDIR`` is not consulted when there is a pane to inherit from:
-
-    >>> resolve_ambient_socket_path(
-    ...     {"TMUX": "/tmp/sock,8421,0", "TMUX_TMPDIR": "/nowhere"}
-    ... )
-    PosixPath('/tmp/sock')
-
-    Outside tmux it falls back to the computed path:
-
-    >>> resolve_ambient_socket_path({})
-    PosixPath('/tmp/tmux-.../default')
-    """
-    try:
-        return pathlib.Path(socket_path_from_env(env))
-    except exc.NotInsideTmux:
-        return resolve_socket_path(env=env)
 
 
 def pane_id_from_env(env: t.Mapping[str, str] | None = None) -> str:

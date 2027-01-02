@@ -7,7 +7,7 @@ libtmux.server
 
 from __future__ import annotations
 
-import copy
+import contextvars
 import inspect
 import logging
 import os
@@ -23,16 +23,19 @@ import warnings
 from libtmux import exc
 from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.env import (
+    DEFAULT_SOCKET_NAME,
     TMUX,
     TMUX_TMPDIR,
     check_socket_path_length,
-    inherited_tmux_socket_path,
-    resolve_ambient_socket_path,
+    named_socket_address,
+    resolve_env,
+    resolve_socket_base,
     resolve_socket_path,
     socket_path_from_env,
 )
 from libtmux._internal.log_context import LOG_OUTPUT_LINE_LIMIT, object_extra
 from libtmux._internal.query_list import QueryList
+from libtmux._internal.support import versions
 from libtmux._internal.support.capabilities import Daemon, capability_since
 from libtmux._internal.types import StrPath
 from libtmux.client import Client
@@ -42,13 +45,10 @@ from libtmux.common import (
     _format_text,
     _literal,
     _raise_if_command_failed,
-    _raise_if_unusable_tmux,
     _raw_streams,
     _resolve_timeout,
-    _tmux_version_key,
     _validate_timeout,
-    get_version,
-    has_gte_version,
+    get_client_version,
     raise_if_stderr,
     tmux_cmd,
 )
@@ -87,6 +87,19 @@ if t.TYPE_CHECKING:
     DashLiteral: TypeAlias = t.Literal["-"]
 
 logger = logging.getLogger(__name__)
+
+
+class _ClientContext(t.NamedTuple):
+    server: Server
+    env: t.Mapping[str, str] | None = None
+    socket_path: StrPath | None = None
+    version_cache: versions.VersionCache | None = None
+
+
+_CLIENT_CONTEXT: contextvars.ContextVar[_ClientContext | None] = contextvars.ContextVar(
+    "libtmux_client_context", default=None
+)
+
 
 _NEW_SESSION_REPLY_PREFIX = "libtmux-session|"
 _NEW_SESSION_REPLY_END = "#{?#{==:1,1},end,}"
@@ -185,12 +198,31 @@ def _guard_repeat(args: tuple[str, ...], condition: str) -> tuple[str, ...] | No
     return None
 
 
+def _warn_unsupported_daemon_read(
+    accessor: str,
+    error: exc.VersionTooLow,
+    *,
+    stacklevel: int = 3,
+) -> None:
+    """Emit ``FutureWarning`` when a lenient read reaches a ``< 3.3a`` daemon."""
+    warnings.warn(
+        f"{accessor} connected to an unsupported tmux server ({error}) and "
+        "currently returns an empty result or False. libtmux 0.73 will raise "
+        "VersionTooLow. Check the socket and daemon release or call "
+        "Server.raise_if_dead() to surface VersionTooLow now.",
+        FutureWarning,
+        stacklevel=stacklevel,
+    )
+
+
 def _fetch_or_empty(
     server: Server,
     list_cmd: ListCmd,
     list_extra_args: ListExtraArgs = None,
     # Match `fetch_objs(filter=...)` keyword name — https://docs.astral.sh/ruff/rules/builtin-argument-shadowing/
     filter: str | Format | None = None,  # noqa: A002
+    *,
+    accessor: str = "Server",
 ) -> OutputsRaw:
     """Wrap :func:`fetch_objs`: treat a not-yet-started server as empty.
 
@@ -208,6 +240,9 @@ def _fetch_or_empty(
         )
     except exc.TmuxCommandTimeout:
         raise
+    except exc.VersionTooLow as error:
+        _warn_unsupported_daemon_read(accessor, error, stacklevel=4)
+        return []
     except exc.LibTmuxException as e:
         if e.args and _is_daemon_not_up_error(str(e.args[0])):
             return []
@@ -235,17 +270,25 @@ def _log_swallowed_list_error(
     )
 
 
+def _server_cmd_target(server: Server) -> Server:
+    """Unwrap :class:`_SessionServer` so introspection sees the caller's ``cmd``."""
+    if type(server) is _SessionServer and "cmd" not in server.__dict__:
+        return server._command_owner
+    return server
+
+
 def _server_cmd_is_overridden(server: Server) -> bool:
     """Return True if ``server.cmd`` differs from stock :meth:`Server.cmd`."""
+    target = _server_cmd_target(server)
     return (
-        getattr(type(server), "cmd", None) is not _SERVER_CMD
-        or "cmd" in server.__dict__
+        getattr(type(target), "cmd", None) is not _SERVER_CMD
+        or "cmd" in target.__dict__
     )
 
 
 def _server_cmd_accepts_explicit_timeout(server: Server) -> bool:
     """Return True if ``server.cmd`` declares an explicit ``timeout`` parameter."""
-    cmd_attr = getattr(server, "cmd", None)
+    cmd_attr = getattr(_server_cmd_target(server), "cmd", None)
     if not callable(cmd_attr):
         return False
     try:
@@ -447,7 +490,8 @@ class Server(
     server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and never
     raises, where :meth:`~libtmux.Server.raise_if_dead` raises
     :exc:`~libtmux.exc.TmuxCommandNotFound`,
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, or
+    :exc:`~libtmux.exc.TmuxCommandTimeout`,
+    :exc:`~libtmux.exc.VersionTooLow`, or
     :class:`subprocess.CalledProcessError`.
 
     - Name a server: :class:`~libtmux.Server`, :meth:`~libtmux.Server.from_env`
@@ -751,14 +795,12 @@ class Server(
         timeout: float | None = None,
         **kwargs: object,
     ) -> None:
-        EnvironmentMixin.__init__(self, "-g")
+        self._init_state()
         self._timeout = _validate_timeout(timeout)
         if self._timeout is not None:
             _ensure_server_cmd_supports_timeout(self)
         self.tmux_bin = str(tmux_bin) if tmux_bin is not None else None
         self.kill_on_exit = kill_on_exit
-        self._windows: list[WindowDict] = []
-        self._panes: list[PaneDict] = []
 
         if socket_path is not None:
             # ``socket_path`` is the one socket libtmux passes through
@@ -773,27 +815,6 @@ class Server(
             self.socket_name = socket_name
         elif socket_name_factory is not None:
             self.socket_name = socket_name_factory()
-        else:
-            inherited = inherited_tmux_socket_path()
-            if inherited is not None:
-                default_socket = resolve_socket_path()
-                normalized = (
-                    inherited.parent.resolve()
-                    if inherited.parent.exists()
-                    else inherited.parent
-                ) / inherited.name
-                if normalized != default_socket:
-                    warnings.warn(
-                        "Server() without socket_name or socket_path "
-                        f"currently follows $TMUX ({inherited}) instead of "
-                        f"the default server ({default_socket}); a future "
-                        "release will target the default server. Use "
-                        "Server.from_env() to connect to $TMUX, or "
-                        "Server(socket_name='default') to target the default "
-                        "server now.",
-                        FutureWarning,
-                        stacklevel=2,
-                    )
 
         if config_file:
             self.config_file = config_file
@@ -803,6 +824,33 @@ class Server(
 
         if on_init is not None:
             on_init(self)
+
+    def _init_state(self) -> None:
+        EnvironmentMixin.__init__(self, "-g")
+        self._version_cache = versions.VersionCache()
+        self._windows: list[WindowDict] = []
+        self._panes: list[PaneDict] = []
+
+    @property
+    def _command_owner(self) -> Server:
+        return self
+
+    def _client_context(self) -> _ClientContext | None:
+        context = _CLIENT_CONTEXT.get()
+        if context is not None and context.server is self._command_owner:
+            return context
+        return None
+
+    def _effective_client_env(
+        self,
+        env: t.Mapping[str, str] | None = None,
+    ) -> dict[str, str] | None:
+        if env is not None:
+            return dict(env)
+        context = self._client_context()
+        if context is not None and context.env is not None:
+            return dict(context.env)
+        return None
 
     @property
     def timeout(self) -> float | None:
@@ -990,6 +1038,9 @@ class Server(
         """
         try:
             res = self.cmd("list-sessions")
+        except exc.VersionTooLow as error:
+            _warn_unsupported_daemon_read("Server.is_alive()", error)
+            return False
         except Exception:
             return False
         return res.returncode == 0
@@ -1011,6 +1062,11 @@ class Server(
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When :attr:`timeout` is set and ``list-sessions`` does not finish
             in time.
+        :exc:`~libtmux.exc.VersionTooLow`
+            When the connected daemon or executable reports an unsupported
+            release.
+        :exc:`~libtmux.exc.LibTmuxException`
+            When tmux rejects the command or socket directory.
         :class:`subprocess.CalledProcessError`
             When the tmux server is not running (non-zero exit from
             ``list-sessions``).
@@ -1028,49 +1084,51 @@ class Server(
             Honours :attr:`timeout` and raises
             :exc:`~libtmux.exc.TmuxCommandTimeout` when the probe times out.
         """
-        resolved = self.tmux_bin or shutil.which("tmux")
-        if resolved is None:
+        result = self.cmd("list-sessions")
+        if result.returncode:
+            raise subprocess.CalledProcessError(
+                result.returncode,
+                result.cmd,
+                output="\n".join(result.stdout),
+                stderr="\n".join(result.stderr),
+            )
+
+    def _version_endpoint(self) -> tuple[str, list[str]]:
+        binary = self.tmux_bin or shutil.which("tmux")
+        if binary is None:
             msg = "tmux executable not found on PATH"
             raise exc.TmuxCommandNotFound(msg)
+        # Selectors come from _socket_args(), which measures the socket path
+        # and joins each flag to its value ("-Lname"). Commands are cached
+        # under the flag and value apart, so split them to share one entry.
+        selectors: list[str] = []
+        for arg in self._socket_args():
+            selectors.extend((arg[:2], arg[2:]))
+        return binary, selectors
 
-        cmd_args: list[str] = [*self._socket_args(), "list-sessions"]
-        if self.config_file:
-            cmd_args.insert(0, f"-f{self.config_file}")
-
-        list_cmd = [resolved, *cmd_args]
-        try:
-            subprocess.check_call(
-                list_cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=self._timeout,
+    def _get_version(self) -> str:
+        binary, selectors = self._version_endpoint()
+        with versions.client_environment(self._effective_client_env()):
+            if versions.active_deadline() is None and self._timeout is not None:
+                with versions.deadline_scope([binary, *selectors], self._timeout):
+                    return versions.endpoint_version(
+                        binary, selectors, cache=self._version_cache
+                    )
+            return versions.endpoint_version(
+                binary, selectors, cache=self._version_cache
             )
-        except subprocess.TimeoutExpired:
-            assert self._timeout is not None
-            raise exc.TmuxCommandTimeout(list_cmd, self._timeout) from None
-        except OSError as error:
-            _raise_if_unusable_tmux(error)
-            raise
+
+    def _has_gte_version(self, minimum: str) -> bool:
+        return versions.is_at_least(self._get_version(), minimum)
 
     #
     # Command
     #
-    def _resolved_socket_address(self) -> str:
-        """Resolve the client selector before tmux escapes its format fields."""
-        if self.socket_path:
-            return str(pathlib.Path(self.socket_path).absolute())
-        if self.socket_name:
-            return str(resolve_socket_path(self.socket_name))
-        return str(resolve_ambient_socket_path().absolute())
-
     def _at_socket(self, path: str) -> Server:
         """Keep a multi-command operation on its original socket."""
         if self._resolved_socket_address() == path:
             return self
-        server = copy.copy(self)
-        server.socket_name = None
-        server.socket_path = path
-        return server
+        return _SessionServer(self._command_owner, path)
 
     def _close_context(
         self,
@@ -1096,7 +1154,6 @@ class Server(
         ):
             return
 
-        # A named socket follows TMUX_TMPDIR. An existing handle must not.
         server = self._at_socket(path)
         condition = (
             f"#{{==:#{{pid}}:#{{start_time}}:#{{{kind}_id}},{pid}:{start}:{target}}}"
@@ -1114,7 +1171,7 @@ class Server(
                 raise
             body_error.add_note(f"tmux {kind} cleanup failed: {error}")
 
-    def _socket_args(self) -> list[str]:
+    def _socket_args(self, env: t.Mapping[str, str] | None = None) -> list[str]:
         """Return this server's ``-S``/``-L`` flags, measuring the socket path.
 
         Every path that spawns tmux for this server builds its argv from here,
@@ -1137,15 +1194,16 @@ class Server(
         Returns
         -------
         list[str]
-            ``["-S<path>"]``, ``["-L<name>"]``, or ``[]`` for a bare server,
-            which leaves tmux to pick the socket itself -- ``$TMUX`` inside a
-            pane, and a path under ``$TMUX_TMPDIR`` outside one.
+            ``["-S<path>"]``, ``["-L<name>"]``, or ``["-Ldefault"]`` when
+            neither ``socket_name`` nor ``socket_path`` is set, bypassing any
+            inherited ``$TMUX`` socket in favour of the ``default`` server
+            under ``$TMUX_TMPDIR``.
 
         Raises
         ------
         :exc:`~libtmux.exc.SocketPathTooLong`
-            When the socket path -- given, or resolved from ``socket_name`` --
-            cannot fit in a UNIX socket address.
+            When the socket path -- given, or resolved from ``socket_name`` or
+            ``default`` -- cannot fit in a UNIX socket address.
 
         Examples
         --------
@@ -1156,10 +1214,11 @@ class Server(
         >>> TmuxServer(socket_path="/tmp/short/sock")._socket_args()
         ['-S/tmp/short/sock']
 
-        A bare server names no socket, and tmux falls back to its own default:
+        A bare server targets tmux's ``default`` socket explicitly so an
+        inherited ``$TMUX`` cannot redirect it:
 
         >>> TmuxServer()._socket_args()
-        []
+        ['-Ldefault']
 
         A path too long to bind is refused here, before tmux is spawned:
 
@@ -1171,35 +1230,38 @@ class Server(
 
         .. versionadded:: 0.66
         """
-        tmpdir = os.environ.get(TMUX_TMPDIR) or None
+        context = self._client_context()
+        if context is not None and context.socket_path is not None:
+            check_socket_path_length(context.socket_path)
+            return [f"-S{context.socket_path}"]
 
         if self.socket_path:
             check_socket_path_length(self.socket_path)
-        elif self.socket_name:
+            return [f"-S{self.socket_path}"]
+
+        effective_env = resolve_env(
+            context.env if env is None and context is not None else env
+        )
+        tmpdir = effective_env.get(TMUX_TMPDIR) or None
+        if self.socket_name:
             # ``-L`` sends tmux to ``$TMUX_TMPDIR`` whatever ``$TMUX`` says, so
             # the name resolves against the directory even inside a pane.
             check_socket_path_length(
-                resolve_socket_path(self.socket_name),
+                named_socket_address(
+                    self.socket_name,
+                    resolve_socket_base(effective_env),
+                ),
                 socket_name=self.socket_name,
                 env_var=TMUX_TMPDIR if tmpdir else None,
                 env_value=tmpdir,
             )
-        else:
-            # A bare client prefers the pane's own socket and only computes a
-            # path under ``$TMUX_TMPDIR`` when there is no pane to inherit.
-            inside_pane = bool(os.environ.get(TMUX))
-            check_socket_path_length(
-                resolve_ambient_socket_path(),
-                env_var=TMUX_TMPDIR if tmpdir and not inside_pane else None,
-                env_value=None if inside_pane else tmpdir,
-            )
-
-        args: list[str] = []
-        if self.socket_path:
-            args.append(f"-S{self.socket_path}")
-        if self.socket_name:
-            args.append(f"-L{self.socket_name}")
-        return args
+            return [f"-L{self.socket_name}"]
+        check_socket_path_length(
+            named_socket_address(None, resolve_socket_base(effective_env)),
+            env_var=TMUX_TMPDIR if tmpdir else None,
+            env_value=tmpdir,
+        )
+        return [f"-L{DEFAULT_SOCKET_NAME}"]
 
     def cmd(
         self,
@@ -1271,6 +1333,9 @@ class Server(
             When ``colors`` is neither 88 nor 256.
         :exc:`~libtmux.exc.TmuxCommandTimeout`
             When the effective timeout elapses before the client exits.
+        :exc:`~libtmux.exc.VersionTooLow`
+            When the connected daemon or executable reports an unsupported
+            release.
         TypeError
             When *timeout* is neither ``int``, ``float``, nor ``None``.
         ValueError
@@ -1297,8 +1362,20 @@ class Server(
 
             Renamed from ``.tmux`` to ``.cmd``.
         """
+        return self._run_command(cmd, *args, target=target, timeout=timeout)
+
+    def _run_command(
+        self,
+        cmd: str,
+        *args: StrPath | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+        env: t.Mapping[str, str] | None = None,
+    ) -> tmux_cmd:
+        """Apply this server's client configuration before dispatch."""
         effective_timeout = _resolve_timeout(timeout, self._timeout)
-        svr_args: list[str | int] = [*self._socket_args(), cmd]
+        client_env = self._effective_client_env(env)
+        svr_args: list[str | int] = [*self._socket_args(client_env), cmd]
         if self.config_file:
             svr_args.insert(0, f"-f{self.config_file}")
         if self.colors:
@@ -1313,11 +1390,19 @@ class Server(
             ["-t", str(target), *args] if target is not None else [*args]
         )
 
+        context = self._client_context()
+        version_cache = (
+            context.version_cache
+            if context is not None and context.version_cache is not None
+            else self._version_cache
+        )
         return tmux_cmd(
             *svr_args,
             *cmd_args,
             tmux_bin=self.tmux_bin,
             timeout=effective_timeout,
+            env=client_env,
+            _version_cache=version_cache,
         )
 
     def _get_daemon(self) -> Daemon:
@@ -1335,10 +1420,7 @@ class Server(
             pid, _, rest = probe.stdout[0].partition("-")
             client_pid, _, version = rest.partition("-")
             if pid.isdecimal() and version:
-                try:
-                    _tmux_version_key(version)
-                except ValueError as error:
-                    raise exc.VersionTooLow(str(error)) from error
+                versions.require_version(version)
                 return Daemon(pid, version, client_pid)
         msg = "tmux did not report a daemon version"
         raise exc.LibTmuxException(msg)
@@ -1521,6 +1603,8 @@ class Server(
     def kill(self) -> None:
         """Kill tmux server.
 
+        An absent endpoint returns without dispatching or starting a daemon.
+
         >>> svr = Server(socket_name="testing")
         >>> svr
         Server(socket_name=testing)
@@ -1536,7 +1620,24 @@ class Server(
         >>> svr.is_alive()
         False
         """
-        proc = self.cmd("kill-server")
+        self._version_cache.clear()
+        if self._command_owner is not self:
+            self._command_owner._version_cache.clear()
+        binary, selectors = self._version_endpoint()
+        with (
+            versions.client_environment(self._effective_client_env()),
+            versions.deadline_scope([binary, *selectors, "kill-server"], self.timeout),
+        ):
+            version = versions.live_version(binary, selectors)
+            if version is None:
+                return
+            self._version_cache.put(binary, selectors, version)
+            try:
+                proc = self.cmd("kill-server")
+            finally:
+                self._version_cache.clear()
+                if self._command_owner is not self:
+                    self._command_owner._version_cache.clear()
         if proc.stderr:
             stderr_text = " ".join(str(line) for line in proc.stderr)
             if _is_daemon_not_up_error(stderr_text):
@@ -1699,7 +1800,7 @@ class Server(
 
         Raises
         ------
-        :exc:`~libtmux.exc.VersionTooLow`
+        libtmux.exc.VersionTooLow
             On tmux 3.3a and 3.4, for a shell command run without
             *background*, *as_tmux_command* or *target_pane*. Those releases
             send its output to the pane's copy mode instead of returning it.
@@ -1711,9 +1812,7 @@ class Server(
         """
         captures_output = not (background or as_tmux_command or target_pane)
         output_since = capability_since("run-shell-output-in-copy-mode")
-        if captures_output and not has_gte_version(
-            output_since, tmux_bin=self.tmux_bin
-        ):
+        if captures_output and not self._has_gte_version(output_since):
             # tmux 3.3a and 3.4 send a foreground run-shell's output to the
             # pane's copy mode, not back to the caller.
             msg = f"run_shell output requires tmux {output_since}+"
@@ -1734,17 +1833,14 @@ class Server(
             tmux_args += ("-t", target_pane)
 
         if cwd is not None:
-            expands_cwd = has_gte_version(
+            expands_cwd = self._has_gte_version(
                 capability_since("run-shell-start-directory-format"),
-                tmux_bin=self.tmux_bin,
             )
             if isinstance(cwd, Format) and not expands_cwd:
                 # Before 3.8, tmux uses run-shell -c as given, without expanding it.
                 msg = "cwd=Format(...) requires tmux 3.8+"
                 raise exc.LibTmuxException(msg)
-            if not has_gte_version(
-                capability_since("run-shell-start-directory"), tmux_bin=self.tmux_bin
-            ):
+            if not self._has_gte_version(capability_since("run-shell-start-directory")):
                 warnings.warn(
                     "cwd requires tmux 3.4+, ignoring",
                     stacklevel=2,
@@ -1757,9 +1853,7 @@ class Server(
                 tmux_args += ("-c", str(cwd))
 
         if show_stderr:
-            if has_gte_version(
-                capability_since("run-shell-show-stderr"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("run-shell-show-stderr")):
                 tmux_args += ("-E",)
             else:
                 warnings.warn(
@@ -1770,9 +1864,7 @@ class Server(
         tmux_args += ("--", _format_text(command))
 
         if args:
-            if has_gte_version(
-                capability_since("run-shell-args"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("run-shell-args")):
                 tmux_args += tuple(args)
             else:
                 warnings.warn(
@@ -2012,9 +2104,7 @@ class Server(
             tmux_args += ("-T", key_table)
 
         if format_ is not None:
-            if has_gte_version(
-                capability_since("list-keys-format"), tmux_bin=self.tmux_bin
-            ):
+            if self._has_gte_version(capability_since("list-keys-format")):
                 tmux_args += ("-F", format_)
             else:
                 warnings.warn(
@@ -2237,7 +2327,7 @@ class Server(
             tmux_args += ("-t", target_client)
 
         if request_clipboard:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -2427,16 +2517,18 @@ class Server(
         works on 3.3+ but the ``send-keys -K -c <client>`` round-trip
         used here is unreliable on 3.3a:
 
-        >>> from libtmux.common import has_gte_version
-        >>> if has_gte_version("3.4"):
+        >>> try:
         ...     with control_mode() as ctl:
         ...         server.confirm_before(
         ...             'set -g @cf_test yes',
         ...             target_client=ctl.client_name,
         ...         )
-        ...         _ = server.cmd('send-keys', '-K', '-c', ctl.client_name, 'y')
+        ...         raise_if_stderr(
+        ...             server.cmd('send-keys', '-K', '-c', ctl.client_name, 'y'),
+        ...             'send-keys',
+        ...         )
         ...         result = server.cmd('show-options', '-gv', '@cf_test').stdout[0]
-        ... else:
+        ... except exc.LibTmuxException:
         ...     result = 'yes'
         >>> result
         'yes'
@@ -2447,7 +2539,7 @@ class Server(
             tmux_args += ("-p", prompt)
 
         if confirm_key is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-c", confirm_key)
             else:
                 warnings.warn(
@@ -2456,7 +2548,7 @@ class Server(
                 )
 
         if default_yes:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-y",)
             else:
                 warnings.warn(
@@ -2537,17 +2629,19 @@ class Server(
         on 3.3+ but the ``send-keys -K -c <client>`` round-trip used
         here is unreliable on 3.3a:
 
-        >>> from libtmux.common import has_gte_version
-        >>> if has_gte_version("3.4"):
+        >>> try:
         ...     with control_mode() as ctl:
         ...         server.command_prompt(
         ...             "set -g @cp_test '%1'",
         ...             target_client=ctl.client_name,
         ...         )
         ...         for key in ['h', 'i', 'Enter']:
-        ...             _ = server.cmd('send-keys', '-K', '-c', ctl.client_name, key)
+        ...             raise_if_stderr(
+        ...                 server.cmd('send-keys', '-K', '-c', ctl.client_name, key),
+        ...                 'send-keys',
+        ...             )
         ...         result = server.cmd('show-options', '-gv', '@cp_test').stdout[0]
-        ... else:
+        ... except exc.LibTmuxException:
         ...     result = 'hi'
         >>> result
         'hi'
@@ -2578,7 +2672,7 @@ class Server(
             tmux_args += ("-F",)
 
         if literal:
-            if has_gte_version("3.6", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.6"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -2587,7 +2681,7 @@ class Server(
                 )
 
         if bspace_exit:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-e",)
             else:
                 warnings.warn(
@@ -2596,7 +2690,7 @@ class Server(
                 )
 
         if no_freeze:
-            if has_gte_version("3.7", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.7"):
                 tmux_args += ("-C",)
             else:
                 warnings.warn(
@@ -2715,7 +2809,7 @@ class Server(
             tmux_args += ("-y", str(y))
 
         if starting_choice is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-C", str(starting_choice))
             else:
                 warnings.warn(
@@ -2724,7 +2818,7 @@ class Server(
                 )
 
         if border_lines is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-b", escape_trailing_separator(border_lines))
             else:
                 warnings.warn(
@@ -2733,7 +2827,7 @@ class Server(
                 )
 
         if style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-s", escape_trailing_separator(style))
             else:
                 warnings.warn(
@@ -2742,7 +2836,7 @@ class Server(
                 )
 
         if border_style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-S", escape_trailing_separator(border_style))
             else:
                 warnings.warn(
@@ -2751,7 +2845,7 @@ class Server(
                 )
 
         if selected_style is not None:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-H", escape_trailing_separator(selected_style))
             else:
                 warnings.warn(
@@ -2760,7 +2854,7 @@ class Server(
                 )
 
         if mouse:
-            if has_gte_version("3.5", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.5"):
                 tmux_args += ("-M",)
             else:
                 warnings.warn(
@@ -2994,7 +3088,7 @@ class Server(
             tmux_args += ("-v",)
 
         if no_expand:
-            if has_gte_version("3.4", tmux_bin=self.tmux_bin):
+            if self._has_gte_version("3.4"):
                 tmux_args += ("-l",)
             else:
                 warnings.warn(
@@ -3649,41 +3743,59 @@ class Server(
             )
             raise ValueError(msg)
 
-        # Creation omits TMUX even on a bare handle. Check for duplicates
-        # and bind the result on the same server that receives new-session.
-        creator = self
-        if not self.socket_path and not self.socket_name and os.environ.get("TMUX"):
-            creator = copy.copy(self)
-            creator.socket_name = "default"
-
-        # A Format's name is known only after tmux expands it; tmux validates
-        # it then and refuses a duplicate itself.
-        replace_existing: str | None = None
         if isinstance(session_name, str):
             session_check_name(session_name)
-            # tmux reads a leading "$" as an ID, so it cannot answer for a name.
-            if session_name.startswith("$") or creator.has_session(session_name):
-                replace_existing = creator._session_id_named(session_name)
+
+        client_env = os.environ.copy()
+        if client_env.get(TMUX):
+            del client_env[TMUX]
+        retained_path: str | None = None
+        if not self.socket_path:
+            if client_env.get(TMUX_TMPDIR):
+                try:
+                    root = resolve_socket_base(client_env, strict=True)
+                except exc.LibTmuxException:
+                    try:
+                        client_version = get_client_version(
+                            self.tmux_bin, timeout=self.timeout
+                        )
+                    except exc.VersionTooLow:
+                        root = resolve_socket_base(client_env, strict=False)
+                    else:
+                        if versions.is_at_least(client_version, "next-3.9"):
+                            raise
+                        root = resolve_socket_base(client_env, strict=False)
+            else:
+                root = resolve_socket_base(client_env, strict=False)
+            if client_env.get(TMUX_TMPDIR):
+                client_env[TMUX_TMPDIR] = str(root)
+            retained_path = named_socket_address(self.socket_name, root)
+
+        token = _CLIENT_CONTEXT.set(_ClientContext(self._command_owner, client_env))
+
+        try:
+            # A Format's name is known only after tmux expands it; tmux validates
+            # it then and refuses a duplicate itself.
+            replace_existing: str | None = None
+            if isinstance(session_name, str) and (
+                session_name.startswith("$") or self.has_session(session_name)
+            ):
+                # tmux reads a leading "$" as an ID, so it cannot answer for a name.
+                replace_existing = self._session_id_named(session_name)
             if replace_existing is not None and not kill_session:
                 msg = f"Session named {session_name} exists"
                 raise exc.TmuxSessionExists(msg)
 
-        logger.debug(
-            "creating session",
-            extra=object_extra(
-                "new-session",
-                socket=creator.socket_path or creator.socket_name,
-                session=None if session_name is None else str(session_name),
-            ),
-        )
+            logger.debug(
+                "creating session",
+                extra=object_extra(
+                    "new-session",
+                    socket=self.socket_path or self.socket_name,
+                    session=None if session_name is None else str(session_name),
+                ),
+            )
 
-        env = os.environ.get("TMUX")
-
-        if env:
-            del os.environ["TMUX"]
-
-        try:
-            tmux_version = str(get_version(tmux_bin=self.tmux_bin))
+            tmux_version = self._get_version()
             fields, _ = get_output_format("list-sessions", tmux_version)
             identity = ("session_id", "pid", "start_time")
             fields = (*identity, *(field for field in fields if field not in identity))
@@ -3737,7 +3849,6 @@ class Server(
             if window_command:
                 tmux_args += (escape_trailing_separator(window_command),)
 
-            address = creator._resolved_socket_address()
             command = "new-session"
             if replace_existing is not None:
                 # Keep the daemon alive between removing its last session and
@@ -3753,50 +3864,67 @@ class Server(
             if not attach:
                 if self._timeout is not None:
                     _ensure_server_cmd_supports_timeout(self)
-                if _server_cmd_is_overridden(creator):
-                    proc = creator.cmd(command, *tmux_args)
+                if _server_cmd_is_overridden(self):
+                    proc = self.cmd(command, *tmux_args)
                 else:
-                    proc = creator.cmd("-u", command, *tmux_args)
+                    proc = self.cmd("-u", command, *tmux_args)
             elif _should_omit_unbounded_timeout(self):
-                proc = creator.cmd(command, *tmux_args)
+                proc = self.cmd(command, *tmux_args)
             else:
-                proc = creator.cmd(command, *tmux_args, timeout=None)
+                proc = self.cmd(command, *tmux_args, timeout=None)
+
+            # tmux skips new-session when the old session is already gone.
+            # Any other failure belongs to the creation.
+            if not (
+                replace_existing is not None
+                and not proc.stdout
+                and _is_target_absent_error("\n".join(proc.stderr), replace_existing)
+            ):
+                command = "new-session"
+            raise_if_stderr(proc, command)
+
+            if proc.returncode != 0:
+                msg = (
+                    f"tmux exited with status {proc.returncode}. "
+                    "The server may have created a session."
+                )
+                raise exc.LibTmuxException(msg, subcommand="new-session")
+
+            session_data = _parse_new_session_reply(proc, fields, tmux_version, self)
+            if replace_existing is not None:
+                logger.info(
+                    "existing session killed",
+                    extra=object_extra(
+                        "kill-session",
+                        socket=self.socket_path or self.socket_name,
+                        session=str(session_name),
+                        target=replace_existing,
+                    ),
+                )
+
         finally:
-            if env:
-                os.environ["TMUX"] = env
+            _CLIENT_CONTEXT.reset(token)
 
-        # tmux skips new-session when the old session is already gone.
-        # Any other failure belongs to the creation.
-        if not (
-            replace_existing is not None
-            and not proc.stdout
-            and _is_target_absent_error("\n".join(proc.stderr), replace_existing)
+        actual_socket = session_data.get("socket_path")
+        if (
+            retained_path is not None
+            and isinstance(actual_socket, str)
+            and actual_socket
+            and os.path.realpath(actual_socket) != os.path.realpath(retained_path)
         ):
-            command = "new-session"
-        raise_if_stderr(proc, command)
-
-        if proc.returncode != 0:
-            msg = (
-                f"tmux exited with status {proc.returncode}. "
-                "The server may have created a session."
-            )
-            raise exc.LibTmuxException(msg, subcommand="new-session")
-
-        creator = creator._at_socket(address)
-        session_data = _parse_new_session_reply(proc, fields, tmux_version, creator)
-        if replace_existing is not None:
-            logger.info(
-                "existing session killed",
-                extra=object_extra(
-                    "kill-session",
-                    socket=creator.socket_path or creator.socket_name,
-                    session=str(session_name),
-                    target=replace_existing,
-                ),
-            )
-
+            # tmux 3.4 escapes "$" in #{socket_path} and decoding can use
+            # backslashreplace; adopt only a real local socket, else keep -L.
+            if pathlib.Path(actual_socket).is_socket():
+                retained_path = actual_socket
+            elif not pathlib.Path(retained_path).is_socket():
+                retained_path = None
+        session_server: Server = (
+            _SessionServer(self._command_owner, retained_path)
+            if retained_path is not None
+            else self
+        )
         session = Session(
-            server=creator,
+            server=session_server,
             kill_on_exit=kill_on_exit,
             _created=True,
             **session_data,
@@ -3806,7 +3934,7 @@ class Server(
             "session created",
             extra=object_extra(
                 "new-session",
-                socket=creator.socket_path or creator.socket_name,
+                socket=self.socket_path or self.socket_name,
                 session=session.session_name,
                 target=session.session_id,
             ),
@@ -3829,9 +3957,11 @@ class Server(
         tmux's ``list-sessions`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no sessions" from "tmux unreachable",
-        call :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A
-        swallowed failure is logged once at ``ERROR`` on ``libtmux.server``; see
+        is configured. Unsupported tmux reports emit :exc:`FutureWarning` and
+        return an empty list ahead of raising :exc:`~libtmux.exc.VersionTooLow`.
+        To distinguish "no sessions" from "tmux unreachable", call
+        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A swallowed
+        failure is logged once at ``ERROR`` on ``libtmux.server``; see
         :ref:`logging`.
         """
         try:
@@ -3841,6 +3971,9 @@ class Server(
             ]
         except exc.TmuxCommandTimeout:
             raise
+        except exc.VersionTooLow as error:
+            _warn_unsupported_daemon_read("Server.sessions", error)
+            return QueryList([])
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-sessions", error)
             return QueryList([])
@@ -3860,6 +3993,7 @@ class Server(
                 server=self,
                 list_cmd="list-windows",
                 list_extra_args=("-a",),
+                accessor="Server.windows",
             )
         ]
 
@@ -3879,6 +4013,7 @@ class Server(
                 server=self,
                 list_cmd="list-panes",
                 list_extra_args=("-a",),
+                accessor="Server.panes",
             )
         ]
 
@@ -3896,10 +4031,11 @@ class Server(
         tmux's ``list-clients`` fails — no running daemon, a missing socket, a
         permission error, or a subprocess failure — except on
         :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout
-        is configured. To distinguish "no clients attached" from "tmux
-        unreachable", call :meth:`Server.is_alive` or
-        :meth:`Server.raise_if_dead`. A swallowed failure is logged once at
-        ``ERROR`` on ``libtmux.server``.
+        is configured. Unsupported tmux reports emit :exc:`FutureWarning` and
+        return an empty list ahead of raising :exc:`~libtmux.exc.VersionTooLow`.
+        To distinguish "no clients attached" from "tmux unreachable", call
+        :meth:`Server.is_alive` or :meth:`Server.raise_if_dead`. A swallowed
+        failure is logged once at ``ERROR`` on ``libtmux.server``.
 
         Returns
         -------
@@ -3919,6 +4055,9 @@ class Server(
             ]
         except exc.TmuxCommandTimeout:
             raise
+        except exc.VersionTooLow as error:
+            _warn_unsupported_daemon_read("Server.clients", error)
+            return QueryList([])
         except (exc.LibTmuxException, OSError) as error:
             _log_swallowed_list_error(self, "list-clients", error)
             return QueryList([])
@@ -3979,6 +4118,7 @@ class Server(
                 server=self,
                 list_cmd="list-sessions",
                 filter=filter,
+                accessor="Server.search_sessions()",
             )
         ]
         return QueryList(sessions)
@@ -4036,6 +4176,7 @@ class Server(
                 list_cmd="list-windows",
                 list_extra_args=("-a",),
                 filter=filter,
+                accessor="Server.search_windows()",
             )
         ]
 
@@ -4097,6 +4238,7 @@ class Server(
                 list_cmd="list-panes",
                 list_extra_args=("-a",),
                 filter=filter,
+                accessor="Server.search_panes()",
             )
         ]
 
@@ -4105,23 +4247,36 @@ class Server(
     #
     # Dunder
     #
+    def _resolved_socket_address(self) -> str:
+        """Resolve the client selector before tmux escapes its format fields."""
+        context = self._client_context()
+        if context is not None and context.socket_path is not None:
+            return str(pathlib.Path(context.socket_path).absolute())
+        if self.socket_path is not None:
+            return str(pathlib.Path(self.socket_path).absolute())
+        env = self._effective_client_env()
+        return named_socket_address(self.socket_name, resolve_socket_base(env))
+
     def __eq__(self, other: object) -> bool:
         """Equal operator for :class:`Server` object."""
         if isinstance(other, Server):
-            return (
+            if (
                 self.socket_name == other.socket_name
                 and self.socket_path == other.socket_path
-            )
+            ):
+                return True
+            if isinstance(self, _SessionServer) or isinstance(other, _SessionServer):
+                return self._resolved_socket_address() == (
+                    other._resolved_socket_address()
+                )
         return False
 
     def __repr__(self) -> str:
         """Representation of :class:`Server` object.
 
-        A server given neither ``socket_name`` nor ``socket_path`` talks to
-        whichever socket a bare tmux client would: ``$TMUX`` when it runs
-        inside a pane, and the path resolved from ``$TMUX_TMPDIR`` otherwise.
-        That is the path shown, so the repr names the server the object will
-        actually reach.
+        A server given neither ``socket_name`` nor ``socket_path`` targets
+        tmux's ``default`` socket under ``$TMUX_TMPDIR``, ignoring any
+        inherited ``$TMUX``. Use :meth:`Server.from_env` to resolve ``$TMUX``.
 
         Examples
         --------
@@ -4132,7 +4287,7 @@ class Server(
         >>> Server(socket_path="/run/user/1000/tmux-1000/demo")
         Server(socket_path=/run/user/1000/tmux-1000/demo)
 
-        Outside a pane the socket directory is the one ``$TMUX_TMPDIR`` names:
+        ``$TMUX_TMPDIR`` picks the directory for the ``default`` socket:
 
         >>> with monkeypatch.context() as m:
         ...     m.delenv("TMUX", raising=False)
@@ -4140,27 +4295,22 @@ class Server(
         ...     Server()
         Server(socket_path=/usr/tmux-.../default)
 
-        Inside one, ``$TMUX`` names the socket outright and the directory is
-        not consulted:
+        Inside a pane, a bare ``Server()`` still addresses ``default``, while
+        :meth:`Server.from_env` addresses ``$TMUX``:
 
-        >>> import warnings
-        >>> with (
-        ...     monkeypatch.context() as m,
-        ...     warnings.catch_warnings(record=True) as seen,
-        ... ):
-        ...     warnings.simplefilter("always", FutureWarning)
+        >>> with monkeypatch.context() as m:
         ...     m.setenv("TMUX", "/tmp/tmux-1000/inherited,8421,0")
         ...     m.setenv("TMUX_TMPDIR", "/usr")
-        ...     Server()
+        ...     print(Server())
+        ...     print(Server.from_env())
+        Server(socket_path=/usr/tmux-.../default)
         Server(socket_path=/tmp/tmux-1000/inherited)
-        >>> seen[0].category is FutureWarning
-        True
         """
         if self.socket_name is not None:
             return f"{self.__class__.__name__}(socket_name={self.socket_name})"
         if self.socket_path is not None:
             return f"{self.__class__.__name__}(socket_path={self.socket_path})"
-        return f"{self.__class__.__name__}(socket_path={resolve_ambient_socket_path()})"
+        return f"{self.__class__.__name__}(socket_path={resolve_socket_path()})"
 
     #
     # Legacy: Redundant stuff we want to remove
@@ -4351,6 +4501,82 @@ class Server(
             replacement="Server.sessions property",
             version="0.17.0",
         )
+
+
+class _SessionServer(Server):
+    """Retain a session's socket and delegate commands to the originating server."""
+
+    def __init__(self, owner: Server, socket_path: str) -> None:
+        self._owner = owner
+        self._init_state()
+        self.socket_path = socket_path
+
+    def __repr__(self) -> str:
+        """Return Server-shaped representation for retained session servers."""
+        return f"Server(socket_path={self.socket_path})"
+
+    @property
+    def _command_owner(self) -> Server:
+        return self._owner
+
+    @property
+    def _timeout(self) -> float | None:
+        return self._owner.timeout
+
+    @_timeout.setter
+    def _timeout(self, value: float | None) -> None:
+        self._owner.timeout = value
+
+    @property
+    def tmux_bin(self) -> str | None:
+        return self._owner.tmux_bin
+
+    @tmux_bin.setter
+    def tmux_bin(self, value: str | None) -> None:
+        self._owner.tmux_bin = value
+
+    @property
+    def config_file(self) -> str | None:
+        return self._owner.config_file
+
+    @config_file.setter
+    def config_file(self, value: str | None) -> None:
+        self._owner.config_file = value
+
+    @property
+    def colors(self) -> int | None:
+        return self._owner.colors
+
+    @colors.setter
+    def colors(self, value: int | None) -> None:
+        self._owner.colors = value
+
+    def cmd(
+        self,
+        cmd: str,
+        *args: StrPath | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        """Dispatch through the originating server with the retained socket."""
+        context = self._client_context() or _ClientContext(self._owner)
+        token = _CLIENT_CONTEXT.set(
+            context._replace(
+                socket_path=self.socket_path,
+                version_cache=self._version_cache,
+            )
+        )
+        try:
+            if timeout is _UNSET:
+                if self._owner._timeout is not None:
+                    _ensure_server_cmd_supports_timeout(self._owner)
+                return self._owner.cmd(cmd, *args, target=target)
+            if timeout is None and _should_omit_unbounded_timeout(self._owner):
+                return self._owner.cmd(cmd, *args, target=target)
+            _ensure_server_cmd_supports_timeout(self._owner)
+            return self._owner.cmd(cmd, *args, target=target, timeout=timeout)
+        finally:
+            _CLIENT_CONTEXT.reset(token)
 
 
 _SERVER_CMD = Server.cmd

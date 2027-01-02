@@ -12,7 +12,9 @@ import os
 import subprocess
 import typing as t
 
+from libtmux import exc
 from libtmux._internal.log_context import command_extra, object_extra
+from libtmux._internal.support import versions
 from libtmux.test.retry import retry_until
 
 if t.TYPE_CHECKING:
@@ -60,18 +62,32 @@ class ControlMode:
     _write_fd: int
 
     def __init__(self, server: Server, session: Session) -> None:
-        self.server = server
+        session_server = getattr(session, "server", None)
+        self.server = (
+            session_server
+            if session_server is not None
+            and getattr(session_server, "_command_owner", None) is server
+            else server
+        )
         self.session = session
 
     def __enter__(self) -> Self:
         """Spawn control-mode client and wait for registration."""
-        read_fd, self._write_fd = os.pipe()
-
+        client_env = (
+            self.server._effective_client_env()
+            if hasattr(self.server, "_effective_client_env")
+            else None
+        )
+        socket_args = (
+            self.server._socket_args(client_env)
+            if client_env is not None
+            else self.server._socket_args()
+        )
         tmux_bin = self.server.tmux_bin or "tmux"
 
         cmd = [
             tmux_bin,
-            *self.server._socket_args(),
+            *socket_args,
             "-C",
             "attach-session",
             "-t",
@@ -83,15 +99,23 @@ class ControlMode:
             **object_extra("attach-session", target=self.session.session_id),
         }
 
+        with (
+            versions.client_environment(client_env),
+            versions.deadline_scope(cmd, self.server.timeout),
+        ):
+            checked, fence_marker = versions.prepare(cmd)
+
+        read_fd, self._write_fd = os.pipe()
         try:
             try:
                 self._proc = subprocess.Popen(
-                    cmd,
+                    checked,
                     stdin=read_fd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
                     encoding="utf-8",
+                    env=client_env,
                 )
             finally:
                 # subprocess owns read_fd now
@@ -108,10 +132,36 @@ class ControlMode:
         client_pid = str(self._proc.pid)
 
         def client_registered() -> bool:
-            result = self.server.cmd(
+            if self._proc.poll() is not None:
+                err_text = (
+                    self._proc.stderr.read() if self._proc.stderr is not None else ""
+                )
+                out_text = (
+                    self._proc.stdout.read() if self._proc.stdout is not None else ""
+                )
+                if fence_marker is not None:
+                    try:
+                        versions.check_result(
+                            f"{err_text}\n{out_text}",
+                            fence_marker,
+                            cache=self.server._version_cache,
+                        )
+                    except exc.VersionTooLow:
+                        owner = getattr(self.server, "_command_owner", self.server)
+                        if owner is not self.server:
+                            owner._version_cache.clear()
+                        raise
+                msg = (
+                    err_text.strip()
+                    or out_text.strip()
+                    or f"tmux exited with status {self._proc.returncode}"
+                )
+                raise exc.LibTmuxException(msg, subcommand="attach-session")
+            result = self.server._run_command(
                 "list-clients",
                 "-F",
                 "#{client_pid}\t#{client_name}",
+                env=client_env,
             )
             for line in result.stdout:
                 pid, _, client_name = line.partition("\t")
