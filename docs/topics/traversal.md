@@ -72,7 +72,7 @@ Get all panes across all windows:
 
 ```python
 >>> server.panes  # doctest: +ELLIPSIS
-[Pane(%... Window(@... ..., Session($... ...)))]
+[Pane(%...)]
 ```
 
 Each of these properties queries tmux fresh every time you access it, so the
@@ -105,7 +105,7 @@ Get active window and pane:
 Window(@... ..., Session($... ...))
 
 >>> session.active_pane  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ## Window level
@@ -131,14 +131,14 @@ Get panes in a window:
 
 ```python
 >>> window.panes  # doctest: +ELLIPSIS
-[Pane(%... Window(@... ..., Session($... ...)))]
+[Pane(%...)]
 ```
 
 Get active pane:
 
 ```python
 >>> window.active_pane  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ## Pane level
@@ -199,7 +199,7 @@ Get a specific pane by ID:
 
 ```python
 >>> window.panes.get(pane_id=pane.pane_id)  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ### Partial matching

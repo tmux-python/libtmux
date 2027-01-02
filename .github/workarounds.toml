@@ -1,0 +1,7 @@
+[[workaround]]
+id = "tmux-3-7-format-time-limit-new-session"
+path = "src/libtmux/server.py"
+owner = "tmux"
+issue = "https://github.com/tmux/tmux/issues/5367"
+issue_only = true
+reason_no_lock = "tmux is a system executable. Releases from 3.7 stop expanding a format after 100 ms and still report success. Remove this when every supported tmux reports the cut."
