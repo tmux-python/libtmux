@@ -123,7 +123,7 @@ Window(@... ...)
 >>> top_pane = v_split_window.active_pane
 >>> bottom_pane = v_split_window.split()
 >>> bottom_pane  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 
 >>> len(v_split_window.panes)
 2
@@ -149,7 +149,7 @@ Window(@... ...)
 >>> left_pane = h_split_window.active_pane
 >>> right_pane = left_pane.split(direction=PaneDirection.Right)
 >>> right_pane  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 
 >>> len(h_split_window.panes)
 2
@@ -173,7 +173,7 @@ Window(@... ...)
 >>> # Create pane with specific percentage
 >>> small_pane = main_pane.split(size='20%')
 >>> small_pane  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 
 >>> # Clean up
 >>> size_window.kill()

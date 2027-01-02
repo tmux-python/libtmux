@@ -105,6 +105,7 @@ class Pane(
       :attr:`~libtmux.Window.panes`
 
     **Finding its parents.** Each access asks tmux.
+    ``repr(pane)`` uses the stored pane ID and can run after the pane closes.
 
     - Parents: :attr:`~libtmux.Pane.window`, :attr:`~libtmux.Pane.session`
 
@@ -191,7 +192,7 @@ class Pane(
     Examples
     --------
     >>> pane
-    Pane(%1 Window(@1 1:..., Session($1 ...)))
+    Pane(%1)
 
     >>> pane in window.panes
     True
@@ -333,7 +334,7 @@ class Pane(
         Examples
         --------
         >>> Pane.from_pane_id(server=pane.server, pane_id=pane.pane_id)
-        Pane(%1 Window(@1 1:..., Session($1 ...)))
+        Pane(%1)
         """
         pane = fetch_obj(
             obj_key="pane_id",
@@ -384,7 +385,7 @@ class Pane(
         ... }
 
         >>> Pane.from_env(env)
-        Pane(%1 Window(@1 1:..., Session($1 ...)))
+        Pane(%1)
 
         >>> Pane.from_env(env).pane_id == pane.pane_id
         True
@@ -448,7 +449,7 @@ class Pane(
 
         >>> Pane.from_pane_id(pane_id=pane.cmd(
         ... 'split-window', '-P', '-F#{pane_id}').stdout[0], server=pane.server)
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
 
         Parameters
         ----------
@@ -2891,7 +2892,7 @@ class Pane(
         Examples
         --------
         >>> pane.reset()
-        Pane(%... Window(@... ...:..., Session($1 libtmux_...)))
+        Pane(%...)
         """
         assert self.pane_id is not None
         self.server.cmd(
@@ -2916,8 +2917,8 @@ class Pane(
         return False
 
     def __repr__(self) -> str:
-        """Representation of :class:`Pane` object."""
-        return f"{self.__class__.__name__}({self.pane_id} {self.window})"
+        """Represent the pane by its stored ID."""
+        return f"{self.__class__.__name__}({self.pane_id})"
 
     #
     # Aliases

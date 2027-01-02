@@ -62,7 +62,8 @@ Call {meth}`~libtmux.Pane.enter` to submit a staged line.
 >>> pane = window.split(shell="sh")
 >>> _ = retry_until(lambda: pane.capture_pane() == ["$"])
 >>> pane.send_keys('echo "execute me"', enter=False)
->>> _ = pane.enter()
+>>> pane.enter()  # doctest: +ELLIPSIS
+Pane(%...)
 >>> retry_until(lambda: "execute me" in pane.capture_pane())
 True
 ```
@@ -602,7 +603,7 @@ it can, so treat a resize as a request, not a guarantee.
 ```python
 >>> # Make pane larger
 >>> pane.resize(height=20, width=80)  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ### Resize by adjustment
@@ -615,11 +616,11 @@ To grow or shrink a pane relative to its current size, name a direction from
 
 >>> # Increase height by 5 rows
 >>> pane.resize(adjustment_direction=ResizeAdjustmentDirection.Up, adjustment=5)  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 
 >>> # Decrease width by 10 columns
 >>> pane.resize(adjustment_direction=ResizeAdjustmentDirection.Left, adjustment=10)  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ### Zoom toggle
@@ -631,11 +632,11 @@ zooms and unzooms:
 ```python
 >>> # Zoom pane to fill window
 >>> pane.resize(zoom=True)  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 
 >>> # Unzoom
 >>> pane.resize(zoom=True)  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ## Clearing the pane
@@ -646,7 +647,7 @@ the screen:
 
 ```python
 >>> pane.clear()  # doctest: +ELLIPSIS
-Pane(%... Window(@... ..., Session($... ...)))
+Pane(%...)
 ```
 
 ## Killing panes
