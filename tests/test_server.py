@@ -2027,6 +2027,255 @@ def test_list_buffers_filter_pushes_predicate_into_tmux(server: Server) -> None:
     assert sorted(matches) == ["gap6match_alpha", "gap6match_beta"]
 
 
+def test_list_buffers_trailing_semicolon_and_separator_in_format(
+    server: Server,
+) -> None:
+    r"""``list_buffers`` keeps trailing ``;`` in ``filter`` and ``\x1e`` in formats."""
+    server.new_session(session_name="buf_edge")
+    server.set_buffer("hello", buffer_name="edge_buf")
+
+    assert "edge_buf" in server.list_buffers(
+        format_string="#{buffer_name}",
+        filter="1;",
+    )
+    # Trailing ";" makes "0;" a 2-char string, which tmux treats as truthy.
+    expected_zero_semi = server.cmd(
+        "list-buffers",
+        "-f",
+        r"0\;",
+        "-F",
+        "#{buffer_name}",
+    ).stdout
+    assert (
+        server.list_buffers(
+            format_string="#{buffer_name}",
+            filter="0;",
+        )
+        == expected_zero_semi
+    )
+    assert (
+        server.list_buffers(
+            format_string="#{buffer_name}",
+            filter="#{1;",
+        )
+        == []
+    )
+    from libtmux.formats import FORMAT_SEPARATOR
+
+    sep_fmt = f"#{{buffer_name}}{FORMAT_SEPARATOR}#{{buffer_size}}"
+    assert server.list_buffers(
+        format_string=sep_fmt,
+        filter="#{==:#{buffer_name},edge_buf}",
+    ) == [f"edge_buf{FORMAT_SEPARATOR}5"]
+    raw_ctrl_fmt = "#{buffer_name}\x1e#{buffer_size}"
+    expected_ctrl = server.cmd(
+        "list-buffers",
+        "-f",
+        "#{==:#{buffer_name},edge_buf}",
+        "-F",
+        raw_ctrl_fmt,
+    ).stdout
+    assert (
+        server.list_buffers(
+            format_string=raw_ctrl_fmt,
+            filter="#{==:#{buffer_name},edge_buf}",
+        )
+        == expected_ctrl
+    )
+    assert server.list_buffers(
+        format_string="#{buffer_name},#{buffer_size}",
+        filter="#{==:#{buffer_name},edge_buf}",
+    ) == ["edge_buf,5"]
+    assert server.list_buffers(
+        format_string="#{buffer_name}}",
+        filter="#{==:#{buffer_name},edge_buf}",
+    ) == ["edge_buf}"]
+    style_out = server.list_buffers(
+        format_string="#{buffer_name}#[fg=red,bold]",
+        filter="1;",
+    )
+    assert "edge_buf#[fg=red,bold]" in style_out
+
+
+def test_list_buffers_recovers_cut_row_and_respects_hook(
+    monkeypatch: pytest.MonkeyPatch,
+    server: Server,
+) -> None:
+    """``list_buffers`` retries cut rows and drops to one copy when hooked."""
+    server.new_session(session_name="buf_retry")
+    server.set_buffer("alpha", buffer_name="retry_a")
+    server.set_buffer("beta", buffer_name="retry_b")
+    real_cmd = server.cmd
+    calls: list[tuple[str | int, ...]] = []
+
+    from libtmux._compat import _UNSET
+    from libtmux.common import has_gte_version, tmux_cmd as TmuxCmd
+
+    def cut_first(
+        cmd: str,
+        *args: str | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> TmuxCmd:
+        proc = real_cmd(cmd, *args, target=target, timeout=timeout)
+        if cmd == "-u" and args[:1] == ("list-buffers",):
+            calls.append(args)
+            if len(calls) == 1:
+                first_line = proc._stdout_text.split("\n", 1)[0]
+                cut_at = first_line.index("libtmux-buf-") + len("libtmux-buf-") + 16
+                proc._stdout_text = first_line[:cut_at] + "\n"
+        return proc
+
+    monkeypatch.setattr(server, "cmd", cut_first)
+    names = server.list_buffers(format_string="#{buffer_name}")
+    assert sorted(names) == ["retry_a", "retry_b"]
+    assert len(calls) == 2
+    assert calls[1].count(";") == 2
+
+    if has_gte_version("3.5", tmux_bin=server.tmux_bin):
+        calls.clear()
+        server.cmd("set-hook", "-g", "after-list-buffers", "set -g @alb 1")
+        try:
+            names = server.list_buffers(format_string="#{buffer_name}")
+            assert sorted(names) == ["retry_a", "retry_b"]
+            assert len(calls) == 2
+            assert calls[1].count(";") == 0
+        finally:
+            server.cmd("set-hook", "-gu", "after-list-buffers")
+            server.cmd("set-option", "-gu", "@alb")
+
+
+def test_list_buffers_unclosed_template_and_end_prefix(
+    monkeypatch: pytest.MonkeyPatch,
+    server: Server,
+) -> None:
+    """Unclosed templates fall back unframed; ``end`` prefixes recover cuts."""
+    server.new_session(session_name="buf_unclosed")
+    server.set_buffer("hello", buffer_name="buf0")
+    assert server.list_buffers(format_string="#{buffer_name}#{unclosed") == ["buf0"]
+    assert server.list_buffers(format_string="#{unclosed") == []
+    assert server.list_buffers(format_string="foo#[bar;") == ["foo#[bar;"]
+    assert server.list_buffers(format_string="foo#[bar\\;") == ["foo#[bar\\;"]
+
+    real_cmd = server.cmd
+    calls = 0
+
+    def cut_first(
+        cmd: str,
+        *args: str | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        nonlocal calls
+        proc = real_cmd(cmd, *args, target=target, timeout=timeout)
+        if cmd == "-u" and args[:1] == ("list-buffers",):
+            calls += 1
+            if calls == 1:
+                first_line = proc._stdout_text.split("\n", 1)[0]
+                cut_at = first_line.index("end") + 3
+                proc._stdout_text = first_line[:cut_at] + "\n"
+        return proc
+
+    monkeypatch.setattr(server, "cmd", cut_first)
+    assert server.list_buffers(format_string="end#{buffer_size}") == ["end5"]
+    assert calls == 2
+
+
+def test_list_buffers_legacy_server_without_timeout(server: Server) -> None:
+    """``Server`` subclasses whose ``cmd()`` omits ``timeout`` still work."""
+    server.new_session(session_name="buf_legacy")
+    server.set_buffer("payload", buffer_name="leg0")
+
+    class LegacyServer(Server):
+        def cmd(  # ty: ignore[incompatible-method-override]
+            self,
+            cmd: str,
+            *args: StrPath | int,
+            target: str | int | None = None,
+        ) -> tmux_cmd:
+            return super().cmd(cmd, *args, target=target)
+
+    legacy = LegacyServer(socket_name=server.socket_name, config_file=os.devnull)
+    assert "leg0" in legacy.list_buffers(format_string="#{buffer_name}")
+
+
+def test_list_buffers_logs_warning_exhausts_shares_timeout_and_checks_rc(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    server: Server,
+) -> None:
+    """Verify retry warning log, 5-attempt exhaustion, timeout, and exit status."""
+    from libtmux._compat import _UNSET
+
+    server.new_session(session_name="buf_errors")
+    server.set_buffer("one", buffer_name="err_a")
+    real_cmd = server.cmd
+    seen_timeouts: list[float | _UnsetType | None] = []
+    cut_count = 0
+
+    def cut_once(
+        cmd: str,
+        *args: str | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        nonlocal cut_count
+        proc = real_cmd(cmd, *args, target=target, timeout=timeout)
+        if cmd == "-u" and args[:1] == ("list-buffers",):
+            seen_timeouts.append(timeout)
+            cut_count += 1
+            if cut_count == 1:
+                first_line = proc._stdout_text.split("\n", 1)[0]
+                cut_at = first_line.index("libtmux-buf-") + len("libtmux-buf-") + 16
+                proc._stdout_text = first_line[:cut_at] + "\n"
+        return proc
+
+    server.timeout = 5.0
+    monkeypatch.setattr(server, "cmd", cut_once)
+    with caplog.at_level(logging.WARNING, logger="libtmux.server"):
+        assert server.list_buffers(format_string="#{buffer_name}") == ["err_a"]
+    warnings = [r for r in caplog.records if r.name == "libtmux.server"]
+    assert len(warnings) == 1
+    assert getattr(warnings[0], "tmux_subcommand", None) == "list-buffers"
+    assert len(seen_timeouts) == 2
+    assert isinstance(seen_timeouts[0], float)
+    assert isinstance(seen_timeouts[1], float)
+    assert seen_timeouts[1] < seen_timeouts[0]
+
+    def cut_always(
+        cmd: str,
+        *args: str | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        proc = real_cmd(cmd, *args, target=target, timeout=timeout)
+        if cmd == "-u" and args[:1] == ("list-buffers",):
+            first_line = proc._stdout_text.split("\n", 1)[0]
+            cut_at = first_line.index("libtmux-buf-") + len("libtmux-buf-") + 16
+            proc._stdout_text = first_line[:cut_at] + "\n"
+        return proc
+
+    monkeypatch.setattr(server, "cmd", cut_always)
+    with pytest.raises(exc.LibTmuxException, match="100 ms"):
+        server.list_buffers(format_string="#{buffer_name}")
+
+    def nonzero_empty_stderr(
+        cmd: str,
+        *args: str | int,
+        target: str | int | None = None,
+        timeout: float | _UnsetType | None = _UNSET,
+    ) -> tmux_cmd:
+        proc = real_cmd(cmd, *args, target=target, timeout=timeout)
+        if cmd == "-u" and args[:1] == ("list-buffers",):
+            proc.returncode = 2
+            proc.stderr = []
+        return proc
+
+    monkeypatch.setattr(server, "cmd", nonzero_empty_stderr)
+    with pytest.raises(exc.LibTmuxException, match="exited with status 2"):
+        server.list_buffers(format_string="#{buffer_name}")
+
+
 def test_server_search_sessions_filter(server: Server) -> None:
     """``Server.list_sessions(filter=...)`` returns only matching sessions."""
     server.new_session(session_name="gap7_keep_alpha")
