@@ -1094,16 +1094,24 @@ def test_new_session_preserves_native_socket_directory_refusal(
     )
     monkeypatch.setenv("TMUX_TMPDIR", tmux_tmpdir)
     origin = Server(socket_name="refused", config_file=os.devnull)
-    native = origin.cmd("list-sessions")
+    tmux_bin = shutil.which("tmux")
+    assert tmux_bin is not None
+    native = subprocess.run(
+        [tmux_bin, "-L", "refused", "-f", os.devnull, "list-sessions"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert native.returncode != 0
-    assert "socket directory" in native.stderr[0]
+    native_err = native.stderr.splitlines()[0]
+    assert "socket directory" in native_err
 
     with (
         caplog.at_level(logging.DEBUG, logger="libtmux.common"),
         pytest.raises(exc.LibTmuxException) as caught,
     ):
         origin.new_session("refused")
-    assert str(caught.value) == f"new-session: {native.stderr[0]}"
+    assert str(caught.value) == f"new-session: {native_err}"
     assert all(
         getattr(record, "tmux_subcommand", None) != "new-session"
         for record in caplog.records
