@@ -136,6 +136,7 @@ include = [
   "src",
   "tests",
   "docs",
+  "examples",
   "conftest.py",
 ]
 
