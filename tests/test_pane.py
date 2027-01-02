@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import textwrap
 import typing as t
 
 import pytest
@@ -65,6 +66,108 @@ def test_send_keys_raises_before_enter_on_quiet_failure(tmp_path: pathlib.Path) 
         pane.send_keys("echo readiness", literal=True)
 
     assert not binary.with_suffix(".entered").exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin", reason="macOS always uses a UTF-8 filesystem codec"
+)
+@pytest.mark.parametrize(
+    "mode", ["unicode", "surrogateescape", "overrides", "without-enter", "batch-split"]
+)
+def test_send_keys_preserves_typed_text_in_ascii_python(
+    tmp_path: pathlib.Path, mode: str
+) -> None:
+    """Read the input, Enter, and a framing byte from the pane's raw TTY."""
+    binary = shutil.which("tmux")
+    assert binary is not None
+    env = dict(os.environ, LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
+    env.pop("TMUX", None)
+    env.pop("TMUX_PANE", None)
+    script = textwrap.dedent(
+        r"""
+        import os
+        from pathlib import Path
+        import shlex
+        import subprocess
+        import sys
+        from unittest.mock import patch
+
+        from libtmux import Pane, Server
+
+        assert sys.getfilesystemencoding() == "ascii", sys.getfilesystemencoding()
+        binary, directory, mode = sys.argv[1:]
+        root = Path(directory)
+        socket = root / "sock"
+        receipt = root / "input"
+        server = Server(socket_path=socket, tmux_bin=binary, config_file=os.devnull)
+        enter = mode != "without-enter"
+        text = ("\xe9" * 8158 + ";" if mode == "batch-split" else "caf\xe9-\u754c\\;")
+        encoded = text.encode()
+        if mode == "surrogateescape":
+            text = os.fsdecode(encoded)
+            assert text != encoded.decode("utf-8") and os.fsencode(text) == encoded
+        expected = encoded + (b"\r" if enter else b"") + b"\x00"
+        reader = (
+            "import pathlib, signal, subprocess, sys, tty\n"
+            "binary, socket, receipt, size = sys.argv[1:]\n"
+            "notify = [binary, '-S' + socket, 'wait-for', '-S']\n"
+            "tty.setraw(0)\n"
+            "subprocess.run([*notify, 'keys-ready'], check=True)\n"
+            "pathlib.Path(receipt).write_bytes(sys.stdin.buffer.read(int(size)))\n"
+            "subprocess.run([*notify, 'keys-read'], check=True)\n"
+            "signal.pause()\n"
+        )
+        shell = shlex.join(
+            [sys.executable, "-Bc", reader, binary, str(socket), str(receipt),
+             str(len(expected))]
+        )
+        overridden = []
+
+        class HookedPane(Pane):
+            def cmd(self, command, *args, **kwargs):
+                assert all(isinstance(arg, str) for arg in args)
+                overridden.append(command)
+                return super().cmd(command, *args, **kwargs)
+
+            def enter(self):
+                overridden.append("enter")
+                return super().enter()
+
+        try:
+            started = server.cmd(
+                "new-session", "-d", "-s", "input", "-P", "-F", "#{pane_id}", shell
+            )
+            assert started.returncode == 0 and started.stdout == ["%0"], started.stderr
+            pane_type = HookedPane if mode == "overrides" else Pane
+            pane = pane_type(server=server, pane_id=started.stdout[0])
+            server.wait_for("keys-ready", timeout=1)
+            with patch("subprocess.Popen", wraps=subprocess.Popen) as launch:
+                pane.send_keys(text, literal=True, enter=enter)
+            grouped = hasattr(server, "cmd_sequence") and mode in (
+                "unicode", "surrogateescape"
+            )
+            expected_clients = 1 if not enter or grouped else 2
+            assert launch.call_count == expected_clients, launch.call_count
+            assert overridden == (
+                ["send-keys", "send-keys"] if mode == "overrides" else []
+            )
+            frame = server.cmd("send-keys", "-t", pane.pane_id, "-H", "00")
+            assert frame.returncode == 0, frame.stderr
+            server.wait_for("keys-read", timeout=1)
+            assert receipt.read_bytes() == expected
+        finally:
+            server.cmd("kill-server")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-Bc", script, binary, str(tmp_path), mode],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+        timeout=4,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
@@ -2697,3 +2800,46 @@ def test_command_error_other_than_a_missing_target_stays_generic(
         pane.send_keys("", copy_mode_cmd="no-such-copy-command", enter=False)
 
     assert type(excinfo.value) is exc.LibTmuxException
+
+
+def test_daemon_checked_send_keys_utf8_under_c_locale(
+    server: Server,
+    session: Session,
+) -> None:
+    """Daemon-checked send_keys preserves UTF-8 text under an ASCII locale."""
+    if server.socket_name is None:
+        pytest.skip("requires a named socket")
+    pane = session.active_window.split(shell="exec cat")
+    pane.copy_mode()
+    script = textwrap.dedent(
+        f"""
+        import sys
+        from libtmux import Server
+
+        assert sys.getfilesystemencoding().lower() in ("ascii", "ansi_x3.4-1968")
+        srv = Server(socket_name={server.socket_name!r})
+        p = srv.panes.get(pane_id={pane.pane_id!r})
+        assert p is not None
+        p.send_keys(
+            copy_mode_cmd="search-forward",
+            copy_mode_args=["-caf\\u00e9"],
+        )
+        """,
+    )
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert pane.display_message("#{pane_search_string}", get_text=True) == ["-café"]
+    pane.send_keys(copy_mode_cmd="cancel")
