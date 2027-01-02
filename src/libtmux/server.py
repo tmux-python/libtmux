@@ -373,7 +373,8 @@ class Server(
     An empty list can mean "nothing there" or "no server". When nothing is
     listening, all five lists read as empty, and :attr:`Server.sessions`,
     :attr:`Server.clients`, and :attr:`Server.attached_sessions` also read as
-    empty on any other tmux failure instead of raising.
+    empty on any other tmux failure (except :exc:`~libtmux.exc.VersionTooLow`
+    for an unsupported tmux server or client, which raises).
     :meth:`Server.list_clients` raises :exc:`~libtmux.exc.LibTmuxException`
     instead. Check :meth:`Server.is_alive`, or call
     :meth:`Server.raise_if_dead` to get an exception.
@@ -465,11 +466,12 @@ class Server(
     of its own; it records the socket and settings every later call uses.
     :meth:`~libtmux.Server.from_env` reads ``$TMUX`` without a subprocess, raises
     :exc:`~libtmux.exc.NotInsideTmux` when it is unset, and does not check that the
-    server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and never
-    raises, where :meth:`~libtmux.Server.raise_if_dead` raises
+    server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and raises
+    :exc:`~libtmux.exc.VersionTooLow` for an unsupported tmux server or client,
+    where :meth:`~libtmux.Server.raise_if_dead` raises
+    :exc:`~libtmux.exc.VersionTooLow`,
     :exc:`~libtmux.exc.TmuxCommandNotFound`,
-    :exc:`~libtmux.exc.TmuxCommandTimeout`,
-    :exc:`~libtmux.exc.VersionTooLow`, or
+    :exc:`~libtmux.exc.TmuxCommandTimeout`, or
     :class:`subprocess.CalledProcessError`.
 
     - Name a server: :class:`~libtmux.Server`, :meth:`~libtmux.Server.from_env`
@@ -496,8 +498,9 @@ class Server(
     :class:`~libtmux._internal.query_list.QueryList`, so a list you keep is a
     snapshot. :attr:`~libtmux.Server.sessions` and :attr:`~libtmux.Server.clients`
     answer an empty list when the tmux command fails — except on
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates when a timeout is
-    configured — so tell "no sessions" from "tmux unreachable" with
+    :exc:`~libtmux.exc.VersionTooLow` (for an unsupported tmux server or client)
+    or :exc:`~libtmux.exc.TmuxCommandTimeout` (when a timeout is configured) — so
+    tell "no sessions" from "tmux unreachable" with
     :meth:`~libtmux.Server.is_alive`. :attr:`~libtmux.Server.windows` and
     :attr:`~libtmux.Server.panes` answer empty only while the daemon is not up and
     raise on other tmux errors. Windows and panes span every session.
@@ -986,14 +989,28 @@ class Server(
 
            Previously killed any live server on the way out, including one the
            block did not start. Pass ``kill_on_exit=True`` for that.
+
+        .. versionchanged:: 0.73
+
+           With ``kill_on_exit=True``, clean exit calls :meth:`kill` directly
+           (raising :exc:`~libtmux.exc.VersionTooLow` for an unsupported tmux
+           daemon); when the block raises, cleanup failures are attached via
+           :meth:`BaseException.add_note`.
         """
-        if self.kill_on_exit and self.is_alive():
+        if not self.kill_on_exit:
+            return
+        try:
             self.kill()
+        except (exc.LibTmuxException, OSError) as error:
+            if exc_value is None:
+                raise
+            exc_value.add_note(f"tmux server cleanup failed: {error}")
 
     def is_alive(self) -> bool:
         """Return True if a supported tmux server answers.
 
-        An unsupported daemon raises :exc:`~libtmux.exc.VersionTooLow`.
+        An unsupported tmux server or client raises
+        :exc:`~libtmux.exc.VersionTooLow`.
         An unreachable server or a timeout returns ``False`` without logging
         an error. Use :meth:`raise_if_dead` to distinguish a stopped server
         from a timeout.

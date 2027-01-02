@@ -59,11 +59,11 @@ be stated twice, the file listed above is the one that governs.
 tmux >= 3.3a is the compatibility floor (see `tests.yml`'s build
 matrix). `Server.sessions`, `Server.clients`, and
 `Server.attached_sessions` return an empty `QueryList` rather than
-raising when the underlying tmux list command fails for any reason —
-list-shaped accessors are lenient by default; `Server.is_alive()` and
-`Server.raise_if_dead()` are the explicit, loud-failure primitives. See
-`src/libtmux/AGENTS.md` for the full contract and this package's
-logging conventions.
+raising when the underlying tmux list command fails for any reason
+except `VersionTooLow` or `TmuxCommandTimeout` — list-shaped accessors
+are lenient by default; `Server.is_alive()` and `Server.raise_if_dead()`
+are the explicit, loud-failure primitives. See `src/libtmux/AGENTS.md`
+for the full contract and this package's logging conventions.
 
 An unsupported tmux version raises `VersionTooLow`, including from lenient
 list accessors and query traversal. Version refusals are not empty results.

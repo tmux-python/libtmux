@@ -91,7 +91,8 @@ class Window(
     :attr:`~libtmux.Window.session` is the session recorded on this instance, and
     :attr:`~libtmux.Window.linked_sessions` lists every one that holds the window,
     each once, and is empty when either listing it needs fails (except on
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, which propagates).
+    :exc:`~libtmux.exc.VersionTooLow` or :exc:`~libtmux.exc.TmuxCommandTimeout`,
+    which propagate).
     :attr:`~libtmux.Window.active_pane` is ``None`` when no pane is active.
 
     - Parent: :attr:`~libtmux.Window.session`

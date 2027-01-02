@@ -132,6 +132,10 @@ _READS: dict[str, t.Callable[[Server], object]] = {
     "linked-sessions": lambda server: (
         Window(server=server, window_id="@1").linked_sessions
     ),
+    "nested-query": lambda server: QueryList([server]).filter(windows__window_name="x"),
+    "nested-linked": lambda server: QueryList(
+        [Window(server=server, window_id="@1")]
+    ).filter(linked_sessions__noeq=[]),
     "query": lambda server: QueryList([server]).filter(sessions__noeq=[]),
     "get": lambda server: QueryList([server]).get(sessions__noeq=[], default=None),
 }
@@ -1075,6 +1079,73 @@ def test_check_fence_forgets_the_checked_release() -> None:
     with pytest.raises(support.VersionTooLow):
         support.check_fence("unknown command: marker\n", "marker", server)
     assert not server._version_cache
+
+
+def test_server_exit_kill_on_exit_version_too_low_and_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``Server.__exit__`` preserves body errors and handles absent sockets."""
+    # Absent socket exits quietly.
+    absent = Server(socket_path="/private/missing", kill_on_exit=True)
+    with absent:
+        pass
+
+    # Unsupported daemon raises VersionTooLow on clean exit.
+    server = Server(
+        socket_path="/private/old",
+        tmux_bin="/test/tmux",
+        kill_on_exit=True,
+    )
+    with monkeypatch.context() as scoped:
+        scoped.setattr(versions, "_run", lambda argv: _reply(argv, "3.2a"))
+        with pytest.raises(exc.VersionTooLow), server:
+            pass
+
+        # Body exception survives with cleanup error attached as a note.
+        body = RuntimeError("work failed")
+        with pytest.raises(RuntimeError, match="work failed") as caught, server:
+            raise body
+        assert caught.value is body
+        assert any("cleanup failed" in note for note in body.__notes__)
+
+
+def test_reads_absent_socket_older_binary_and_no_error_logs(
+    tmp_path: pathlib.Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unsupported older binaries on absent sockets stay quiet on ERROR logs."""
+    import logging
+
+    sock = "/private/nope"
+    binary = tmp_path / "tmux-old"
+    binary.write_text(
+        f'#!/bin/sh\nif [ "$1" = "-V" ]; then echo "tmux 3.2a"; exit 0; fi\n'
+        f'echo "no server running on {sock}" >&2\nexit 1\n',
+        encoding="utf-8",
+    )
+    binary.chmod(0o700)
+    server = Server(socket_path=sock, tmux_bin=str(binary))
+    with caplog.at_level(logging.ERROR, logger="libtmux.server"):
+        for read in _READS.values():
+            with pytest.raises(exc.VersionTooLow):
+                read(server)
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+def test_sessions_and_clients_version_too_low_emit_no_error_log(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``VersionTooLow`` propagates without emitting an ``ERROR`` log record."""
+    import logging
+
+    server = Server(socket_path="/private/old-sock", tmux_bin="/test/tmux")
+    monkeypatch.setattr(versions, "_run", lambda argv: _reply(argv, "3.2a"))
+    with caplog.at_level(logging.ERROR, logger="libtmux.server"):
+        for read in _READS.values():
+            with pytest.raises(exc.VersionTooLow):
+                read(server)
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 def test_absent_endpoint_ignores_session_name_text(tmp_path: pathlib.Path) -> None:

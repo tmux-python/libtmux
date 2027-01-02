@@ -18,12 +18,27 @@ _Notes on the upcoming release will go here._
 On a daemon older than tmux 3.3a, server lists and searches,
 {attr}`~libtmux.Window.linked_sessions` and {meth}`~libtmux.Server.is_alive`
 raise {exc}`~libtmux.exc.VersionTooLow`. This includes query filters and
-lookups that read those properties. Version 0.72 emitted `FutureWarning`
+lookups that read those properties. Version 0.72 emitted {exc}`FutureWarning`
 and returned empty results or `False`.
+
+```python
+# Before: 0.72 warned and returned []
+sessions = server.sessions
+
+# After: handle VersionTooLow on unsupported daemons
+try:
+    sessions = server.sessions
+except exc.VersionTooLow:
+    ...
+```
 
 A client upgrade can leave an older daemon running. Preserve the last
 known state when a poll fails and check the release on the intended
-socket. See {ref}`migration` for an example that works on both releases.
+socket. `Server(kill_on_exit=True)` calls {meth}`~libtmux.Server.kill`
+directly on exit, raising {exc}`~libtmux.exc.VersionTooLow` on a clean
+exit against an unsupported daemon and attaching cleanup failures via
+`BaseException.add_note()` when the block raises. See {ref}`migration`
+for an example that works on both releases.
 
 ## libtmux 0.72.0 (planned)
 
