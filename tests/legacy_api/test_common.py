@@ -161,8 +161,8 @@ def test_has_gt_version() -> None:
     assert has_gt_version("1.6")
     assert has_gt_version("1.6b")
 
-    assert not has_gt_version("4.0")
-    assert not has_gt_version("4.0b")
+    assert not has_gt_version("99.0")
+    assert not has_gt_version("99.0b")
 
 
 def test_has_gte_version() -> None:
@@ -171,14 +171,14 @@ def test_has_gte_version() -> None:
     assert has_gte_version("1.6b")
     assert has_gte_version(str(get_version()))
 
-    assert not has_gte_version("4.0")
-    assert not has_gte_version("4.0b")
+    assert not has_gte_version("99.0")
+    assert not has_gte_version("99.0b")
 
 
 def test_has_lt_version() -> None:
     """Test has_lt_version()."""
-    assert has_lt_version("4.0a")
-    assert has_lt_version("4.0")
+    assert has_lt_version("99.0a")
+    assert has_lt_version("99.0")
 
     assert not has_lt_version("1.7")
     assert not has_lt_version(str(get_version()))
@@ -186,8 +186,8 @@ def test_has_lt_version() -> None:
 
 def test_has_lte_version() -> None:
     """Test has_lti_version()."""
-    assert has_lte_version("4.0a")
-    assert has_lte_version("4.0")
+    assert has_lte_version("99.0a")
+    assert has_lte_version("99.0")
     assert has_lte_version(str(get_version()))
 
     assert not has_lte_version("1.7")
