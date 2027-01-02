@@ -144,6 +144,7 @@ def _clears(
 
     def decorate(func: Callable[[str | None], _R]) -> _CachedHelper[_R]:
         func.__dict__["cache_clear"] = cached.cache_clear
+        # Keep cache_clear on func for inspect.isfunction, autodoc, and stacklevel.
         return t.cast("_CachedHelper[_R]", func)
 
     return decorate

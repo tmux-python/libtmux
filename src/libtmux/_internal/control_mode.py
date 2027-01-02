@@ -136,14 +136,24 @@ class ControlMode:
                 err_text = (
                     self._proc.stderr.read() if self._proc.stderr is not None else ""
                 )
+                out_text = (
+                    self._proc.stdout.read() if self._proc.stdout is not None else ""
+                )
                 if fence_marker is not None:
-                    versions.check_result(
-                        err_text,
-                        fence_marker,
-                        cache=self.server._version_cache,
-                    )
+                    try:
+                        versions.check_result(
+                            f"{err_text}\n{out_text}",
+                            fence_marker,
+                            cache=self.server._version_cache,
+                        )
+                    except exc.VersionTooLow:
+                        owner = getattr(self.server, "_command_owner", self.server)
+                        if owner is not self.server:
+                            owner._version_cache.clear()
+                        raise
                 msg = (
                     err_text.strip()
+                    or out_text.strip()
                     or f"tmux exited with status {self._proc.returncode}"
                 )
                 raise exc.LibTmuxException(msg, subcommand="attach-session")

@@ -490,7 +490,8 @@ class Server(
     server is alive. :meth:`~libtmux.Server.is_alive` answers a bool and never
     raises, where :meth:`~libtmux.Server.raise_if_dead` raises
     :exc:`~libtmux.exc.TmuxCommandNotFound`,
-    :exc:`~libtmux.exc.TmuxCommandTimeout`, or
+    :exc:`~libtmux.exc.TmuxCommandTimeout`,
+    :exc:`~libtmux.exc.VersionTooLow`, or
     :class:`subprocess.CalledProcessError`.
 
     - Name a server: :class:`~libtmux.Server`, :meth:`~libtmux.Server.from_env`
@@ -2522,7 +2523,10 @@ class Server(
         ...             'set -g @cf_test yes',
         ...             target_client=ctl.client_name,
         ...         )
-        ...         _ = server.cmd('send-keys', '-K', '-c', ctl.client_name, 'y')
+        ...         raise_if_stderr(
+        ...             server.cmd('send-keys', '-K', '-c', ctl.client_name, 'y'),
+        ...             'send-keys',
+        ...         )
         ...         result = server.cmd('show-options', '-gv', '@cf_test').stdout[0]
         ... except exc.LibTmuxException:
         ...     result = 'yes'
@@ -2632,7 +2636,10 @@ class Server(
         ...             target_client=ctl.client_name,
         ...         )
         ...         for key in ['h', 'i', 'Enter']:
-        ...             _ = server.cmd('send-keys', '-K', '-c', ctl.client_name, key)
+        ...             raise_if_stderr(
+        ...                 server.cmd('send-keys', '-K', '-c', ctl.client_name, key),
+        ...                 'send-keys',
+        ...             )
         ...         result = server.cmd('show-options', '-gv', '@cp_test').stdout[0]
         ... except exc.LibTmuxException:
         ...     result = 'hi'
@@ -4560,11 +4567,13 @@ class _SessionServer(Server):
             )
         )
         try:
-            if _should_omit_unbounded_timeout(self._owner) and timeout in (
-                _UNSET,
-                None,
-            ):
+            if timeout is _UNSET:
+                if self._owner._timeout is not None:
+                    _ensure_server_cmd_supports_timeout(self._owner)
                 return self._owner.cmd(cmd, *args, target=target)
+            if timeout is None and _should_omit_unbounded_timeout(self._owner):
+                return self._owner.cmd(cmd, *args, target=target)
+            _ensure_server_cmd_supports_timeout(self._owner)
             return self._owner.cmd(cmd, *args, target=target, timeout=timeout)
         finally:
             _CLIENT_CONTEXT.reset(token)

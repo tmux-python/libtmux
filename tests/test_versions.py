@@ -592,36 +592,40 @@ def test_control_mode_refuses_before_attaching(
 
 def test_control_mode_checks_fence_marker_on_early_exit(
     server: Server,
-    tmp_path: pathlib.Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A daemon change between prepare and Popen raises VersionTooLow promptly."""
+    """A real ``tmux -C`` fence refusal raises VersionTooLow and clears caches."""
     from libtmux._internal.control_mode import ControlMode
 
     session = server.new_session("control_swap", window_command="sleep 300")
     server.cmd("list-sessions")
-    real_prepare = versions.prepare
-    wrapper = tmp_path / "tmux-fence-exit"
-    marker_file = tmp_path / "marker.txt"
+    session.cmd("list-sessions")
+    assert bool(server._version_cache)
+    assert bool(session.server._version_cache)
 
-    def swapping_prepare(
-        cmd: list[str], *, cache: versions.VersionCache | None = None
-    ) -> tuple[list[str], str | None]:
-        checked, marker = real_prepare(cmd, cache=cache)
-        if marker is not None:
-            marker_file.write_text(marker, encoding="utf-8")
-            wrapper.write_text(
-                f'#!/bin/sh\necho "unknown command: {marker}" >&2\nexit 1\n',
-                encoding="utf-8",
-            )
-            wrapper.chmod(0o700)
-            return [str(wrapper), *checked[1:]], marker
-        return checked, marker
+    real_live_version = versions.live_version
+    swapped = False
+
+    def swapping_live_version(
+        binary: str,
+        selectors: list[str],
+        *,
+        retry_disconnect: bool = False,
+    ) -> str | None:
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            return "3.99"
+        return real_live_version(binary, selectors, retry_disconnect=retry_disconnect)
 
     with monkeypatch.context() as scoped:
-        scoped.setattr(versions, "prepare", swapping_prepare)
-        with pytest.raises(exc.VersionTooLow), ControlMode(server, session):
+        scoped.setattr(versions, "live_version", swapping_live_version)
+        with pytest.raises(exc.VersionTooLow), ControlMode(session.server, session):
             pytest.fail("control mode did not detect the fired fence marker")
+
+    assert swapped
+    assert not bool(session.server._version_cache)
+    assert not bool(server._version_cache)
 
 
 def test_failed_batch_does_not_replay_completed_commands(server: Server) -> None:

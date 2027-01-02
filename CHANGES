@@ -42,7 +42,9 @@ with server.sessions.get(session_name="jobs") as jobs:
     ...
 
 # After
-with server.sessions.get(session_name="jobs", kill_on_exit=True) as jobs:
+jobs = server.sessions.get(session_name="jobs")
+jobs.kill_on_exit = True
+with jobs:
     ...
 ```
 
@@ -52,9 +54,8 @@ Commands raise {exc}`~libtmux.exc.VersionTooLow` for an unsupported release
 on the selected socket. tmux 3.3a is the minimum. Check the running daemon
 after updating the executable. Use {meth}`~libtmux.Server.run_shell` for
 shell commands because raw `tmux -c` bypasses command checks. Startup checks
-the current endpoint before creating a server, {meth}`~libtmux.Server.kill`
-shares its configured timeout with the probe, and failed batches return the
-original failure without replaying earlier commands.
+the current endpoint before creating a server, and {meth}`~libtmux.Server.kill`
+shares its configured timeout with its daemon check.
 
 On an unsupported daemon, lenient lists, searches and
 {attr}`~libtmux.Window.linked_sessions` emit {exc}`FutureWarning` and return
@@ -62,7 +63,7 @@ empty results. {meth}`~libtmux.Server.is_alive` warns and returns `False`.
 These reads raise {exc}`~libtmux.exc.VersionTooLow` in 0.73.
 {meth}`~libtmux.Server.raise_if_dead` raises it now. See {ref}`migration`.
 
-The executable version helpers and constants in `libtmux.common` emit
+The executable version helpers and constants in {mod}`libtmux.common` emit
 {exc}`DeprecationWarning`. For diagnostics without a running server, use
 {func}`~libtmux.common.get_client_version`. Each call reads the current
 executable and preserves patch letters.

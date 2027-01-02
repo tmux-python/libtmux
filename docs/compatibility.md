@@ -88,9 +88,9 @@ it needs `--` before that term. Both forms preserve the search, so choosing
 the older syntax needs no warning.
 
 These checks use the portable tmux release in `#{version}`. If a daemon
-reports an operating system version such as `openbsd-8.0` instead, the
-checked calls raise {exc}`~libtmux.exc.VersionTooLow`. Use a portable
-tmux build for these calls. Ordinary pane input still works.
+reports an operating system version such as `openbsd-8.0` instead, checked
+commands — including pane input — raise {exc}`~libtmux.exc.VersionTooLow`.
+Use a portable tmux build.
 
 The matrix below is generated from the same capability table that drives those
 runtime gates and `capabilities.json`.

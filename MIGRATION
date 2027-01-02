@@ -281,7 +281,8 @@ automatically repeats the requested command.
 
 ### Inspect a client without a server (#965)
 
-The old executable helpers in `libtmux.common` emit `DeprecationWarning`.
+The old executable helpers in {mod}`libtmux.common` emit
+{exc}`DeprecationWarning`.
 For startup diagnostics, {func}`~libtmux.common.get_client_version` runs
 `tmux -V` on every call, keeps patch letters and works without a server.
 Pass the same executable as the server if it is outside `PATH`.

@@ -120,7 +120,7 @@ The result is cached per `(list_cmd, tmux_version)` pair.
 
 ## tmux version detection
 
-Format templates use a fresh version report from the selected daemon. Before
+Format templates use the selected daemon's cached version report. Before
 startup, they use the selected executable's report. This keeps field selection
 correct when the executable and daemon have different versions.
 

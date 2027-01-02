@@ -5092,7 +5092,7 @@ def test_session_server_preserves_c_locale_legacy_cmd_and_shared_cache(
     server.new_session("legacy_seed")
 
     class LegacyServer(Server):
-        def cmd(  # ty: ignore[incompatible-method-override]
+        def cmd(
             self,
             cmd: str,
             *args: StrPath | int,
@@ -5104,6 +5104,29 @@ def test_session_server_preserves_c_locale_legacy_cmd_and_shared_cache(
     legacy_sess = legacy.new_session("legacy_child")
     with pytest.raises(exc.LibTmuxException):
         legacy_sess.server.attach_session(target_session="legacy_child")
+    with pytest.raises(NotImplementedError):
+        legacy_sess.server.cmd("list-sessions", timeout=0.5)
+
+    # 3b. Server subclass declaring timeout=None never receives private _UNSET.
+    seen_timeouts: list[tuple[str, float | None]] = []
+
+    class TimeoutServer(Server):
+        def cmd(
+            self,
+            cmd: str,
+            *args: StrPath | int,
+            target: str | int | None = None,
+            timeout: float | None = None,
+        ) -> tmux_cmd:
+            seen_timeouts.append((cmd, timeout))
+            return super().cmd(cmd, *args, target=target, timeout=timeout)
+
+    ts = TimeoutServer(socket_name=server.socket_name, config_file=os.devnull)
+    ts_sess = ts.new_session("timeout_child")
+    seen_timeouts.clear()
+    ts_sess.cmd("list-sessions")
+    ts_sess.cmd("list-sessions", timeout=1.5)
+    assert seen_timeouts == [("list-sessions", None), ("list-sessions", 1.5)]
 
     # 4. session.server.new_session() keeps -u under LC_ALL=C.
     utf8_dir = tmp_path.resolve() / "café"
