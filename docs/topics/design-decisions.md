@@ -91,6 +91,28 @@ Text is escaped with tmux's character-code format, `#{a:35}` for `#`, rather
 than by doubling it: tmux keeps a run of `#` before `[` as a style, so
 doubling cannot keep `#[` literal.
 
+## Why multi-step lifecycles use `TmuxTransaction` and `ResourceReceipt`
+
+tmux does not offer multi-command rollback across separate client invocations:
+if a script creates a session, opens two windows, splits a pane, and then hits
+an application error, the partial session stays behind unless the caller tracks
+what was created versus what was already running.
+
+{class}`~libtmux.TmuxTransaction` records each newly created or adopted object
+as a JSON-serializable {class}`~libtmux.ResourceReceipt` containing
+`(socket_path, server_pid, server_start_time, @libtmux_owner_generation, kind,
+object_id)` alongside its parent `session_id` and `window_id`. On rollback,
+parent-pruned unwind skips child pane and window kills whose newly created
+parent session or server is already being destroyed, and fences every kill
+inside a single `if-shell -F` check on the tmux command queue.
+
+Every startup probe ({meth}`~libtmux.Server.connect_or_start`), strict lookup
+({meth}`~libtmux.Server.has_session_strict`), receipt query, and fenced reap
+dispatches through one transport-neutral request seam on
+{class}`~libtmux.Server`, allowing synchronous `engine` transports (SSH,
+containers, control mode) to run full transactions without
+`NotImplementedError` or local `os.environ` leakage.
+
 ## Pre-1.0 API evolution
 
 libtmux is pre-1.0. This is a deliberate choice — the API is still maturing.

@@ -11,9 +11,7 @@ from libtmux import exc
 from libtmux._compat import _UNSET, LooseVersion, _UnsetType
 from libtmux.common import (
     _resolve_timeout,
-    get_version,
     raise_if_stderr,
-    tmux_cmd,
 )
 from libtmux.formats import FORMAT_SEPARATOR, Format
 
@@ -900,10 +898,12 @@ class Obj:
         )
         for k, v in obj.items():
             setattr(self, k, v)
+        from libtmux.server import _server_tmux_version
+
         # parse_output omits empty values, so a field tmux emptied is absent.
         fields, _ = get_output_format(
             list_cmd,
-            str(get_version(tmux_bin=self.server.tmux_bin)),
+            _server_tmux_version(self.server),
         )
         for k in fields:
             if k not in obj:
@@ -1101,6 +1101,35 @@ def _split_records(stdout: list[str], field_count: int) -> list[str]:
     return records
 
 
+def parse_formatted_records(
+    stdout: t.Sequence[str],
+    list_cmd: str = "list-panes",
+    tmux_version: str = "3.3a",
+) -> OutputsRaw:
+    """Parse ``-F`` stdout lines into dicts, preserving embedded newlines.
+
+    Parameters
+    ----------
+    stdout : Sequence[str]
+        Lines captured from a tmux command run with the ``-F`` template from
+        :func:`get_output_format`.
+    list_cmd : str
+        List subcommand name whose template produced *stdout*.
+    tmux_version : str
+        Tmux version passed to :func:`get_output_format`.
+
+    Returns
+    -------
+    OutputsRaw
+        Parsed record dictionaries, one per tmux object.
+    """
+    fields, _ = get_output_format(list_cmd, tmux_version)
+    return [
+        parse_output(record, list_cmd, tmux_version)
+        for record in _split_records(list(stdout), len(fields))
+    ]
+
+
 def fetch_objs(
     server: Server,
     list_cmd: ListCmd,
@@ -1174,35 +1203,31 @@ def fetch_objs(
     >>> 'session_id' in objs[0]
     True
     """
-    effective_timeout = _resolve_timeout(timeout, server.timeout)
-    tmux_version = str(get_version(tmux_bin=server.tmux_bin))
+    from libtmux.server import _exec_server_cmd, _server_tmux_version
+
+    _resolve_timeout(timeout, server.timeout)
+    tmux_version = _server_tmux_version(server)
     _fields, format_string = get_output_format(list_cmd, tmux_version)
 
-    tmux_cmds: list[str | int] = [
-        *server._socket_args(),
-        list_cmd,
-    ]
-
+    extra_args: list[str] = []
     if list_extra_args is not None and isinstance(list_extra_args, Iterable):
-        tmux_cmds.extend(list(list_extra_args))
+        extra_args.extend(list(list_extra_args))
 
     if filter is not None:
-        tmux_cmds.extend(["-f", str(filter)])
+        extra_args.extend(["-f", str(filter)])
 
-    tmux_cmds.append(f"-F{format_string}")
+    extra_args.append(f"-F{format_string}")
 
-    proc = tmux_cmd(
-        *tmux_cmds,
-        tmux_bin=server.tmux_bin,
-        timeout=effective_timeout,
+    proc = _exec_server_cmd(
+        server,
+        list_cmd,
+        *extra_args,
+        timeout=timeout,
     )
 
     raise_if_stderr(proc, list_cmd)
 
-    return [
-        parse_output(record, list_cmd, tmux_version)
-        for record in _split_records(proc.stdout, len(_fields))
-    ]
+    return parse_formatted_records(proc.stdout, list_cmd, tmux_version)
 
 
 def _is_target_not_found_error(stderr_text: str) -> bool:
@@ -1249,7 +1274,7 @@ def _is_target_not_found_error(stderr_text: str) -> bool:
     ... )
     False
     """
-    return "can't find " in stderr_text
+    return exc.is_target_not_found_error(stderr_text)
 
 
 def _best_winlink(rows: OutputsRaw) -> OutputRaw:
@@ -1414,9 +1439,17 @@ def fetch_obj(
         )
     except exc.TmuxCommandTimeout:
         raise
+    except exc.TmuxObjectDoesNotExist as e:
+        raise exc.TmuxObjectDoesNotExist(
+            obj_key=obj_key,
+            obj_id=obj_id,
+            list_cmd=list_cmd,
+            list_extra_args=list_extra_args,
+        ) from e
     except exc.LibTmuxException as e:
         # Scoped missing targets arrive on stderr; keep lookup semantics aligned.
-        if not _is_target_not_found_error(str(e)):
+        raw = str(e.args[0]) if e.args else str(e)
+        if not exc.is_target_not_found_error(raw):
             raise
         raise exc.TmuxObjectDoesNotExist(
             obj_key=obj_key,
