@@ -45,7 +45,6 @@ from libtmux.neo import (
     _is_target_absent_error,
     _is_target_not_found_error,
     _is_transport_error,
-    _warn_unowned_context,
     fetch_obj,
 )
 from libtmux.options import OptionsMixin

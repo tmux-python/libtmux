@@ -27,7 +27,6 @@ from libtmux.hooks import HooksMixin
 from libtmux.neo import (
     Obj,
     _created_row,
-    _warn_unowned_context,
     fetch_obj,
     fetch_objs,
 )

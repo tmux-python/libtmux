@@ -212,6 +212,8 @@ def _warn_unsupported_daemon_read(
         FutureWarning,
         stacklevel=stacklevel,
     )
+
+
 def _fetch_or_empty(
     server: Server,
     list_cmd: ListCmd,
@@ -1137,11 +1139,7 @@ class Server(
         ):
             return
 
-        server: Server = (
-            self
-            if self.socket_path and self._resolved_socket_address() == path
-            else _SessionServer(self._command_owner, path)
-        )
+        server = self._at_socket(path)
         condition = (
             f"#{{==:#{{pid}}:#{{start_time}}:#{{{kind}_id}},{pid}:{start}:{target}}}"
         )
@@ -3863,6 +3861,14 @@ class Server(
         finally:
             _CLIENT_CONTEXT.reset(token)
 
+        actual_socket = session_data.get("socket_path")
+        if (
+            retained_path is not None
+            and isinstance(actual_socket, str)
+            and actual_socket
+            and os.path.realpath(actual_socket) != os.path.realpath(retained_path)
+        ):
+            retained_path = actual_socket
         session_server: Server = (
             _SessionServer(self._command_owner, retained_path)
             if retained_path is not None

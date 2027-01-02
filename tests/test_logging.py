@@ -117,7 +117,7 @@ def test_tmux_cmd_debug_logging_bounds_large_output(
         "    sys.stdout.write('tmux 3.7\\n')\n"
         "    raise SystemExit(0)\n"
         "if '-N' in sys.argv:\n"
-        "    sys.stderr.write('no server running\\n')\n"
+        "    sys.stderr.write('no server running on /tmp/fake-tmux\\n')\n"
         "    raise SystemExit(1)\n"
         "for index in range(150):\n"
         "    print(f'stdout-{index}-π-\\x1b[31m')\n"

@@ -31,7 +31,7 @@ from libtmux.constants import (
     WindowDirection,
 )
 from libtmux.hooks import HooksMixin
-from libtmux.neo import Obj, _warn_unowned_context, fetch_obj, fetch_objs
+from libtmux.neo import Obj, fetch_obj, fetch_objs
 from libtmux.pane import Pane
 
 from . import exc

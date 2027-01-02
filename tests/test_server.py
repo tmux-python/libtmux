@@ -30,7 +30,7 @@ from libtmux._compat import _UNSET, _UnsetType
 from libtmux._internal.control_mode import ControlMode
 from libtmux._internal.env import SOCKET_PATH_MAX_BYTES, resolve_socket_path
 from libtmux._internal.support.capabilities import capability_since
-from libtmux.common import escape_trailing_separator, get_version_str, tmux_cmd
+from libtmux.common import escape_trailing_separator, get_client_version, tmux_cmd
 from libtmux.constants import Forward, PaneDirection
 from libtmux.formats import Format
 from libtmux.pane import Pane
@@ -2449,7 +2449,7 @@ def test_daemon_version_uses_the_socket(server: Server, tmp_path: pathlib.Path) 
     )
     client.chmod(0o700)
     other = Server(socket_name=server.socket_name, tmux_bin=client)
-    assert get_version_str(tmux_bin=other.tmux_bin) == "99.0"
+    assert get_client_version(tmux_bin=other.tmux_bin) == "99.0"
     with pytest.raises(exc.LibTmuxException):
         other._get_daemon()
     assert not server.is_alive()
@@ -2457,7 +2457,7 @@ def test_daemon_version_uses_the_socket(server: Server, tmp_path: pathlib.Path) 
     server.new_session("live")
     expected = server.cmd("display-message", "-p", "#{version}").stdout
     assert [other._get_daemon().version] == expected
-    assert get_version_str(tmux_bin=other.tmux_bin) == "99.0"
+    assert get_client_version(tmux_bin=other.tmux_bin) == "99.0"
 
 
 def test_daemon_replacement_stops_dispatch(server: Server) -> None:
