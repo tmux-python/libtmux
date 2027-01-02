@@ -3867,6 +3867,7 @@ class Server(
             and isinstance(actual_socket, str)
             and actual_socket
             and os.path.realpath(actual_socket) != os.path.realpath(retained_path)
+            and pathlib.Path(actual_socket).exists()
         ):
             retained_path = actual_socket
         session_server: Server = (
