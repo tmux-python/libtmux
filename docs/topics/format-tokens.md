@@ -120,13 +120,14 @@ The result is cached per `(list_cmd, tmux_version)` pair.
 
 ## tmux version detection
 
-You never call this directly, but it's worth knowing how the version
-gate gets its answer. libtmux detects the live tmux version via
-{func}`libtmux.common.get_version` and passes it through to
-`get_output_format` whenever it builds a `-F` template. That lookup is
-memoized for the process lifetime, as is the raw-string
-{func}`libtmux.common.get_version_str`; the two cache independently, so
-if you're swapping the `tmux` binary mid-test, clear both with
+When building a `-F` template, libtmux calls
+{func}`libtmux.common.get_version` to read the client version from
+`tmux -V`. The query uses the server's timeout. A listing with an explicit
+timeout uses that value for the query and the listing, separately.
+
+{func}`libtmux.common.get_version_str` preserves release suffixes such as
+the `a` in `3.3a`. The two helpers keep separate, bounded caches keyed by
+executable and timeout. If you swap the binary in a test, clear both with
 `libtmux.common.get_version.cache_clear()` and
 `get_version_str.cache_clear()`.
 

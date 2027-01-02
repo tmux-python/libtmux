@@ -85,6 +85,15 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### Fixes
+
+#### Version checks for renamed or slow tmux clients (#994)
+
+Session startup works with a renamed tmux 3.3a executable. Client
+version checks respect {attr}`~libtmux.Server.timeout` and per-call
+listing timeouts. Both {func}`~libtmux.common.get_version` and
+{func}`~libtmux.common.get_version_str` accept `timeout=` directly.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
