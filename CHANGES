@@ -85,6 +85,16 @@ nothing and when a key goes through a client's bindings. The
 {ref}`format examples <sending-format-values>` show how to type a pane ID
 or size and expand a search term in copy mode.
 
+### What's new
+
+#### Confirm exact session absence (#955)
+
+{meth}`~libtmux.Server.has_session_strict` returns `False` only when the
+responding daemon confirms that the exact session name is absent. Failed or
+malformed lookups raise {exc}`~libtmux.exc.TmuxSessionLookupError` while
+timeouts preserve {exc}`~libtmux.exc.TmuxCommandTimeout`, keeping saved state
+intact when tmux cannot answer.
+
 ### Development
 
 #### Prebuilt tmux setup in CI (#941)
