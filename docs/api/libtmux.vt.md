@@ -2,7 +2,7 @@
 
 # VT Integration (`libtmux.vt`)
 
-{mod}`libtmux.vt` pairs `libtmux` with [libvt](https://libvt.git-pull.com) on
+{mod}`libtmux.vt` pairs `libtmux` with [libvt](https://libvt.org) on
 Python 3.12+ to reconstruct pane screens, immutable `Frame` grids, and `SGR`
 styles via {meth}`~libtmux.Pane.capture_vt`, stream live `tmux -C` updates via
 {meth}`~libtmux.Session.observe_vt`, {meth}`~libtmux.Pane.observe_vt`, and

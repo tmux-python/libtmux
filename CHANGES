@@ -57,7 +57,7 @@ pane under the pointer without moving keyboard focus.
 #### Reconstruct pane terminal state (#934)
 
 Install `libtmux[vt]` on Python 3.12 and later to inspect pane screens through
-{mod}`libtmux.vt` and [libvt](https://libvt.git-pull.com) while keeping core
+{mod}`libtmux.vt` and [libvt](https://libvt.org) while keeping core
 `libtmux` dependency-free on Python 3.11 and later.
 {meth}`~libtmux.Pane.capture_vt` returns viewport and scrollback cells, styles,
 cursor state, and active terminal modes, paired with

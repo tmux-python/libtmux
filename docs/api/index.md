@@ -123,7 +123,7 @@ Exception hierarchy.
 :::{grid-item-card} VT Integration
 :link: libtmux.vt
 :link-type: doc
-Optional [libvt](https://libvt.git-pull.com) capture, live `tmux -C` sync,
+Optional [libvt](https://libvt.org) capture, live `tmux -C` sync,
 mode-aware input, and screen assertions.
 :::
 
